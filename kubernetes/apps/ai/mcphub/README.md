@@ -69,9 +69,11 @@ It covers nested names, single and multiple backend prefixes, punctuation, leadi
 
 The SOPS-encrypted settings Secret is the only source of truth. It includes an admin record with an unshared random password hash solely to prevent MCPHub's file-mode bootstrap from trying to write a default user into the read-only mount. Each in-cluster server is owned by that inert admin so MCPHub's SSRF guard admits the explicitly configured Kubernetes Service endpoint; do not remove the owners or disable the guard globally. The dashboard, management API, OAuth server, Better Auth, and discovery are unavailable externally, and read-only mode rejects accidental mutations from inside the cluster.
 
+The settings file is mounted read-only inside the writable `/tmp` volume. MCPHub writes bearer-key last-used timestamps next to it, and those timestamps reset when the pod is replaced. The settings file uses a `subPath` mount, so Secret updates take effect when Reloader replaces the pod.
+
 - Onboard a workload by adding a uniquely named system key with `accessType: groups` and the minimum `allowedGroups` set.
 - Rotate without a flag day by adding a replacement key, updating the client, and removing the old key in a later change.
-- Revoke a client by disabling or removing only its key.
+- Revoke a client by disabling or removing only its key. Confirm Reloader replaced the pod and the old key receives HTTP 401. If the original pod is still running, restart the Deployment and repeat the check.
 - Copy each `operator-*` key into a 1Password item named `MCPHub - <key name>` so clients can be configured on devices without this repository. The Secret stays authoritative; update or delete the item in the same change that rotates or revokes the key. Give a new or portable device its own key rather than reusing another client's.
 - Do not use `accessType: all` for a deployed workload; it is reserved from this configuration.
 - Do not configure upstream headers, OAuth, or `passthroughHeaders`. Client credentials terminate at MCPHub.
