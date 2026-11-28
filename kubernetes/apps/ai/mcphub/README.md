@@ -69,6 +69,8 @@ It covers nested names, single and multiple backend prefixes, punctuation, leadi
 
 The SOPS-encrypted settings Secret is the only source of truth. It includes an admin record with an unshared random password hash solely to prevent MCPHub's file-mode bootstrap from trying to write a default user into the read-only mount. Each in-cluster server is owned by that inert admin so MCPHub's SSRF guard admits the explicitly configured Kubernetes Service endpoint; do not remove the owners or disable the guard globally. The dashboard, management API, OAuth server, Better Auth, and discovery are unavailable externally, and read-only mode rejects accidental mutations from inside the cluster.
 
+The settings file is mounted read-only inside the writable `/tmp` volume. MCPHub writes bearer-key last-used timestamps next to it, and those timestamps reset when the pod is replaced. The settings file uses a `subPath` mount, so Secret updates take effect when Reloader replaces the pod.
+
 - Onboard a workload by adding a uniquely named system key with `accessType: groups` and the minimum `allowedGroups` set.
 - Rotate without a flag day by adding a replacement key, updating the client, and removing the old key in a later change.
 - Revoke a client by disabling or removing only its key.

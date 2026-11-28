@@ -34,7 +34,7 @@ spec:
               # only externally exposed /sse prefix; httproute.yaml rewrites
               # the public MCP and SSE paths to this internal base path.
               BASE_PATH: /sse
-              MCPHUB_SETTING_PATH: /config/mcp_settings.json
+              MCPHUB_SETTING_PATH: /tmp/mcp_settings.json
               USE_DB: "false"
               DISABLE_WEB: "true"
               # There is no dashboard route, but also reject mutations if one
@@ -126,7 +126,10 @@ spec:
           - key: mcp_settings.json
             path: mcp_settings.json
         globalMounts:
-          - path: /config
+          # MCPHub writes the bearer-key usage sidecar alongside this file.
+          # Mount only the file read-only so the /tmp emptyDir stays writable.
+          - path: /tmp/mcp_settings.json
+            subPath: mcp_settings.json
             readOnly: true
       tmp:
         type: emptyDir
