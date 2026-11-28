@@ -1,0 +1,18 @@
+{
+  "release_manifest": "release.json",
+  "release_sha256": "c1600ffb5304af2069dd9364da95f4f715b23ed943a3cd1438a0d189142e10b1",
+  "engine_repository": "kelchm/TensorFold",
+  "engine_branch": "deploy/glm53-kelchm",
+  "engine_revision": "9562390df916412119ada7d8dab61645dbf6c408",
+  "engine_upstream": "ashhart/TensorFold@a681f00387a0c3eb6d24789cd196f10e015fe853",
+  "carry_count": 50,
+  "image": "ghcr.io/kelchm/spark-inference/glm53-kelchm@sha256:63039e0b808f0b8b605d1c6d24999b7109e0e85f777c6859a0e0c25c307bb3dd",
+  "image_id": "sha256:4198cd5ff9e0614e7277b0b900ea321948e25afd9084ceee20b866136033999c",
+  "mod_files": {
+    "chat_template.jinja": "f2e36c6b7fdd89f5f61564635227a1708e1601357cd41f9b5c0190911573d1e2",
+    "prepare.py": "2b179e846cb110bab87a1986e4718c76d61a8f6bdfb50ded67cb140da4a99084",
+    "release.json": "c1600ffb5304af2069dd9364da95f4f715b23ed943a3cd1438a0d189142e10b1",
+    "run.sh": "bc29943fce5811559c5ada66d272119ac790481010f21478b10bd8cf8980ae3a",
+    "upstream_chat_template.jinja": "15ff929998c3dd126addaa1448f7f811bb3724fe835f448ac889d8f558d034c8"
+  }
+}

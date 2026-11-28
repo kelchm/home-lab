@@ -27,6 +27,7 @@ RELEASES = (
     pytest.param(
         "2026.11.27",
         23,
+        4,
         {
             "TF_GLM_REQUEST_STARTS": "1",
         },
@@ -36,6 +37,7 @@ RELEASES = (
     pytest.param(
         "2026.11.28",
         46,
+        4,
         {
             "TF_GLM_REQUEST_STARTS": "marks",
             "TF_EXL3_PROMPT_GU": "pc",
@@ -49,6 +51,31 @@ RELEASES = (
         },
         ("TF_GLM_EXL3_BF16_SLOTS", "TF_GLM_ABSORB_MMA"),
         id="2026.11.28",
+    ),
+    pytest.param(
+        "2026.11.29",
+        50,
+        6,
+        {
+            "PARALLEL": "6",
+            "PROMPT_CACHE_GIB": "12",
+            "GLM_LEARN_DAILY_GIB": "1024",
+            "TF_GLM_KV_LIVE_HALF": "1",
+            "TF_LEARN_MIN_TOKENS": "8192",
+            "TF_LEARN_MIN_NEW_TOKENS": "16384",
+            "TF_LEARN_MIN_TURNS": "12",
+            "TF_GLM_REQUEST_STARTS": "marks",
+            "TF_EXL3_PROMPT_GU": "pc",
+            "TF_GLM_MM_FAST4": "1",
+            "TF_GLM_SHARED_SLOT": "1",
+            "TF_GLM_DENSE_PRUNE": "1",
+            "TF_GLM_HC_FUSE": "1",
+            "TF_GLM_ROUTER_FUSE": "1",
+            "TF_GLM_CHUNK_SOLO": "4096",
+            "TF_GLM_PROMPT_PAIR": "solo",
+        },
+        ("TF_GLM_EXL3_BF16_SLOTS", "TF_GLM_ABSORB_MMA", "TF_EXL3_PROMPT_TILE", "TF_GLM_MM_WIDE"),
+        id="2026.11.29",
     ),
 )
 
@@ -84,9 +111,9 @@ def parse(command):
     return env, tokens[len(env) + 1 :]
 
 
-@pytest.mark.parametrize("version,carry_count,expected_env,forbidden_env", RELEASES)
+@pytest.mark.parametrize("version,carry_count,lanes,expected_env,forbidden_env", RELEASES)
 def test_kelchm_native_recipe_validates_with_zero_errors_and_no_managed_comm_env(
-    monkeypatch, version, carry_count, expected_env, forbidden_env
+    monkeypatch, version, carry_count, lanes, expected_env, forbidden_env
 ):
     assert importlib.metadata.version("sparkrun") == "0.4.2"
     mod, profile, learn = release_paths(version)
@@ -110,7 +137,7 @@ def test_kelchm_native_recipe_validates_with_zero_errors_and_no_managed_comm_env
     assert recipe.mods == ["../mods/tensorfold-readiness-v2", f"../mods/{mod.name}"]
     assert all((profile.parent / m / "run.sh").is_file() for m in recipe.mods)
     assert recipe.post_exec == [
-        "python3 /opt/tensorfold-readiness/readiness.py --model GLM-5.3-Flash --context 1048576 --lanes 4 --efforts max,high,low"
+        f"python3 /opt/tensorfold-readiness/readiness.py --model GLM-5.3-Flash --context 1048576 --lanes {lanes} --efforts max,high,low"
     ]
     assert recipe.metadata["carry_count"] == carry_count
     assert recipe.env["CHAT_TEMPLATE"] == "/opt/tensorfold-mod/chat_template.jinja"
@@ -172,8 +199,8 @@ def test_kelchm_native_recipe_validates_with_zero_errors_and_no_managed_comm_env
         _FABRIC_MASTER.reset(token)
 
 
-@pytest.mark.parametrize("version,carry_count,expected_env,forbidden_env", RELEASES)
-def test_kelchm_mod_preserves_baked_entrypoint(version, carry_count, expected_env, forbidden_env):
+@pytest.mark.parametrize("version,carry_count,lanes,expected_env,forbidden_env", RELEASES)
+def test_kelchm_mod_preserves_baked_entrypoint(version, carry_count, lanes, expected_env, forbidden_env):
     mod, _, _ = release_paths(version)
     run_sh = (mod / "run.sh").read_text()
     assert "/usr/local/bin/tensorfold-entrypoint" not in run_sh
@@ -181,9 +208,9 @@ def test_kelchm_mod_preserves_baked_entrypoint(version, carry_count, expected_en
     assert not (mod / "serve.py").exists()
 
 
-@pytest.mark.parametrize("version,carry_count,expected_env,forbidden_env", RELEASES)
+@pytest.mark.parametrize("version,carry_count,lanes,expected_env,forbidden_env", RELEASES)
 @pytest.mark.parametrize("mutation", ["content", "symlink", "missing", "manifest", "prepare-link"])
-def test_kelchm_frozen_mod_fails_before_installation(tmp_path, version, carry_count, expected_env, forbidden_env, mutation):
+def test_kelchm_frozen_mod_fails_before_installation(tmp_path, version, carry_count, lanes, expected_env, forbidden_env, mutation):
     mod, _, _ = release_paths(version)
     bundle = tmp_path / mod.name
     shutil.copytree(mod, bundle, ignore=shutil.ignore_patterns("__pycache__"))
@@ -205,8 +232,8 @@ def test_kelchm_frozen_mod_fails_before_installation(tmp_path, version, carry_co
     assert subprocess.run(check, capture_output=True).returncode != 0
 
 
-@pytest.mark.parametrize("version,carry_count,expected_env,forbidden_env", RELEASES)
-def test_kelchm_native_lock_is_strict_and_bound_to_copied_release(tmp_path, version, carry_count, expected_env, forbidden_env):
+@pytest.mark.parametrize("version,carry_count,lanes,expected_env,forbidden_env", RELEASES)
+def test_kelchm_native_lock_is_strict_and_bound_to_copied_release(tmp_path, version, carry_count, lanes, expected_env, forbidden_env):
     orig_mod, orig_profile, _ = release_paths(version)
     source = Path(
         shutil.copytree(ROOT, tmp_path / "source", ignore=shutil.ignore_patterns("__pycache__", "tests", "plugins", "benchmarks", "out"))
@@ -249,7 +276,7 @@ def test_kelchm_native_lock_is_strict_and_bound_to_copied_release(tmp_path, vers
         validator.validate_repository(source)
 
 
-@pytest.mark.parametrize("version,carry_count,expected_env,forbidden_env", RELEASES)
+@pytest.mark.parametrize("version,carry_count,lanes,expected_env,forbidden_env", RELEASES)
 @pytest.mark.parametrize("keys,value,error", [
     (("recipe_commit",), "main", "release.recipe_commit"),
     (("recipe_commit",), "0" * 40, "release.recipe_commit.*zero"),
@@ -258,7 +285,7 @@ def test_kelchm_native_lock_is_strict_and_bound_to_copied_release(tmp_path, vers
     (("build", "zig_sha256"), "0" * 64, "release.build.zig_sha256.*zero"),
 ])
 def test_kelchm_release_mutable_build_or_recipe_pins_rejected_after_rehash(
-    tmp_path, version, carry_count, expected_env, forbidden_env, keys, value, error
+    tmp_path, version, carry_count, lanes, expected_env, forbidden_env, keys, value, error
 ):
     orig_mod, _, _ = release_paths(version)
     source = Path(
