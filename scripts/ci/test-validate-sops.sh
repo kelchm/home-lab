@@ -18,9 +18,10 @@ mkdir -p "${TEST_DIR}/scripts/ci" "${TEST_DIR}/synology/app" "${TEST_DIR}/kubern
     "${TEST_DIR}/talos" "${TEST_DIR}/selectors/suffix" "${TEST_DIR}/selectors/regex"
 cp "${SCRIPT_DIR}/validate-sops.sh" "${TEST_DIR}/scripts/ci/"
 git -C "${TEST_DIR}" init --quiet
-recipient="$(age-keygen -o "${TEST_DIR}/fixture.key" 2>/dev/null && age-keygen -y "${TEST_DIR}/fixture.key")"
-wrong_recipient="$(age-keygen -o "${TEST_DIR}/wrong.key" 2>/dev/null && age-keygen -y "${TEST_DIR}/wrong.key")"
-talos_recipient="$(age-keygen -o "${TEST_DIR}/talos.key" 2>/dev/null && age-keygen -y "${TEST_DIR}/talos.key")"
+# Generate the same X25519 key type as the repository's configured recipients.
+recipient="$(age-keygen -pq=false -o "${TEST_DIR}/fixture.key" 2>/dev/null && age-keygen -y "${TEST_DIR}/fixture.key")"
+wrong_recipient="$(age-keygen -pq=false -o "${TEST_DIR}/wrong.key" 2>/dev/null && age-keygen -y "${TEST_DIR}/wrong.key")"
+talos_recipient="$(age-keygen -pq=false -o "${TEST_DIR}/talos.key" 2>/dev/null && age-keygen -y "${TEST_DIR}/talos.key")"
 # The private fixture keys are never supplied to SOPS.
 rm "${TEST_DIR}/fixture.key" "${TEST_DIR}/wrong.key" "${TEST_DIR}/talos.key"
 # The repository's two YAML selector forms, plus the other path selectors the
