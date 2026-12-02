@@ -36,18 +36,23 @@ An image update installs the extension binaries; it does not finish the SQL exte
 
 ## Dawarich 1.24 upgrade
 
-The web startup applies schema changes before it accepts requests. Flux retries a failed upgrade on the same image. To return to 1.23, first quiesce Dawarich and use the [CloudNativePG restore procedure](cnpg-backup-restore.md#replace-a-database) with a verified point before the schema upgrade. Bring up 1.23 against that recovered database. Point imports or phone fixes received after the recovery point need to be replayed.
+The web startup applies schema changes before it accepts requests. Before merging the 1.24 bump, confirm the worker queue is quiet, verify a database restore and suspend `HelmRelease/personal/dawarich`. The app keeps serving on 1.23 while suspended. After merging, reconcile the root `flux-system` Kustomization, then `cluster-apps` and `personal/dawarich`, in that order. Check the live HelmRelease for `spec.suspend: true`, the 1.24 app and worker image, the skip flag and `RetryOnFailure` with no remediation block. Resume only after those checks, then verify the app serves historical points, the worker is healthy and WAL archiving advances.
 
-`SKIP_POINT_DIMENSION_BACKFILL=1` lets the schema upgrade run while deferring the jobs that derive flight speeds and link country names for existing points. Compare the rehearsal results and agree on a quiet window in [#1674](https://github.com/kelchm/home-lab/issues/1674). The migrations are recorded as applied, so removing the flag alone does not enqueue their jobs. When the window comes, confirm the worker queue is quiet, capture point and country totals and a fresh recovery point, then enqueue:
+To return to 1.23, follow the [CloudNativePG replacement procedure](cnpg-backup-restore.md#replace-a-database) with these changes. Verify a pre-upgrade recovery point alongside production, then suspend the Dawarich Kustomization and HelmRelease and scale the app to zero. Stage the 1.23 image in Git alongside the database recovery target. After removing the old database resources as described in that procedure, resume only the Kustomization. Confirm the database is Ready, its schema and history match the recovery point, and the still-suspended HelmRelease selects 1.23. Then resume the HelmRelease and verify the web and worker against the restored database. Replay any point imports or phone fixes received after the recovery point.
+
+`SKIP_POINT_DIMENSION_BACKFILL=1` defers flight-speed derivation and country-name linking while the schema upgrade runs. The migrations are recorded as applied. Agree on a quiet window in [#1674](https://github.com/kelchm/home-lab/issues/1674), confirm the worker is quiet and capture point and country totals and a fresh recovery point. Enqueue country linking first.
 
 ```sh
-kubectl -n personal exec deploy/dawarich -c app -- bin/rails runner '
-  DataMigrations::BackfillMissingVelocitiesJob.perform_later
-  DataMigrations::LinkCountryNamesJob.perform_later
-'
+kubectl -n personal exec deploy/dawarich -c app -- bin/rails runner 'DataMigrations::LinkCountryNamesJob.perform_later'
 ```
 
-Check worker logs for completion or retries, compare the resulting totals and confirm WAL archiving advances. Remove the flag after the jobs finish so later point-dimension migrations can schedule their own backfills. Removing it replaces the pod and clears the in-memory Valkey queue, so wait for the queue to drain before reconciling.
+Wait for `[LinkCountryNames] completed at id ...` or `tallied ... 0 can be linked` in the worker logs. A scheduled pause between batches can leave the active queue empty. Then enqueue the speed job.
+
+```sh
+kubectl -n personal exec deploy/dawarich -c app -- bin/rails runner 'DataMigrations::BackfillMissingVelocitiesJob.perform_later'
+```
+
+Check the speed job's per-import completion logs, compare the resulting totals and confirm WAL archiving advances. After both jobs finish, remove the flag so later point-dimension migrations can schedule their own backfills. Removing it replaces the pod and clears Valkey. Before reconciling, verify there are no busy workers, queued jobs, scheduled continuations or retries in Sidekiq.
 
 ## Import Google Timeline
 
