@@ -20,12 +20,11 @@ spec:
           app:
             image:
               repository: ghcr.io/usetrmnl/terminus
-              tag: latest@sha256:7768174d7a9422162a472376411fdb8af59a9f584a9842687bc62f8d7c6707f7
+              tag: latest@sha256:b767e0cbdeadd04dbcf444176fcd2ed4d48298b239c91b22e90c64fc944d4ab2
             env:
               TZ: America/New_York
               HANAMI_PORT: '2300'
               API_URI: https://terminus.home.kelch.io
-              APP_SETUP: 'true'
               FIRMWARE_SYNCHRONIZER: 'false'
             envFrom:
             - secretRef:
@@ -75,8 +74,12 @@ spec:
             - /bin/bash
             - -ec
             args:
-            - until pg_isready -h 127.0.0.1 -p 5432; do sleep 2; done; exec scripts/docker/entrypoint bundle exec puma --config
-              ./config/puma.rb
+            - |
+              until pg_isready -h 127.0.0.1 -p 5432; do sleep 2; done
+              bundle exec hanami assets compile
+              # The app image ships pg_dump 18. Use the database container for PostgreSQL 19 dumps.
+              bundle exec hanami db migrate --no-dump
+              APP_SETUP=false exec scripts/docker/entrypoint bundle exec puma --config ./config/puma.rb
           database:
             image:
               repository: docker.io/library/postgres
@@ -122,7 +125,7 @@ spec:
           worker:
             image:
               repository: ghcr.io/usetrmnl/terminus
-              tag: latest@sha256:7768174d7a9422162a472376411fdb8af59a9f584a9842687bc62f8d7c6707f7
+              tag: latest@sha256:b767e0cbdeadd04dbcf444176fcd2ed4d48298b239c91b22e90c64fc944d4ab2
             env:
               HANAMI_PORT: '2300'
               API_URI: https://terminus.home.kelch.io
