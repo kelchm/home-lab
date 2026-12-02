@@ -34,6 +34,21 @@ PostGIS 3.6.4 → 3.7.0 completed on 2026-11-12 UTC through [#1427](https://gith
 
 An image update installs the extension binaries; it does not finish the SQL extension upgrade. Once both CNPG instances ran the target image and were Ready, `SELECT postgis_extensions_upgrade();` ran in `dawarich` on the current primary, as specified by [PostGIS's upgrade instructions](https://www.postgis.net/2026/10/PostGIS-3.7.0/). Check `pg_extension` and `postgis_full_version()` afterward. Preserve the pre-change CNPG recovery point and take a new backup after acceptance; do not assume an image downgrade reverses extension changes. A newly completed standby backup can still need its final WAL segment archived: the drill required a normal `pg_switch_wal()` on the primary and confirmation in `pg_stat_archiver` before recovery completed. The [CNPG restore procedure](cnpg-backup-restore.md#1-alongside-the-running-database) remains the recovery path.
 
+## Dawarich 1.24 upgrade
+
+The web startup applies schema changes before it accepts requests. Flux retries a failed upgrade on the same image. To return to 1.23, first quiesce Dawarich and use the [CloudNativePG restore procedure](cnpg-backup-restore.md#replace-a-database) with a verified point before the schema upgrade. Bring up 1.23 against that recovered database. Point imports or phone fixes received after the recovery point need to be replayed.
+
+`SKIP_POINT_DIMENSION_BACKFILL=1` lets the schema upgrade run while deferring the jobs that derive flight speeds and link country names for existing points. Compare the rehearsal results and agree on a quiet window in [#1674](https://github.com/kelchm/home-lab/issues/1674). The migrations are recorded as applied, so removing the flag alone does not enqueue their jobs. When the window comes, confirm the worker queue is quiet, capture point and country totals and a fresh recovery point, then enqueue:
+
+```sh
+kubectl -n personal exec deploy/dawarich -c app -- bin/rails runner '
+  DataMigrations::BackfillMissingVelocitiesJob.perform_later
+  DataMigrations::LinkCountryNamesJob.perform_later
+'
+```
+
+Check worker logs for completion or retries, compare the resulting totals and confirm WAL archiving advances. Remove the flag after the jobs finish so later point-dimension migrations can schedule their own backfills. Removing it replaces the pod and clears the in-memory Valkey queue, so wait for the queue to drain before reconciling.
+
 ## Import Google Timeline
 
 Use the phone's own export (Google Maps → Settings → Personal content → Export Timeline data). Dawarich detects the format, including the on-device `Timeline.json`, Takeout `Records.json` and Semantic Location History. Upload it under Imports → New from a browser on the LAN; the import runs as a background job. Spot-check a few days you remember against the export.

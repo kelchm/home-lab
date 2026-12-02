@@ -51,6 +51,9 @@ spec:
             env: &env
               RAILS_ENV: production
               SELF_HOSTED: "true"
+              # Defer the 1.24 speed and country jobs until the archive review.
+              # See docs/runbooks/dawarich.md for the manual enqueue.
+              SKIP_POINT_DIMENSION_BACKFILL: "1"
               TIME_ZONE: America/New_York
               APPLICATION_HOSTS: &host dawarich.home.kelch.io
               # Traefik terminates TLS; this turns on secure cookies and the
