@@ -25,7 +25,6 @@ spec:
               TZ: America/New_York
               HANAMI_PORT: '2300'
               API_URI: https://terminus.home.kelch.io
-              APP_SETUP: 'true'
               FIRMWARE_SYNCHRONIZER: 'false'
             envFrom:
             - secretRef:
@@ -75,8 +74,12 @@ spec:
             - /bin/bash
             - -ec
             args:
-            - until pg_isready -h 127.0.0.1 -p 5432; do sleep 2; done; exec scripts/docker/entrypoint bundle exec puma --config
-              ./config/puma.rb
+            - |
+              until pg_isready -h 127.0.0.1 -p 5432; do sleep 2; done
+              bundle exec hanami assets compile
+              # The app image ships pg_dump 18. Use the database container for PostgreSQL 19 dumps.
+              bundle exec hanami db migrate --no-dump
+              APP_SETUP=false exec scripts/docker/entrypoint bundle exec puma --config ./config/puma.rb
           database:
             image:
               repository: docker.io/library/postgres
