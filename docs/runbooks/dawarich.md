@@ -34,6 +34,26 @@ PostGIS 3.6.4 → 3.7.0 completed on 2026-11-12 UTC through [#1427](https://gith
 
 An image update installs the extension binaries; it does not finish the SQL extension upgrade. Once both CNPG instances ran the target image and were Ready, `SELECT postgis_extensions_upgrade();` ran in `dawarich` on the current primary, as specified by [PostGIS's upgrade instructions](https://www.postgis.net/2026/10/PostGIS-3.7.0/). Check `pg_extension` and `postgis_full_version()` afterward. Preserve the pre-change CNPG recovery point and take a new backup after acceptance; do not assume an image downgrade reverses extension changes. A newly completed standby backup can still need its final WAL segment archived: the drill required a normal `pg_switch_wal()` on the primary and confirmation in `pg_stat_archiver` before recovery completed. The [CNPG restore procedure](cnpg-backup-restore.md#1-alongside-the-running-database) remains the recovery path.
 
+## Dawarich 1.24 upgrade
+
+The web startup applies schema changes before it accepts requests. Before merging the 1.24 bump, confirm the worker queue is quiet, verify a database restore and suspend `HelmRelease/personal/dawarich`. The app keeps serving on 1.23 while suspended. After merging, reconcile the root `flux-system` Kustomization, then `cluster-apps` and `personal/dawarich`, in that order. Check the live HelmRelease for `spec.suspend: true`, the 1.24 app and worker image, the skip flag and `RetryOnFailure` with no remediation block. Resume only after those checks, then verify the app serves historical points, the worker is healthy and WAL archiving advances.
+
+To return to 1.23, follow the [CloudNativePG replacement procedure](cnpg-backup-restore.md#replace-a-database) with these changes. Verify a pre-upgrade recovery point alongside production, then suspend the Dawarich Kustomization and HelmRelease and scale the app to zero. Stage the 1.23 image in Git alongside the database recovery target. After removing the old database resources as described in that procedure, resume only the Kustomization. Confirm the database is Ready, its schema and history match the recovery point, and the still-suspended HelmRelease selects 1.23. Then resume the HelmRelease and verify the web and worker against the restored database. Replay any point imports or phone fixes received after the recovery point.
+
+`SKIP_POINT_DIMENSION_BACKFILL=1` defers flight-speed derivation and country-name linking while the schema upgrade runs. The migrations are recorded as applied. Agree on a quiet window in [#1674](https://github.com/kelchm/home-lab/issues/1674), confirm the worker is quiet and capture point and country totals and a fresh recovery point. Enqueue country linking first.
+
+```sh
+kubectl -n personal exec deploy/dawarich -c app -- bin/rails runner 'DataMigrations::LinkCountryNamesJob.perform_later'
+```
+
+Wait for `[LinkCountryNames] completed at id ...` or `tallied ... 0 can be linked` in the worker logs. A scheduled pause between batches can leave the active queue empty. Then enqueue the speed job.
+
+```sh
+kubectl -n personal exec deploy/dawarich -c app -- bin/rails runner 'DataMigrations::BackfillMissingVelocitiesJob.perform_later'
+```
+
+Check the speed job's per-import completion logs, compare the resulting totals and confirm WAL archiving advances. After both jobs finish, remove the flag so later point-dimension migrations can schedule their own backfills. Removing it replaces the pod and clears Valkey. Before reconciling, verify there are no busy workers, queued jobs, scheduled continuations or retries in Sidekiq.
+
 ## Import Google Timeline
 
 Use the phone's own export (Google Maps → Settings → Personal content → Export Timeline data). Dawarich detects the format, including the on-device `Timeline.json`, Takeout `Records.json` and Semantic Location History. Upload it under Imports → New from a browser on the LAN; the import runs as a background job. Spot-check a few days you remember against the export.
