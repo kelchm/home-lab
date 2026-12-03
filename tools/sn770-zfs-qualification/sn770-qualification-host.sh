@@ -157,8 +157,8 @@ worker() {
       [ "$elapsed" -ge "$duration" ] && [ "$count" -ge "$scrub_target" ] && break
       printf '%s scrub_start count=%s\n' "$(timestamp)" "$((count + 1))" >>"$log"
       zpool scrub -w "$pool" >>"$log" 2>&1 || { request_failure zpool_scrub_failed; return; }
-    zpool status -xv "$pool" >>"$log" 2>&1 || { request_failure zpool_status_failed; return; }
-    zpool status -xv "$pool" | grep -Eq 'errors: No known data errors' || { request_failure zpool_data_error; return; }
+      zpool status -xv "$pool" >>"$log" 2>&1 || { request_failure zpool_status_failed; return; }
+      zpool status -xv "$pool" | grep -F 'errors: No known data errors' >/dev/null || { request_failure zpool_data_error; return; }
       printf '%s scrub_complete count=%s\n' "$(timestamp)" "$((count + 1))" >>"$log"
       count=$((count + 1)); write_count scrubs "$count"
     done
@@ -202,9 +202,9 @@ worker() {
       expected_bytes=$(cat "$run_dir/namespace_bytes" 2>/dev/null || echo 0)
       [ "$current_bytes" = "$expected_bytes" ] || { request_failure namespace_capacity_changed; return; }
       pool_status=$(zpool status "$pool" 2>&1) || { request_failure zpool_not_online_or_error; return; }
-      printf '%s\n' "$pool_status" | grep -Eq 'state: +ONLINE' || { request_failure zpool_not_online_or_error; return; }
-      printf '%s\n' "$pool_status" | grep -Eqi 'permanent error|suspended' && { request_failure zpool_permanent_or_suspended; return; }
-      printf '%s\n' "$pool_status" | grep -Eq 'errors: No known data errors' || { request_failure zpool_data_error; return; }
+      grep -Eq 'state: +ONLINE' <<<"$pool_status" || { request_failure zpool_not_online_or_error; return; }
+      grep -Eqi 'permanent error|suspended' <<<"$pool_status" && { request_failure zpool_permanent_or_suspended; return; }
+      grep -Eq 'errors: No known data errors' <<<"$pool_status" || { request_failure zpool_data_error; return; }
       if ! current_smart=$(nvme smart-log /dev/nvme0 2>/dev/null); then
         request_failure smart_unreadable; return
       fi

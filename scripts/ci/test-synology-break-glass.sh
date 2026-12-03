@@ -80,15 +80,15 @@ cp "${TEST_DIR}/good.env" "${PROJECT}/app.sops.env"
 run || fail "a decryptable project was refused"
 grep -qx 'TOKEN=throwaway' "${SENT}/app.sops.env" || fail "the staged secret was not decrypted"
 if grep -rq 'ENC\[' "${SENT}"; then fail "ciphertext was sent"; fi
-if find "${SENT}" \( -perm -g=r -o -perm -o=r \) | grep -q .; then fail "staged files are readable by group or others"; fi
+if find "${SENT}" \( -perm -g=r -o -perm -o=r \) | grep . >/dev/null; then fail "staged files are readable by group or others"; fi
 grep -q 'docker stop doco-cd' "${LOG}" || fail "doco-cd was not stopped"
-tail -n 1 "${LOG}" | grep -q "find '/volume1/docker/break-glass/app' -type f -name '\*.sops.env'" ||
+grep -q "find '/volume1/docker/break-glass/app' -type f -name '\*.sops.env'" <<<"$(tail -n 1 "${LOG}")" ||
     fail "the decrypted files were not removed from Athena last"
 echo "ok: decrypted, applied and cleaned up"
 
 # A Compose failure still removes the decrypted files.
 if FAIL_COMPOSE=1 run; then fail "a Compose failure was reported as success"; fi
-tail -n 1 "${LOG}" | grep -q 'find ' || fail "a Compose failure left decrypted files on Athena"
+grep -q 'find ' <<<"$(tail -n 1 "${LOG}")" || fail "a Compose failure left decrypted files on Athena"
 echo "ok: Compose failure cleaned up"
 
 # A secret this key cannot decrypt stops everything before Athena is touched.

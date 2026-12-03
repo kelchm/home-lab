@@ -71,10 +71,10 @@ services:
           for saved in /work/state/decisions/*; do
             [ -e "$$saved" ] || continue
             saved_key=$${saved##*/}
-            printf '%s\n' "$$saved_key" | grep -Eq '^takeout-[0-9]{8}T[0-9]{6}Z(-[0-9]+){1,2}\.zip\.[0-9a-f]{32}\.[0-9]+$$' || { fail "invalid state identity $$saved_key"; return 1; }
+            printf '%s\n' "$$saved_key" | grep -E '^takeout-[0-9]{8}T[0-9]{6}Z(-[0-9]+){1,2}\.zip\.[0-9a-f]{32}\.[0-9]+$$' >/dev/null || { fail "invalid state identity $$saved_key"; return 1; }
             export_time "$${saved_key%%.zip.*}.zip" || { fail "invalid state identity $$saved_key"; return 1; }
             saved_decision=$$(cat "$$saved") || return 1
-            printf '%s\n' "$$saved_decision" | grep -Eq "^$$VERSION (accepted|ignored|quarantined) $$epoch [a-z-]+$$" || { fail "invalid state record $$saved_key"; return 1; }
+            printf '%s\n' "$$saved_decision" | grep -E "^$$VERSION (accepted|ignored|quarantined) $$epoch [a-z-]+$$" >/dev/null || { fail "invalid state record $$saved_key"; return 1; }
             case "$$saved_decision" in
               "$$VERSION accepted "*) [ "$$epoch" -le "$$latest" ] || latest=$$epoch ;;
             esac
@@ -219,7 +219,7 @@ services:
           esac
         done
         case "$$GDRIVE_CLIENT_ID" in *.apps.googleusercontent.com) ;; *) fail 'invalid OAuth client ID'; exit 1 ;; esac
-        printf '%s\n' "$$GDRIVE_TOKEN" | grep -Eq '"refresh_token"[[:space:]]*:[[:space:]]*"[^"]+"' || { fail 'missing refresh token'; exit 1; }
+        printf '%s\n' "$$GDRIVE_TOKEN" | grep -E '"refresh_token"[[:space:]]*:[[:space:]]*"[^"]+"' >/dev/null || { fail 'missing refresh token'; exit 1; }
         case "$$HC_PING_URL" in https://hc-ping.com/*) ;; *) fail 'invalid ping URL'; exit 1 ;; esac
         printf '[gdrive]\ntype = drive\nscope = drive.readonly\nclient_id = %s\nclient_secret = %s\ntoken = %s\n' \
           "$$GDRIVE_CLIENT_ID" "$$GDRIVE_CLIENT_SECRET" "$$GDRIVE_TOKEN" > /config/rclone/rclone.conf
