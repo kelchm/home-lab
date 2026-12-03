@@ -34,7 +34,7 @@ for command in docker helm kind kubectl kubectl-cnpg yq; do
         exit 1
     }
 done
-if kind get clusters | grep -qx "${name}"; then
+if kind get clusters | grep -x "${name}" >/dev/null; then
     printf 'ERROR: kind cluster %s already exists\n' "${name}" >&2
     exit 1
 fi
@@ -155,7 +155,7 @@ helm install cnpg "$(yq '.spec.url' "${chart}"):$(yq '.spec.ref.tag' "${chart}")
     --kubeconfig "${kubeconfig}" --kube-context "kind-${name}" -n cnpg-system --create-namespace \
     --set monitoring.podMonitorEnabled=false --wait --timeout 240s >/dev/null
 operator="$(k -n cnpg-system get deploy -o 'jsonpath={.items[0].spec.template.spec.containers[0].image}')"
-kubectl-cnpg version | grep -q "Version:${operator##*:} " || {
+kubectl-cnpg version | grep "Version:${operator##*:} " >/dev/null || {
     printf 'ERROR: kubectl-cnpg does not match operator %s\n' "${operator}" >&2
     exit 1
 }

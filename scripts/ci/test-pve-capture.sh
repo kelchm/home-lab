@@ -199,7 +199,7 @@ done
     fail "success: unexpected files in recovery directory"
 assert_prior_intact success
 sha256sum -c "${TEST_DIR}/stdout" >/dev/null || fail "success: printed digests do not match"
-grep -c -- '-o BatchMode=yes -o ConnectTimeout=10' "${SSH_LOG}" | grep -qx 3 || fail "success: ssh may prompt or wait"
+[[ $(grep -c -- '-o BatchMode=yes -o ConnectTimeout=10' "${SSH_LOG}") == 3 ]] || fail "success: ssh may prompt or wait"
 grep -q "sudo -n timeout " "${SSH_LOG}" || fail "success: remote capture is not time-bounded"
 
 listing="$(members "$(archive pve-sbx-1)")"
