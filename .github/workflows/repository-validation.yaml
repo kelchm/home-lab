@@ -704,7 +704,7 @@ jobs:
         if: needs.pre-job.outputs.skills_changed == 'true'
         uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
-          version: "0.13.10"
+          version: "0.13.12"
           enable-cache: false
 
       - name: Validate Agent Skills
@@ -807,7 +807,7 @@ jobs:
         if: needs.pre-job.outputs.sparkrun_changed == 'true'
         uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
-          version: "0.13.10"
+          version: "0.13.12"
           enable-cache: false
 
       # The API access test loads its policy into network namespaces with the real nft.
