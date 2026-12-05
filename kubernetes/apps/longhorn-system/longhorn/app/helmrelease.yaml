@@ -74,9 +74,10 @@ spec:
           backupTargetName: '{{ .Values.persistence.backupTargetName }}'
 
     # Pin longhorn-manager to the x86 storage nodes (the only nodes with
-    # br-storage / VLAN 25 and /var/mnt/longhorn). GPU worker nodes also carry
-    # a permanent NoSchedule taint that Longhorn Deployments and system-managed
-    # DaemonSets do not tolerate.
+    # br-storage / VLAN 25 and /var/mnt/longhorn). GPU worker nodes will carry
+    # a permanent NoSchedule taint via Talos registerWithTaints (tracked in
+    # #1722) that Longhorn Deployments and system-managed DaemonSets do not
+    # tolerate.
     longhornManager:
       nodeSelector:
         kubernetes.io/arch: amd64
