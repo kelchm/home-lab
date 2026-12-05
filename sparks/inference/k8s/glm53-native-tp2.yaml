@@ -49,6 +49,8 @@ spec:
           - name: tensorfold
             image: ghcr.io/kelchm/spark-inference/glm53-mia@sha256:0956a18406597abc252564b6f23e7f205dc35c5eac5b475ea6c0c229d10d4d9c
             # Rank 0 runs directly as PID 1 so SIGTERM flushes --learn-conversations cleanly.
+            # Host unified-memory protection (kubelet evictionHard vs a dedicated MemAvailable
+            # watchdog DaemonSet) is evaluated on live Talos 64K NVMe in #1722 (superseding #944).
             command:
               - /opt/tensorfold/native/bin/tensorfold-native
             args:
