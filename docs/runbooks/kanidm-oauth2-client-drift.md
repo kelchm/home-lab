@@ -2,95 +2,63 @@
 
 ## When this happens
 
-After creating or modifying a `KanidmOAuth2Client`, you observe that the
-OIDC callback to a gated host fails with one of:
+After creating or modifying a `KanidmOAuth2Client`, an OIDC callback to a gated host can fail with these symptoms.
 
 - Browser: "Failed to exchange auth code"
 - `traefik-admin` logs: `[ERROR] [traefik-oidc-auth] exchangeAuthCode:
   received bad HTTP response from Provider (Status: 401)`
 
-The kaniop-emitted Secret in the cluster holds a `CLIENT_SECRET` value
-that kanidm doesn't recognise — kanidm returns 401 on its token endpoint
-when traefik-oidc-auth POSTs to exchange the authorization code.
+One cause is a `CLIENT_SECRET` that Kanidm rejects when the app exchanges the authorization code. The recovery checks distinguish a rejected credential from a pending operator verification or a stale credential in the app process.
 
 ## Why it happens
 
-kanidm runs as a multi-replica StatefulSet and its replication is
-eventually consistent. kaniop's reconcile of a `KanidmOAuth2Client` is a
-multi-step API conversation against a headless kanidm Service (kaniop
-forces `clusterIP: None` when replication is enabled and the `Kanidm`
-CR exposes no `sessionAffinity` knob). If consecutive calls land on
-different kanidm pods *before* replication has converged, two pods may
-each create the OAuth2 entry independently and each generate their own
-random `basic_secret`. kanidm conflict-resolution then keeps one of the
-two; kaniop reads `_basic_secret` from whichever pod answers next and
-writes that value to the K8s Secret. The two can differ.
+Kanidm replicates changes asynchronously. Older Kaniop releases sent OAuth reconciliation requests through the headless Service, so consecutive operations could read and write different replicas before they agreed. That could leave the Kubernetes Secret holding a different credential from Kanidm. [Kanidm replication](https://kanidm.github.io/kanidm/stable/repl/index.html)
 
-This is structural per the kanidm docs (multi-replica writes require
-"sticky sessions or active-passive"). kaniop has no compare-and-swap,
-no retry-on-conflict, and no documented procedure to keep them in
-lockstep. The recovery path is to force kanidm to regenerate the secret
-and let kaniop re-read it.
+Kaniop 0.26.0 persists a writer on the `Kanidm` resource and sends management requests through a Service that selects that pod. It checks that the OAuth entry and credential agree across the local replicas before publishing a repaired or rotated Secret. A confidential client's `SecretInitialized=True` condition with reason `SecretVerified` confirms that its Kubernetes Secret matches the replicas. `SecretUnverified` means verification or replication is pending. `SecretCredentialMismatch` means the Secret has a mismatched client ID, client secret, or configured alias. [Upstream writer change](https://github.com/pando85/kaniop/commit/6eeae260553fb8d76d6533b85af695fbf47ececd)
 
 ## Recovery
 
-1. **Verify the drift.** Probe kanidm's token endpoint with the current
-   K8s Secret value. A bad code with a *valid* client_secret returns
-   400 ("invalid_grant"). A *wrong* client_secret returns 401.
+1. **Read the client condition.** If it reports `SecretUnverified`, check that the management writer endpoint and other Kanidm replicas are Ready, then let Kaniop reconcile. If it reports `SecretVerified` and the app still gets 401, check that the app has loaded the current Secret.
 
    ```sh
-   SEC=$(kubectl -n network get secret <client>-kanidm-oauth2-credentials \
-     -o jsonpath='{.data.CLIENT_SECRET}' | base64 -d)
-   curl -ks -o /dev/null -w "%{http_code}\n" \
-     -X POST https://auth.home.kelch.io/oauth2/token \
-     -H "Content-Type: application/x-www-form-urlencoded" \
-     -u "<client>:$SEC" \
-     --data 'grant_type=authorization_code&code=fake&redirect_uri=https://<host>/oidc/callback'
+   namespace=network
+   client=arr-suite
+   redirect_uri=https://sonarr.home.kelch.io/oidc/callback
+   kubectl -n "$namespace" get kanidmoauth2client "$client" \
+     -o jsonpath='{.status.conditions[?(@.type=="SecretInitialized")]}{"\n"}'
    ```
 
-   401 = drift confirmed. 400 = secrets agree; problem is elsewhere.
+2. **Confirm the credential at the token endpoint.** Probe with the Kubernetes Secret and a deliberately invalid authorization code. Kanidm 1.12.2 returned HTTP 400 (`invalid_request`) for the accepted client credentials during the rollout and HTTP 401 for an incorrect client credential. Use the client's registered redirect URI and keep TLS verification enabled.
 
-2. **Force kaniop to rotate.** Annotate the CR with
-   `kaniop.rs/force-secret-rotation=true`. kaniop calls
-   `idm_oauth2_rs_update(name, reset_secret=true)` on kanidm, re-reads
-   `_basic_secret`, patches the K8s Secret, and auto-clears the
-   annotation. The same reconcile sequence so the new secret is read
-   from the same pod that just generated it — no second race window.
+   ```bash
+   (
+     set -o pipefail
+     curl_config=$(
+       kubectl -n "$namespace" get secret "$client-kanidm-oauth2-credentials" \
+         -o jsonpath='{.data.CLIENT_SECRET}' \
+         | base64 -d \
+         | jq -Rers --arg client "$client" 'select(length > 0) | "user = " + (($client + ":" + .) | @json)'
+     ) || exit
+     printf '%s\n' "$curl_config" \
+       | curl --config - --silent --show-error --output /dev/null \
+         --write-out '%{http_code}\n' https://auth.home.kelch.io/oauth2/token \
+         --data-urlencode 'grant_type=authorization_code' \
+         --data-urlencode 'code=rollout-smoke-invalid' \
+         --data-urlencode "redirect_uri=$redirect_uri"
+   )
+   ```
+
+3. **Rotate a persistently rejected credential.** Once the replicas agree and the operator has had a chance to repair the Secret, request a rotation if the credential still needs replacing. Kaniop resets the credential on the writer and publishes the new value once the replicas agree. It then clears the force and pending annotations.
 
    ```sh
-   kubectl -n network annotate kanidmoauth2client <client> \
+   kubectl -n "$namespace" annotate kanidmoauth2client "$client" \
      kaniop.rs/force-secret-rotation=true --overwrite
    ```
 
-3. **Wait ~10s and re-probe.** Expected: secret value changes, HTTP
-   returns 400, annotation cleared.
-
-   ```sh
-   sleep 10
-   kubectl -n network get kanidmoauth2client <client> \
-     -o jsonpath='{.metadata.annotations.kaniop\.rs/force-secret-rotation}'
-   # repeat the curl probe from step 1 — expect 400
-   ```
-
-4. **Verify in browser.** Fresh-incognito visit to a gated host, log in
-   via kanidm, complete the redirect. Should succeed without "Failed to
-   exchange auth code".
+4. **Verify recovery.** Wait for the rotation annotations to clear and for `SecretVerified`. Repeat the token probe and confirm the application loaded the updated Secret. Sign in to the gated host in a private window and confirm the redirect completes.
 
 ## Notes
 
-- The annotation is operational — do *not* commit it to Git. kaniop
-  auto-clears it after a successful rotation; baking it into the
-  manifest would re-trigger rotation on every Flux reconcile.
-- stakater/reloader is set on traefik-admin for the credential Secrets,
-  so kaniop's K8s Secret patch automatically rolls the traefik-admin
-  pods. New pod env picks up the rotated value; the plugin re-reads at
-  request time from process env.
-- After rotation, any users currently authenticated against the
-  affected client are unaffected (the rotation only changes the
-  `client_secret`, not the session cookie's encryption key).
-- The `force-secret-rotation` annotation was added in
-  [pando85/kaniop#648](https://github.com/pando85/kaniop/pull/648). The underlying
-  multi-replica `basic_secret` read-after-write race is not tracked upstream: kaniop
-  reads the secret back from a separate, possibly not-yet-converged pod across the
-  headless (`clusterIP: None`) Service. See the eventual-consistency caveat in the
-  [kanidm replication docs](https://kanidm.github.io/kanidm/stable/repl/index.html).
+- Apply the annotation to the live resource. Committing it to Git would re-trigger rotation on Flux reconciliation.
+- Stakater Reloader watches the credential Secrets used by `traefik-admin`. When Kaniop updates one, the replacement Traefik pods load the rotated credential in their environment.
+- Rotation changes the OAuth client credential. Existing Traefik sessions use a separate cookie encryption key.
