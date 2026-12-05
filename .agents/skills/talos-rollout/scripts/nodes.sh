@@ -2,6 +2,42 @@
 # Shared node inventory lookup from talos/talconfig.yaml for talos-rollout scripts.
 # Sourced by sibling scripts; requires yq and no cluster access.
 
+# Load mise-managed tools/defaults without overwriting explicit KUBECONFIG or
+# TALOSCONFIG paths that already point to existing files.
+# Mode: "all" (default: yq + talhelper + both creds), "kube" (yq + KUBECONFIG),
+# or "tools" (yq + talhelper only).
+bootstrap_mise_env() {
+    local root_dir="${1:?root_dir is required}"
+    local mode="${2:-all}"
+    local saved_kubeconfig='' saved_talosconfig='' need_mise=0
+
+    [[ -n "${KUBECONFIG:-}" && -f "${KUBECONFIG}" ]] && saved_kubeconfig="$KUBECONFIG"
+    [[ -n "${TALOSCONFIG:-}" && -f "${TALOSCONFIG}" ]] && saved_talosconfig="$TALOSCONFIG"
+
+    command -v yq >/dev/null 2>&1 || need_mise=1
+    case "$mode" in
+        all)
+            command -v talhelper >/dev/null 2>&1 || need_mise=1
+            [[ -n "$saved_kubeconfig" ]] || need_mise=1
+            [[ -n "$saved_talosconfig" ]] || need_mise=1
+            ;;
+        kube)
+            [[ -n "$saved_kubeconfig" ]] || need_mise=1
+            ;;
+        tools)
+            command -v talhelper >/dev/null 2>&1 || need_mise=1
+            ;;
+    esac
+
+    if (( need_mise )) && command -v mise >/dev/null 2>&1; then
+        eval "$(cd "$root_dir" && mise env -s bash)"
+    fi
+
+    [[ -n "$saved_kubeconfig" ]] && export KUBECONFIG="$saved_kubeconfig"
+    [[ -n "$saved_talosconfig" ]] && export TALOSCONFIG="$saved_talosconfig"
+    return 0
+}
+
 # Print TSV rows: hostname<TAB>ipAddress<TAB>controlPlane (true|false)
 list_cluster_nodes() {
     local root_dir="${1:?root_dir is required}"

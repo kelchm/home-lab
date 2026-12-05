@@ -12,15 +12,9 @@ readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 cd "${ROOT_DIR}"
 
-if command -v mise >/dev/null 2>&1 \
-    && { ! command -v yq >/dev/null 2>&1 || ! command -v talhelper >/dev/null 2>&1 \
-      || [[ -z "${KUBECONFIG:-}" || ! -f "${KUBECONFIG}" ]] \
-      || [[ -z "${TALOSCONFIG:-}" || ! -f "${TALOSCONFIG}" ]]; }; then
-    eval "$(mise env -s bash)"
-fi
-
 # shellcheck source=../../.agents/skills/talos-rollout/scripts/nodes.sh
 source "${ROOT_DIR}/.agents/skills/talos-rollout/scripts/nodes.sh"
+bootstrap_mise_env "${ROOT_DIR}" all
 
 readonly QUERY="${1:-}"
 [[ -n "${QUERY}" ]] || usage

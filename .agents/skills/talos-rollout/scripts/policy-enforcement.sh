@@ -32,13 +32,9 @@ readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
 cd "$ROOT_DIR"
 
-if command -v mise >/dev/null 2>&1 \
-    && { ! command -v yq >/dev/null 2>&1 || [[ -z "${KUBECONFIG:-}" || ! -f "${KUBECONFIG}" ]]; }; then
-    eval "$(mise env -s bash)"
-fi
-
 # shellcheck source=nodes.sh
 source "$SCRIPT_DIR/nodes.sh"
+bootstrap_mise_env "$ROOT_DIR" kube
 
 record=0
 if [[ "${1:-}" == --record ]]; then

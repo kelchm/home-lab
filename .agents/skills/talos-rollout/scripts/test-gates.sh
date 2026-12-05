@@ -271,4 +271,19 @@ diff -u "$TEST_DIR/want-nodes" <(printf '%s\n' "$got_nodes") || fail 'list_clust
 printf 'nodes: []\n' > "$TEST_DIR/talconfig-empty.yaml"
 ! TALOS_CONFIG_FILE="$TEST_DIR/talconfig-empty.yaml" list_cluster_nodes "$TEST_DIR" >/dev/null 2>&1 \
     || fail 'list_cluster_nodes accepted an empty node list'
-echo 'ok: worker nodes, reordered keys, nested patches, and empty inventory handled cleanly'
+# Verify bootstrap_mise_env preserves explicit KUBECONFIG/TALOSCONFIG when mise env runs.
+cat > "$TEST_DIR/bin/mise" <<'STUB'
+#!/usr/bin/env bash
+printf 'export KUBECONFIG="/repo/default/kubeconfig"\nexport TALOSCONFIG="/repo/default/talosconfig"\n'
+STUB
+chmod +x "$TEST_DIR/bin/mise"
+printf 'explicit-talos\n' > "$TEST_DIR/explicit-talosconfig"
+(
+    export KUBECONFIG="$TEST_DIR/kubeconfig" TALOSCONFIG="$TEST_DIR/explicit-talosconfig"
+    # Force need_mise by omitting yq/talhelper from PATH while keeping stubbed mise.
+    PATH="$TEST_DIR/bin:/bin:/usr/bin" bootstrap_mise_env "$TEST_DIR" all
+    [[ "$KUBECONFIG" == "$TEST_DIR/kubeconfig" ]] || fail "bootstrap_mise_env clobbered KUBECONFIG: $KUBECONFIG"
+    [[ "$TALOSCONFIG" == "$TEST_DIR/explicit-talosconfig" ]] || fail "bootstrap_mise_env clobbered TALOSCONFIG: $TALOSCONFIG"
+)
+rm -f "$TEST_DIR/bin/mise"
+echo 'ok: worker nodes, reordered keys, nested patches, empty inventory, and mise env preservation handled cleanly'

@@ -10,13 +10,9 @@ usage() {
 
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-if command -v mise >/dev/null 2>&1 \
-    && { ! command -v yq >/dev/null 2>&1 || ! command -v talhelper >/dev/null 2>&1; }; then
-    eval "$(cd "${ROOT_DIR}" && mise env -s bash)"
-fi
-
 # shellcheck source=../../.agents/skills/talos-rollout/scripts/nodes.sh
 source "${ROOT_DIR}/.agents/skills/talos-rollout/scripts/nodes.sh"
+bootstrap_mise_env "${ROOT_DIR}" tools
 
 readonly QUERY="${1:-}"
 [[ -n "${QUERY}" ]] || usage
