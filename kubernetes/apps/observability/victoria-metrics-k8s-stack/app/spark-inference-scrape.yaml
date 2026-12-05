@@ -1,7 +1,8 @@
 ---
-# Scrapes rank-0 inference pods in the `inference` namespace every second,
-# stamping the same job/instance/platform/model/runtime/recipe labels expected
-# by InferenceEngine* alerts and the Spark/TensorFold dashboards.
+# Scrapes head-rank (rank 0 or single-node unranked) inference pods in the
+# `inference` namespace every second, stamping the same
+# job/instance/platform/model/runtime/recipe labels expected by
+# InferenceEngine* alerts and the Spark/TensorFold dashboards.
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
@@ -11,8 +12,6 @@ spec:
     matchNames:
       - inference
   selector:
-    matchLabels:
-      inference.rank: "0"
     matchExpressions:
       - key: inference.runtime
         operator: Exists
@@ -22,6 +21,11 @@ spec:
       interval: 1s
       scrapeTimeout: 800ms
       relabelings:
+        # Only rank 0 (or single-node pods with no rank label) serves HTTP.
+        - sourceLabels:
+            - __meta_kubernetes_pod_label_inference_rank
+          regex: "0|"
+          action: keep
         - targetLabel: job
           replacement: spark-inference
         - sourceLabels:
