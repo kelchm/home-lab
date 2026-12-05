@@ -1,50 +1,36 @@
 #!/usr/bin/env bash
 # Shared node inventory lookup from talos/talconfig.yaml for talos-rollout scripts.
-# Sourced by sibling scripts; requires no yq or cluster access.
+# Sourced by sibling scripts; requires yq and no cluster access.
 
 # Print TSV rows: hostname<TAB>ipAddress<TAB>controlPlane (true|false)
 list_cluster_nodes() {
     local root_dir="${1:?root_dir is required}"
     local config_file="${TALOS_CONFIG_FILE:-$root_dir/talos/talconfig.yaml}"
     [[ -r "$config_file" ]] || { echo "cannot read Talos config: $config_file" >&2; return 1; }
+    command -v yq >/dev/null 2>&1 || { echo "missing required tool: yq" >&2; return 1; }
 
-    awk '
-        function flush() {
-            if (host != "" && ip != "") {
-                printf "%s\t%s\t%s\n", host, ip, (cp == "true" ? "true" : "false")
-            }
-            host = ""; ip = ""; cp = ""
-        }
-        /^nodes:[[:space:]]*$/ { in_nodes = 1; next }
-        in_nodes && /^[^[:space:]#]/ { flush(); in_nodes = 0; next }
-        !in_nodes { next }
-        /^[[:space:]]*-[[:space:]]+hostname:/ {
-            flush()
-            val = $0
-            sub(/^[[:space:]]*-[[:space:]]+hostname:[[:space:]]*/, "", val)
-            sub(/[[:space:]]*(#.*)?$/, "", val)
-            gsub(/^["'\'']|["'\'']$/, "", val)
-            host = val
-            next
-        }
-        /^[[:space:]]+ipAddress:/ {
-            val = $0
-            sub(/^[[:space:]]+ipAddress:[[:space:]]*/, "", val)
-            sub(/[[:space:]]*(#.*)?$/, "", val)
-            gsub(/^["'\'']|["'\'']$/, "", val)
-            ip = val
-            next
-        }
-        /^[[:space:]]+controlPlane:/ {
-            val = $0
-            sub(/^[[:space:]]+controlPlane:[[:space:]]*/, "", val)
-            sub(/[[:space:]]*(#.*)?$/, "", val)
-            gsub(/^["'\'']|["'\'']$/, "", val)
-            cp = val
-            next
-        }
-        END { flush() }
-    ' "$config_file"
+    local rows
+    rows="$(yq -r '
+        (.nodes // [])[]
+        | [
+            (.hostname // ""),
+            (.ipAddress // ""),
+            (if (.controlPlane // false) then "true" else "false" end)
+          ]
+        | @tsv
+    ' "$config_file")" || return 1
+
+    [[ -n "$rows" ]] || { echo "no nodes defined in Talos config: $config_file" >&2; return 1; }
+
+    local host ip cp
+    while IFS=$'\t' read -r host ip cp; do
+        if [[ -z "$host" || -z "$ip" ]]; then
+            echo "incomplete node entry in Talos config: $config_file" >&2
+            return 1
+        fi
+    done <<<"$rows"
+
+    printf '%s\n' "$rows"
 }
 
 # Resolve a hostname or IP against talos/talconfig.yaml.

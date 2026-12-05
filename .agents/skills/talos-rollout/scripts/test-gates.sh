@@ -240,15 +240,19 @@ printf '[]' > "$TEST_DIR/state/ep-cilium-b.json"
 expect_out 'unexpected or empty policy state from cilium-b on k8s-prod-2'
 echo 'ok: rolled node and new failures gate; the recorded known set does not; every node needs a readable agent'
 
-# Worker nodes defined in talconfig.yaml resolve cleanly in policy-enforcement.sh.
+# Worker nodes and non-trivial YAML layouts resolve cleanly via nodes.sh (yq).
 cat > "$TEST_DIR/talconfig-with-worker.yaml" <<'YAML'
-nodes:
-  - hostname: "k8s-prod-1"
-    ipAddress: "10.32.30.11"
+nodes: # trailing comment
+  - ipAddress: "10.32.30.11"
+    hostname: "k8s-prod-1"
     controlPlane: true
+    patches:
+      - |
+        # nested keys inside an inline patch must not overwrite the node row
+        ipAddress: "10.99.99.99"
+        controlPlane: false
   - hostname: "spark-1"
     ipAddress: "10.32.30.14"
-    controlPlane: false
 YAML
 nodes k8s-prod-1 spark-1
 agents k8s-prod-1=cilium-a spark-1=cilium-s1
@@ -258,4 +262,13 @@ printf '%s' '{"items":[{"metadata":{"namespace":"ai","name":"tensorfold-0"},"sta
 TALOS_CONFIG_FILE="$TEST_DIR/talconfig-with-worker.yaml" gate --record 10.32.30.14 || { cat "$TEST_DIR/out" >&2; fail 'worker recording failed'; }
 TALOS_CONFIG_FILE="$TEST_DIR/talconfig-with-worker.yaml" gate spark-1 || { cat "$TEST_DIR/out" >&2; fail 'worker gate failed'; }
 expect_out 'POLICY ENFORCEMENT PASSED for spark-1'
-echo 'ok: worker nodes resolve from talconfig.yaml in policy-enforcement.sh'
+# Verify controlPlane and reordered/nested-patch fields directly via list_cluster_nodes.
+# shellcheck source=nodes.sh
+source "$SCRIPT_DIR/nodes.sh"
+got_nodes="$(TALOS_CONFIG_FILE="$TEST_DIR/talconfig-with-worker.yaml" list_cluster_nodes "$TEST_DIR")"
+printf 'k8s-prod-1\t10.32.30.11\ttrue\nspark-1\t10.32.30.14\tfalse\n' > "$TEST_DIR/want-nodes"
+diff -u "$TEST_DIR/want-nodes" <(printf '%s\n' "$got_nodes") || fail 'list_cluster_nodes output differs'
+printf 'nodes: []\n' > "$TEST_DIR/talconfig-empty.yaml"
+! TALOS_CONFIG_FILE="$TEST_DIR/talconfig-empty.yaml" list_cluster_nodes "$TEST_DIR" >/dev/null 2>&1 \
+    || fail 'list_cluster_nodes accepted an empty node list'
+echo 'ok: worker nodes, reordered keys, nested patches, and empty inventory handled cleanly'

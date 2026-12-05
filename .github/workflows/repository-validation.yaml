@@ -629,11 +629,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install ShellCheck, Task and age
+      - name: Install ShellCheck, Task, yq and age
         if: needs.pre-job.outputs.scripts_changed == 'true'
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          install_args: "aqua:koalaman/shellcheck aqua:go-task/task aqua:FiloSottile/age"
+          install_args: "aqua:koalaman/shellcheck aqua:go-task/task aqua:mikefarah/yq aqua:FiloSottile/age"
 
       # The root Taskfile includes every file under .taskfiles/, so listing
       # all tasks parses each one. It needs no kubeconfig, dotenv or secrets.

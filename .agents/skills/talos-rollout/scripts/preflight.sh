@@ -31,7 +31,7 @@ if command -v mise >/dev/null 2>&1 \
     eval "$(mise env -s bash)"
 fi
 
-for bin in jq kubectl mise; do
+for bin in jq kubectl mise yq; do
     command -v "$bin" >/dev/null 2>&1 || { echo "missing required tool: $bin" >&2; exit 1; }
 done
 
@@ -176,11 +176,17 @@ for index in "${!NODES[@]}"; do
     fi
 done
 
-# Nodes on mixed versions is normal mid-rollout and only a note; the
-# unsupported case is any pair of the three more than one minor apart.
-if [[ -n "$(printf '%s\n' "${live_versions[@]}" | grep . | sort -u | tail -n +2)" ]]; then
+# Nodes on mixed versions is normal mid-rollout and only a note; strip custom
+# build suffixes (e.g. -dgx...) so a worker on the same base Talos release does
+# not look permanently skewed. The unsupported case is any pair of the three
+# more than one minor apart.
+base_live_versions=()
+for v in "${live_versions[@]}"; do
+    [[ -n "$v" ]] && base_live_versions+=("${v%%-*}")
+done
+if [[ -n "$(printf '%s\n' "${base_live_versions[@]}" | grep . | sort -u | tail -n +2)" ]]; then
     note "nodes report different Talos versions ($(printf '%s\n' "${live_versions[@]}" | grep . | sort -u | paste -sd' ' -)) — expected during a version rollout"
-elif [[ -n "${live_versions[0]:-}" && -n "$desired_version" && "${live_versions[0]}" != "$desired_version" ]]; then
+elif [[ -n "${base_live_versions[0]:-}" && -n "$desired_version" && "${base_live_versions[0]}" != "$desired_version" ]]; then
     note "nodes are not on the desired version — expected during a version rollout"
 fi
 

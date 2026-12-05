@@ -34,7 +34,7 @@ fi
 # The shared helpers resolve the kubeconfig the same way.
 export KUBECONFIG="${KUBECONFIG:-$ROOT_DIR/kubeconfig}"
 
-for bin in jq kubectl talosctl yq; do
+for bin in jq kubectl talhelper talosctl yq; do
     command -v "$bin" >/dev/null 2>&1 || { echo "missing required tool: $bin" >&2; exit 1; }
 done
 
@@ -77,16 +77,25 @@ until talos_version="$(talosctl -n "$node_ip" version --short 2>/dev/null)"; do
     sleep "$poll_secs"
 done
 
-expected_version="$(yq '.talosVersion' talos/talenv.yaml)"
+expected_image="$("$ROOT_DIR/scripts/talos/node-install-image.sh" "$node_name")"
+expected_tag="${expected_image%@*}"
+expected_tag="${expected_tag##*:}"
+expected_base="${expected_tag%%-*}"
 server_version="$(awk '
     /^Server:/ { server=1; next }
     server && /^[[:space:]]*Tag:/ { print $2; exit }
     server && /Talos v/ { print $2; exit }
 ' <<<"$talos_version")"
-line "server version ${server_version:-unknown} (target $expected_version)"
+line "server version ${server_version:-unknown} (target $expected_tag)"
 detail "$talos_version"
-if [[ "$server_version" != "$expected_version" && "$server_version" != "${expected_version}-"* ]]; then
-    printf 'server version %s does not match target %s\n' "${server_version:-unknown}" "$expected_version" >&2
+version_ok=0
+if [[ "$expected_tag" == "$expected_base" ]]; then
+    [[ "$server_version" == "$expected_tag" ]] && version_ok=1
+elif [[ "$server_version" == "$expected_tag" || "$server_version" == "$expected_base" || "$expected_tag" == "${server_version}-"* ]]; then
+    version_ok=1
+fi
+if (( version_ok == 0 )); then
+    printf 'server version %s does not match target %s (from %s)\n' "${server_version:-unknown}" "$expected_tag" "$expected_image" >&2
     printf '%s\n' "$talos_version" | sed 's/^/    /' >&2
     exit 1
 fi
@@ -100,13 +109,7 @@ line 'lhnet1 attachments are only possible once this file is back; present'
 
 # --- instance-manager on this node --------------------------------------------
 section "instance-manager on $node_name"
-expects_longhorn=0
-if [[ "$node_is_control_plane" == true ]]; then
-    expects_longhorn=1
-elif (( $(kubectl -n longhorn-system get pods -l app=longhorn-manager --field-selector "spec.nodeName=$node_name" -o json | jq '.items | length') > 0 )); then
-    expects_longhorn=1
-fi
-if (( expects_longhorn == 0 )); then
+if [[ "$node_is_control_plane" != true ]]; then
     line "$node_name is a non-Longhorn worker; skipping per-node instance-manager wait"
 else
     im_reported=0

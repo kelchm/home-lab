@@ -52,15 +52,41 @@ expect_failure 'unknown UserVolumeConfig field' 'invalidField'
 
 reset_fixture
 talos_version="$(yq --exit-status '.talosVersion' "${TEST_DIR}/talos/talenv.yaml")"
-yq -i ".machine.install.image = \"ghcr.io/kindlingai/talos-dgx-kernel/installer:${talos_version}-dgx1022.12-open-64k\"" \
+talos_minor="${talos_version%.*}"
+yq -i ".machine.install.image = \"ghcr.io/kindlingai/talos-dgx-kernel/installer:${talos_minor}.5-dgx1022.11-open-64k\"" \
     "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
 "${SCRIPT_DIR}/validate-talos.sh" "${TEST_DIR}/talos" > "${TEST_DIR}/output.log" 2>&1
-echo 'ok: suffixed custom installer tag matching talenv.yaml accepted'
+echo 'ok: Kindling DGX installer tag within the same Talos minor accepted'
+
+reset_fixture
+yq -i '.nodes += [{
+    "hostname": "spark-1",
+    "ipAddress": "10.32.30.14",
+    "installDisk": "/dev/nvme0n1",
+    "controlPlane": false,
+    "patches": ["machine:\n  install:\n    image: ghcr.io/kindlingai/talos-dgx-kernel/installer:'"${talos_minor}"'.5-dgx1022.11-open-64k"]
+}]' "${TEST_DIR}/talos/talconfig.yaml"
+spark_image="$("${SCRIPT_DIR}/../talos/node-install-image.sh" 10.32.30.14 "${TEST_DIR}/talos")"
+if [[ "${spark_image}" != "ghcr.io/kindlingai/talos-dgx-kernel/installer:${talos_minor}.5-dgx1022.11-open-64k" ]]; then
+    echo "FAIL: node-install-image.sh returned unexpected Spark image: ${spark_image}" >&2
+    exit 1
+fi
+x86_image="$("${SCRIPT_DIR}/../talos/node-install-image.sh" 10.32.30.11 "${TEST_DIR}/talos")"
+if [[ "${x86_image}" != "factory.talos.dev/installer/"*":${talos_version}" ]]; then
+    echo "FAIL: node-install-image.sh returned unexpected x86 image: ${x86_image}" >&2
+    exit 1
+fi
+echo 'ok: node-install-image.sh resolves patched Kindling image for workers and Factory image for x86'
 
 reset_fixture
 yq -i '.machine.install.image = "ghcr.io/kindlingai/talos-dgx-kernel/installer:v1.13.1-dgx1022.12-open-64k"' \
     "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
-expect_failure 'suffixed installer version drift' '.machine.install.image version v1.13.1-dgx1022.12-open-64k does not match talenv.yaml'
+expect_failure 'Kindling minor version drift' '.machine.install.image version v1.13.1-dgx1022.12-open-64k does not match talenv.yaml'
+
+reset_fixture
+yq -i ".machine.install.image = \"factory.talos.dev/installer:${talos_version}-rc.0\"" \
+    "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
+expect_failure 'stock prerelease suffix' ".machine.install.image version ${talos_version}-rc.0 does not match talenv.yaml"
 
 reset_fixture
 yq -i '.machine.install.image = "factory.talos.dev/installer:v1.13.1"' "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"

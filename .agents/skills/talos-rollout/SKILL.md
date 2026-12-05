@@ -5,7 +5,7 @@ description: Safely upgrade or reboot Talos nodes in the k8s-prod homelab cluste
 
 # Talos rollout
 
-Roll Talos through the three combined control-plane/worker nodes without losing etcd quorum, storage health, or remote access. Treat every node as stateful.
+Roll Talos through the `k8s-prod` nodes (the three combined control-plane/storage nodes and any dedicated worker nodes declared in `talos/talconfig.yaml`) without losing etcd quorum, storage health, or remote access. Treat every control-plane node as stateful.
 
 This is an operator-led procedure. The scripts collect facts and enforce mechanical invariants; they do not decide anything. Database strategy, recovery choices, and every go/no-go remain explicit human actions.
 
@@ -13,7 +13,7 @@ This is an operator-led procedure. The scripts collect facts and enforce mechani
 
 - Operate on exactly one node at a time.
 - Take an etcd snapshot before the first node and verify it at its path.
-- Use `task talos:upgrade-node IP=<node-ip>` for upgrades. It runs preflight for that node and stops if any gate fails, and pins `--reboot-mode=powercycle`; never use Talos's default kexec reboot path on these nodes.
+- Use `task talos:upgrade-node IP=<node-ip>` for upgrades. It runs preflight for that node and stops if any gate fails, resolves the per-node `.machine.install.image` from the rendered Talos config (honoring custom worker installer patches), and pins `--reboot-mode=powercycle`; never use Talos's default kexec reboot path on these nodes.
 - Never force a drain. `--force` and `--disable-eviction` bypass Longhorn's drain policy for every workload on the node, not only the one blocking you.
 - Check etcd and Talos health after every node.
 - Require every in-use Longhorn volume attached and healthy, no volume degraded or faulted, and every instance-manager Running and Ready with `longhorn-system/storage-network`, interface `lhnet1`, and a `10.32.25.x` address before moving to the next node. A sandbox recreated without Multus keeps the previous sandbox's network-status annotation, so the gates also require the annotation's default network to name the current `status.podIP` and ask the pod itself whether `lhnet1` carries the annotated address.
@@ -44,7 +44,7 @@ Run preflight against the node you intend to roll first. The candidate argument 
 
 Preflight prints a one-line summary per check and expands raw output only for checks that fail. Set `VERBOSE=1` to see every table. It exits non-zero listing every failed check, so read the whole list rather than fixing the first line and re-running. A query it cannot run at all stops it on the spot with that command's error.
 
-It gates on: routes to every rollout destination, Talos reachable at each node, `talosctl health` passing across the three control-plane nodes, every node answering an etcd member query, all Kubernetes nodes Ready **and uncordoned**, Multus safeguards Ready, every in-use Longhorn volume attached and healthy, and all instance-managers Ready with `lhnet1` present in the pod at the address its network-status names. Given a candidate, it also records how many endpoints already fail to enforce their Cilium policy, for comparison after the roll. It reports without judging: which interface carries your API and Talos paths, any idle Longhorn volume, every CloudNativePG cluster with its instance count and primary placement, every suspended Flux Kustomization, and every PodDisruptionBudget at zero allowed disruptions.
+It gates on: routes to every rollout destination, Talos reachable at each node declared in `talos/talconfig.yaml`, `talosctl health` passing across all control-plane and worker nodes in `talconfig.yaml`, every control-plane node answering an etcd member query, all Kubernetes nodes Ready **and uncordoned**, Multus safeguards Ready, every in-use Longhorn volume attached and healthy, and all instance-managers Ready with `lhnet1` present in the pod at the address its network-status names. Because preflight reads the live node inventory from `talos/talconfig.yaml`, add new worker nodes to `talconfig.yaml` only in the same window they are installed and joined (one at a time) so unenrolled entries do not block x86 maintenance. Given a candidate, it also records how many endpoints already fail to enforce their Cilium policy, for comparison after the roll. It reports without judging: which interface carries your API and Talos paths, any idle Longhorn volume, every CloudNativePG cluster with its instance count and primary placement, every suspended Flux Kustomization, and every PodDisruptionBudget at zero allowed disruptions.
 
 It also reads the `talosctl` client pin from `.mise.toml`, prints it alongside the desired target (`talos/talenv.yaml`) and each node's live version, and warns when any pair is more than one minor apart. The pin drives manual and `apply-node` commands; preflight's own queries select a matching client per node as described above. Talos upgrades only between adjacent minors, so a wider skew is an unsupported combination: settle it before go/no-go, but a warning does not by itself block the rollout. Unparsed versions make the comparison incomplete rather than confirming agreement.
 
@@ -68,13 +68,7 @@ Then, in order:
 
 ## Roll one node
 
-Use the stable mapping:
-
-| Node | Talos IP |
-| --- | --- |
-| `k8s-prod-1` | `10.32.30.11` |
-| `k8s-prod-2` | `10.32.30.12` |
-| `k8s-prod-3` | `10.32.30.13` |
+Use the inventory in `talos/talconfig.yaml` (control-plane/storage nodes `k8s-prod-1`–`k8s-prod-3` at `10.32.30.11`–`10.32.30.13`, plus any enrolled worker nodes). Non-control-plane workers do not run etcd or Longhorn instance-managers; `verify-node.sh` skips the per-node instance-manager wait for workers while still gating on Talos API version (matched to the node's rendered `.machine.install.image`), Kubernetes Ready, Multus CNI config, cluster-wide Longhorn health, and Cilium policy enforcement.
 
 For the selected node:
 
@@ -117,7 +111,7 @@ After all nodes have been rolled:
 .agents/skills/talos-rollout/scripts/preflight.sh
 ```
 
-Confirm every Talos server reports the target version, all three nodes are Ready and uncordoned, etcd is healthy, every in-use Longhorn volume is attached and healthy, and all instance-managers are Running and Ready with `lhnet1`.
+Confirm every Talos server reports its target version, all nodes are Ready and uncordoned, etcd is healthy, every in-use Longhorn volume is attached and healthy, and all instance-managers are Running and Ready with `lhnet1`.
 
 Then check policy enforcement on every node:
 
