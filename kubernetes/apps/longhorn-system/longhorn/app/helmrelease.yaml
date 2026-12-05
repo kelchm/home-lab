@@ -73,17 +73,11 @@ spec:
           dataEngine: '{{ .Values.persistence.dataEngine }}'
           backupTargetName: '{{ .Values.persistence.backupTargetName }}'
 
-    # Pin Longhorn control components to the x86 storage nodes (the only nodes
-    # with br-storage / VLAN 25 and /var/mnt/longhorn). GPU worker nodes also
-    # carry a permanent NoSchedule taint that Longhorn system-managed DaemonSets
-    # do not tolerate.
+    # Pin longhorn-manager to the x86 storage nodes (the only nodes with
+    # br-storage / VLAN 25 and /var/mnt/longhorn). GPU worker nodes also carry
+    # a permanent NoSchedule taint that Longhorn Deployments and system-managed
+    # DaemonSets do not tolerate.
     longhornManager:
-      nodeSelector:
-        kubernetes.io/arch: amd64
-    longhornDriver:
-      nodeSelector:
-        kubernetes.io/arch: amd64
-    longhornUI:
       nodeSelector:
         kubernetes.io/arch: amd64
 
@@ -140,12 +134,6 @@ spec:
       # peers carry the full set). Longhorn provisions the new replica first,
       # then drops the surplus, so numberOfReplicas is never undercut mid-move.
       replicaAutoBalance: best-effort
-
-      # Bootstrap/rebuild default for system-managed components (instance-manager,
-      # engine-image, CSI). On the live cluster, Longhorn ignores defaultSettings
-      # edits while volumes are attached; GPU workers are excluded via their
-      # permanent NoSchedule taint plus longhornManager.nodeSelector above.
-      systemManagedComponentsNodeSelector: "kubernetes.io/arch:amd64"
 
     # Backup target is managed as a BackupTarget CR
     # (longhorn-config/app/backuptarget.yaml), not via defaultSettings —

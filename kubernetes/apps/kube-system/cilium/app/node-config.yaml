@@ -1,0 +1,15 @@
+---
+# Override Cilium's device list for arm64 GPU worker nodes (DGX Sparks) without
+# changing the global HelmRelease `devices` value or rolling the x86 agents.
+# enP7s7 is the 10GbE management NIC on VLAN 30; the ConnectX-7 RoCE fabric
+# interfaces (enp1s0f0np0, enP2p1s0f0np0) stay excluded from Cilium attachment.
+apiVersion: cilium.io/v2
+kind: CiliumNodeConfig
+metadata:
+  name: arm64-gpu-workers
+spec:
+  nodeSelector:
+    matchLabels:
+      kubernetes.io/arch: arm64
+  defaults:
+    devices: "enP7s7"

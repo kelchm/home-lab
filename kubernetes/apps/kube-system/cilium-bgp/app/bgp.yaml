@@ -25,9 +25,9 @@ spec:
 #
 # Graceful restart stays off. With it on, a rebooting node most likely stayed
 # an ECMP next hop until it came back (82-85s outages in #222; the gateway's
-# routes were not read). Every node advertises the externalTrafficPolicy
-# Cluster Services; Local ones, such as iot/vss, only from nodes with an
-# endpoint. Without graceful restart, a node that closes its session is
+# routes were not read). Every selected control-plane node advertises the
+# externalTrafficPolicy Cluster Services; Local ones, such as iot/vss, only
+# from nodes with an endpoint. Without graceful restart, a node that closes its
 # withdrawn at once, and a node that dies once the 9s hold time expires. The
 # cost: a cilium-agent restart also withdraws that node until its session
 # returns. That disrupts connections hashed to it, and possibly some on other
