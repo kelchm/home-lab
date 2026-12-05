@@ -3,9 +3,11 @@
 # The node-exporter speed gauge is bytes/second. Convert it to Mb/s so alert
 # values and annotations match the speeds shown by Talos and UniFi.
 #
-# These are the two physical links common to every production node:
-#   - eno1:    Kubernetes/control-plane trunk, expected at 1 GbE
-#   - enp6s0: Longhorn storage link, expected at 2.5 GbE
+# These are the physical links on the production nodes:
+#   - eno1:         x86 Kubernetes/control-plane trunk, expected at 1 GbE
+#   - enp6s0:       x86 Longhorn storage link, expected at 2.5 GbE
+#   - enP7s7:       DGX Spark VLAN 30/25 management + storage link, expected at 10 GbE
+#   - enp1s0f0np0 / enP2p1s0f0np0: DGX Spark ConnectX-7 RoCE rails, expected at 200 GbE
 #
 # Scope the rule to those exact names so bridges, VLANs, veths, and Cilium
 # devices cannot generate false positives. node_uname_info adds the hostname;
@@ -34,6 +36,16 @@ spec:
               label_replace(
                 node_network_speed_bytes{cluster="k8s-prod", job="node-exporter", device="enp6s0"} * 8 / 1e6 < 2500,
                 "expected_mbps", "2500", "", ".*"
+              )
+              or
+              label_replace(
+                node_network_speed_bytes{cluster="k8s-prod", job="node-exporter", device="enP7s7"} * 8 / 1e6 < 10000,
+                "expected_mbps", "10000", "", ".*"
+              )
+              or
+              label_replace(
+                node_network_speed_bytes{cluster="k8s-prod", job="node-exporter", device=~"enp1s0f0np0|enP2p1s0f0np0"} * 8 / 1e6 < 200000,
+                "expected_mbps", "200000", "", ".*"
               )
             )
             * on (cluster, instance, job) group_left (nodename)

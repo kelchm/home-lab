@@ -11,6 +11,7 @@ resources:
   - ./platform-alerts.yaml
   - ./one-alert-per-machine.yaml
   - ./glkvm.yaml
+  - ./spark-inference-scrape.yaml
   - ./networkpolicy.yaml
 
 # Dashboards as this chart's sync Job produces them, delivered from here so

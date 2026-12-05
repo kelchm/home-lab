@@ -1179,3 +1179,94 @@ tests:
         exp_annotations:
           summary: spark-1 is nearly out of memory, with 1GiB available
           description: Available memory on spark-1 has been under 1.25 GiB for two minutes. Restart the model now, with the clean stop in sparks/inference/sparkrun/README.md if the engine still answers, before an allocation fails or the Spark freezes.
+
+  - name: A Talos Spark on node-exporter fires Spark memory and board temperature alerts while x86 nodes stay quiet
+    interval: 1m
+    input_series:
+    - series: node_memory_MemAvailable_bytes{cluster="k8s-prod",instance="spark-1",platform="k8s",job="node-exporter"}
+      values: 3221225472x5 1073741824x15
+    - series: node_memory_MemAvailable_bytes{cluster="k8s-prod",instance="k8s-prod-1",platform="k8s",job="node-exporter"}
+      values: 1073741824x20
+    - series: node_thermal_zone_temp{cluster="k8s-prod",instance="spark-1",platform="k8s",job="node-exporter",zone="0"}
+      values: 101x10
+    - series: node_thermal_zone_temp{cluster="k8s-prod",instance="k8s-prod-1",platform="k8s",job="node-exporter",zone="0"}
+      values: 101x10
+    alert_rule_test:
+    - eval_time: 9m
+      alertname: NodeMemoryAvailableCritical
+      exp_alerts:
+      - exp_labels:
+          cluster: k8s-prod
+          instance: spark-1
+          platform: k8s
+          job: node-exporter
+          severity: critical
+        exp_annotations:
+          summary: spark-1 is nearly out of memory, with 1GiB available
+          description: Available memory on spark-1 has been under 1.25 GiB for two minutes. Restart the model now, with the clean stop in sparks/inference/sparkrun/README.md if the engine still answers, before an allocation fails or the Spark freezes.
+    - eval_time: 16m
+      alertname: NodeMemoryAvailableLow
+      exp_alerts:
+      - exp_labels:
+          cluster: k8s-prod
+          instance: spark-1
+          platform: k8s
+          job: node-exporter
+          severity: warning
+        exp_annotations:
+          summary: spark-1 has 1GiB of memory available
+          description: Available memory on spark-1 has been under the 2 GiB stop line for ten minutes, and GPU allocations share it. The engine is likely holding memory it will not return. Finish what is running, then restart the model with the clean stop in sparks/inference/sparkrun/README.md, which keeps its prompt states.
+    - eval_time: 6m
+      alertname: NodeBoardTemperatureCritical
+      exp_alerts:
+      - exp_labels:
+          instance: spark-1
+          platform: k8s
+          severity: critical
+        exp_annotations:
+          summary: The board in spark-1 is at 101 °C
+          description: The hottest thermal zone on spark-1 has been within 5 °C of its 104.8 °C critical trip point for five minutes. Check the Spark's airflow and the cabinet temperature, and reduce its workload.
+
+  - name: Spark physical links alert below 10 GbE (enP7s7) and 200 GbE (ConnectX-7) and stay quiet at nominal speed
+    interval: 1m
+    input_series:
+    - series: node_uname_info{cluster="k8s-prod",instance="spark-1",platform="k8s",job="node-exporter",nodename="spark-1"}
+      values: 1x10
+    - series: node_uname_info{cluster="k8s-prod",instance="spark-2",platform="k8s",job="node-exporter",nodename="spark-2"}
+      values: 1x10
+    - series: node_network_speed_bytes{cluster="k8s-prod",instance="spark-1",platform="k8s",job="node-exporter",device="enP7s7"}
+      values: 125000000x10
+    - series: node_network_speed_bytes{cluster="k8s-prod",instance="spark-1",platform="k8s",job="node-exporter",device="enp1s0f0np0"}
+      values: 12500000000x10
+    - series: node_network_speed_bytes{cluster="k8s-prod",instance="spark-2",platform="k8s",job="node-exporter",device="enP7s7"}
+      values: 1250000000x10
+    - series: node_network_speed_bytes{cluster="k8s-prod",instance="spark-2",platform="k8s",job="node-exporter",device="enP2p1s0f0np0"}
+      values: 25000000000x10
+    alert_rule_test:
+    - eval_time: 6m
+      alertname: NodeLinkSpeedDegraded
+      exp_alerts:
+      - exp_labels:
+          cluster: k8s-prod
+          instance: spark-1
+          job: node-exporter
+          platform: k8s
+          device: enP7s7
+          expected_mbps: "10000"
+          nodename: spark-1
+          severity: warning
+        exp_annotations:
+          summary: Node spark-1 physical link is below its expected speed
+          description: Interface enP7s7 on spark-1 negotiated at 1000 Mb/s; expected 10000 Mb/s. Check the cable, keystone, patch lead, switch port, and port profile.
+      - exp_labels:
+          cluster: k8s-prod
+          instance: spark-1
+          job: node-exporter
+          platform: k8s
+          device: enp1s0f0np0
+          expected_mbps: "200000"
+          nodename: spark-1
+          severity: warning
+        exp_annotations:
+          summary: Node spark-1 physical link is below its expected speed
+          description: Interface enp1s0f0np0 on spark-1 negotiated at 100000 Mb/s; expected 200000 Mb/s. Check the cable, keystone, patch lead, switch port, and port profile.
