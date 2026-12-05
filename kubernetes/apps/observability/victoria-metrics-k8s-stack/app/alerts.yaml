@@ -65,10 +65,12 @@ spec:
       labels:
         cluster: k8s-prod
       rules:
+        # AMD k10temp Tctl sensor check applies only to the x86_64 Ryzen nodes;
+        # arm64 GB10 GPU workers report thermal zones instead of Tctl.
         - alert: NodeCPUTemperatureSensorMissing
           expr: |
             group by (cluster, instance, job, nodename, platform) (
-              node_uname_info{cluster="k8s-prod", job="node-exporter"}
+              node_uname_info{cluster="k8s-prod", job="node-exporter", machine="x86_64"}
             )
             unless on (cluster, instance, job)
             (

@@ -1,8 +1,40 @@
 rule_files:
   - rules.yaml
   - node-link-rules.yaml
+  - node-temp-rules.yaml
 evaluation_interval: 1m
 tests:
+  - name: Missing AMD Tctl CPU sensor warns on x86_64 k8s nodes but ignores arm64 GPU workers
+    interval: 1m
+    input_series:
+      - series: node_uname_info{cluster="k8s-prod",instance="k8s-prod-1",job="node-exporter",nodename="k8s-prod-1",platform="k8s",machine="x86_64"}
+        values: 1x20
+      - series: node_uname_info{cluster="k8s-prod",instance="k8s-prod-2",job="node-exporter",nodename="k8s-prod-2",platform="k8s",machine="x86_64"}
+        values: 1x20
+      - series: node_uname_info{cluster="k8s-prod",instance="spark-1",job="node-exporter",nodename="spark-1",platform="k8s",machine="aarch64"}
+        values: 1x20
+      - series: node_hwmon_temp_celsius{cluster="k8s-prod",instance="k8s-prod-2",job="node-exporter",chip="k10temp",sensor="temp1"}
+        values: 45x20
+      - series: node_hwmon_sensor_label{cluster="k8s-prod",instance="k8s-prod-2",job="node-exporter",chip="k10temp",sensor="temp1",label="Tctl"}
+        values: 1x20
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: NodeCPUTemperatureSensorMissing
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: NodeCPUTemperatureSensorMissing
+        exp_alerts:
+          - exp_labels:
+              cluster: k8s-prod
+              instance: k8s-prod-1
+              job: node-exporter
+              nodename: k8s-prod-1
+              platform: k8s
+              severity: warning
+            exp_annotations:
+              summary: CPU temperature sensor is missing on k8s-prod-1
+              description: Node-exporter is still reporting k8s-prod-1, but its CPU Tctl hwmon sensor has been absent for 15 minutes.
+
   - name: A degraded node link keeps its hold across an exporter rollout
     interval: 1m
     input_series:

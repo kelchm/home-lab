@@ -24,3 +24,9 @@ resources:
 images:
   - name: ghcr.io/k8snetworkplumbingwg/whereabouts
     newTag: v0.9.4@sha256:f279fd7dc1124d7819330fb2e07357990b2b4c5d8733aef1b028573c29f05e14
+
+patches:
+  - path: ./patches/amd64-only.yaml
+    target:
+      kind: DaemonSet
+      name: whereabouts

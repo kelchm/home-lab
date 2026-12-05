@@ -30,6 +30,9 @@ spec:
     spec:
       hostNetwork: true
       priorityClassName: system-node-critical
+      # Downloads the amd64 CNI plugins archive for Longhorn's storage-network NAD.
+      nodeSelector:
+        kubernetes.io/arch: amd64
       tolerations:
         - operator: Exists
       initContainers:

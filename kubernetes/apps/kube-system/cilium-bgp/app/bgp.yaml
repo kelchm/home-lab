@@ -1,6 +1,7 @@
 ---
-# BGP cluster config — runs the speaker on every Linux node, peering with the
-# UniFi gateway from each node's VLAN 30 interface.
+# BGP cluster config — runs the speaker on the control-plane nodes only,
+# peering with the UniFi gateway from each node's VLAN 30 interface. GPU worker
+# nodes are excluded so they do not peer with UniFi or attract LB ingress.
 apiVersion: cilium.io/v2alpha1
 kind: CiliumBGPClusterConfig
 metadata:
@@ -8,7 +9,7 @@ metadata:
 spec:
   nodeSelector:
     matchLabels:
-      kubernetes.io/os: linux
+      node-role.kubernetes.io/control-plane: ""
   bgpInstances:
     - name: prod
       localASN: 65020

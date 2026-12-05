@@ -9,6 +9,8 @@ yq '{"groups": [{"name": "hosts", "rules": [.spec.groups[] | select(.name == "ho
     kubernetes/apps/observability/metrics-ingest/app/alerts.yaml > "$test_dir/rules.yaml"
 yq 'select(.metadata.name == "vm-node-physical-link-speed") | {"groups": .spec.groups}' \
     kubernetes/apps/observability/victoria-metrics-k8s-stack/app/alerts.yaml > "$test_dir/node-link-rules.yaml"
-promtool check rules "$test_dir/rules.yaml" "$test_dir/node-link-rules.yaml"
+yq 'select(.metadata.name == "vm-node-hardware-temperature") | {"groups": .spec.groups}' \
+    kubernetes/apps/observability/victoria-metrics-k8s-stack/app/alerts.yaml > "$test_dir/node-temp-rules.yaml"
+promtool check rules "$test_dir/rules.yaml" "$test_dir/node-link-rules.yaml" "$test_dir/node-temp-rules.yaml"
 cp scripts/monitoring/host-alerts.test.yaml "$test_dir/tests.yaml"
 promtool test rules "$test_dir/tests.yaml"
