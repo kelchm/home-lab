@@ -120,7 +120,7 @@ spec:
               # The file check is a shell builtin, so polling it every second
               # costs nothing; kubectl is a full Go process start, TLS
               # handshake and node GET, so it runs only when the conf state
-              # changes, every second while the last call failed, and every
+              # changes, after a one-second pause while calls fail, and every
               # RESYNC_SECONDS otherwise. The resync self-heals drift: a call
               # that reported success without persisting, or the taint being
               # changed by someone else (e.g. registerWithTaints on node
@@ -137,15 +137,20 @@ spec:
                   if [ "${cur}" != "${prev}" ]; then
                     log "state change: ${prev:-init} -> ${cur}"
                   fi
-                  if [ "${cur}" = present ] && remove_taint; then
-                    prev=${cur}
-                    since=0
-                  elif [ "${cur}" = absent ] && apply_taint; then
-                    prev=${cur}
-                    since=0
+                  if [ "${cur}" = present ]; then
+                    remove_taint
+                  else
+                    apply_taint
                   fi
-                  # On kubectl failure neither prev nor since resets, so the
-                  # next iteration retries.
+                  if [ $? -eq 0 ]; then
+                    prev=${cur}
+                    since=0
+                  else
+                    # A failed or timed-out call may still have reached the
+                    # apiserver, so the node's taint is now unknown. Retry on
+                    # the next iteration even if the file flips back.
+                    prev=unknown
+                  fi
                 fi
                 sleep 1
                 since=$((since + 1))
