@@ -1,10 +1,10 @@
 # Jellyfin exporter
 
-[jellyfin_exporter](https://github.com/rebelcore/jellyfin_exporter) v1.6.0 runs as one Deployment (`jellyfin-exporter`). It reads Jellyfin through its Service with a copy of Homepage's Jellyfin API key and serves Prometheus metrics on port 9594. Jellyfin's pod, settings, route and API keys are unchanged.
+[jellyfin_exporter](https://github.com/rebelcore/jellyfin_exporter) runs as one Deployment (`jellyfin-exporter`). It reads Jellyfin through its Service with a copy of Homepage's Jellyfin API key and serves Prometheus metrics on port 9594. Jellyfin's pod, settings, route and API keys are unchanged.
 
 ## Why this exporter
 
-It is the exporter [issue 746](https://github.com/kelchm/home-lab/issues/746) named, and it is maintained: 1.5.3 and 1.6.0 shipped in October 2026, and the last push was November 9. The image is built from scratch, runs as user 65534 and is multi-arch (amd64 included). The pinned index digest carries a Sigstore signature from the upstream `publish.yml` workflow for a version tag, and the binary reports revision `a886a700`, the `v1.6.0` tag commit.
+It is the exporter selected in [issue 746](https://github.com/kelchm/home-lab/issues/746). The image is built from scratch, runs as user 65534 and includes an amd64 build. The [v1.6.1 image pin](https://github.com/rebelcore/jellyfin_exporter/releases/tag/v1.6.1) was verified against the Sigstore signature from the upstream release workflow for that tag.
 
 Jellyfin's native `EnableMetrics` setting is not needed and stays off: it serves .NET runtime and HTTP metrics, while the stock dashboard reads only this exporter's library, session, storage and task metrics. Jellyfin's route answers `/metrics` with 404, and this change keeps it that way.
 
@@ -45,4 +45,4 @@ Every expression was checked against VictoriaMetrics v1.156.0 scraping the pinne
 
 ## Rotation
 
-The key is the Jellyfin API key named `homepage` (Jellyfin dashboard → API Keys). `HOMEPAGE_VAR_JELLYFIN_KEY` in `homepage-secret` and `JELLYFIN_TOKEN` in this app's `secret.sops.yaml` both hold it. After replacing it in Jellyfin, update both Secrets (`secret.sops.yaml`'s header shows a `sops set` form that keeps the key out of process arguments), then `kubectl -n media rollout restart deploy/jellyfin-exporter`. The exporter reads its key only at startup; Reloader restarts Homepage.
+The key is the Jellyfin API key named `homepage` (Jellyfin dashboard → API Keys). `HOMEPAGE_VAR_JELLYFIN_KEY` in `homepage-secret` and `JELLYFIN_TOKEN` in this app's `secret.sops.yaml` both hold it. After replacing it in Jellyfin, update both Secrets (`secret.sops.yaml`'s header shows a `sops set` form that keeps the key out of process arguments), then `kubectl -n media rollout restart deploy/jellyfin-exporter`. The Deployment passes the key through `JELLYFIN_TOKEN`, and the exporter requires a nonblank value at startup. Reloader restarts Homepage.
