@@ -35,8 +35,12 @@ local TEXT_LEVEL = {
   -- Level right-aligned in five columns: `[ warn]`, `[error]`.
   ['fluent-bit'] = { '^%[%d%d%d%d/%d%d/%d%d %d%d:%d%d:%d%d%.%d+%] %[ *(%a+)%]' },
   -- Native Zig TensorFold std.log lines (`info:`, `warning:`, `error:`), with
-  -- optional leading UTC timestamp (`TENSORFOLD_LOG_TIME=1`).
-  tensorfold = { '^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%d%.%d+Z (%a+): ', '^(%a+): ' },
+  -- optional leading UTC/offset timestamp (`TENSORFOLD_LOG_TIME=1`).
+  tensorfold = {
+    '^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%d%.?%d*Z (%a+): ',
+    '^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%d%.?%d*[+-]%d%d:%d%d (%a+): ',
+    '^(%a+): ',
+  },
 }
 -- Fallbacks for other plain text, accepted only when the token is a known
 -- level: bracketed as the first token, directly after a leading ISO-8601
@@ -389,7 +393,8 @@ end
 
 -- Returns false when a polled 2xx health/metrics access line should be dropped.
 local function inference_request(attributes, raw)
-  local line = (raw:gsub('^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%d%.%d+Z ', '', 1))
+  local line = (raw:gsub('^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%d%.?%d*Z ', '', 1)
+    :gsub('^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%d%.?%d*[+-]%d%d:%d%d ', '', 1))
   local tagged
   line, tagged = line:gsub('^%[tensorfold%] ', '')
   if tagged == 0 then

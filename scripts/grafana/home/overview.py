@@ -61,7 +61,7 @@ def chip(name):
 
 
 SPARK_BOARD = f'{BOARD_CRITICAL} - max by (instance, platform) (node_thermal_zone_temp{{job=~"spark-node|node-exporter",instance=~"spark-.*"}})'
-SPARK_ROOM = f'min by (instance, platform) ({ls(SPARK_BOARD, source="board")} or {ls("max by (instance, platform) (nvidia_smi_temperature_gpu_tlimit)", source="gpu")})'
+SPARK_ROOM = ls(f'min by (instance) ({ls(SPARK_BOARD, source="board")} or {ls("max by (instance, platform) (nvidia_smi_temperature_gpu_tlimit)", source="gpu")})', platform="spark")
 # Assumed limits where a machine publishes none: 95 °C for the AMD CPUs, 85 °C for a Pi 5, and the alert lines for the KVM and the UniFi devices.
 ROOM = (f'(95 - {sens("Tctl")}) or ({sens("Package id 0", "node_hwmon_temp_crit_celsius")} - {sens("Package id 0")}) or {SPARK_ROOM}'
         f' or (95 - {chip("k10temp")}) or (85 - {chip("cpu_thermal")}) or (95 - max by (instance, platform) (pikvm_hw_temp_cpu))'
@@ -69,7 +69,7 @@ ROOM = (f'(95 - {sens("Tctl")}) or ({sens("Package id 0", "node_hwmon_temp_crit_
 SECTORS = 'sum by (platform, instance, device) ({__name__=~"drive:ata_(reallocated|pending|uncorrectable)_sectors"})'
 R += [rule(f'sys({say("room < 5", "$1 °C from its limit")})', "Running hot", 2, ("instance",)),
       rule(f'sys({say("(room >= 5) < 15", "$1 °C from its limit")})', "Running hot", 1, ("instance",)),
-      rule("sys(max by (instance, platform) (nvidia_smi_clocks_event_reasons_hw_thermal_slowdown) == 1)", "GPU slowed by heat", 2, ("instance",)),
+      rule(at("max by (instance) (nvidia_smi_clocks_event_reasons_hw_thermal_slowdown) == 1", "spark"), "GPU slowed by heat", 2, ("instance",)),
       rule("sys(drive:health_status == 0)", "Drive reports failure", 3, ("instance", "device")),
       rule("sys(drive:health_status == 2)", "Drive reports a warning", 2, ("instance", "device")),
       rule(f'sys({say("max by (instance, platform, device) (smartctl_device_percentage_used) >= 80", "$1% worn")})', "Drive wearing out", 1, ("instance", "device")),

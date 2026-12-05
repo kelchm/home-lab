@@ -1950,7 +1950,7 @@
           "refId": "node"
         },
         "includeAll": true,
-        "allValue": ".*",
+        "allValue": "spark-.*",
         "multi": true,
         "refresh": 2,
         "sort": 1,
