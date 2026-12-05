@@ -54,6 +54,7 @@ area/ai:
   - changed-files:
       - any-glob-to-any-file:
           - kubernetes/apps/ai/**
+          - kubernetes/apps/inference/**
           - sparks/inference/**
 area/identity:
   - changed-files:

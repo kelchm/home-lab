@@ -1,12 +1,113 @@
 ---
+# Shared runtime environment for the glm53-kelchm-2026.11.29-agent-1m profile
+# (kept in one ConfigMap so leader and worker tuning flags cannot drift).
+# Mirrors sparks/inference/sparkrun/kelchm-tensorfold-glm53-native-tp2/glm53-kelchm-2026.11.29-agent-1m.yaml
+# against the image's baked /usr/local/bin/tensorfold-entrypoint contract (spark.runtime.contract=v1).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: glm53-kelchm-2026-11-29-env
+  namespace: inference
+data:
+  WORLD_SIZE: "2"
+  # FABRIC_MASTER takes precedence over LWS_LEADER_ADDRESS, which resolves to
+  # VLAN 30 (10.32.30.14) instead of the dedicated 200 GbE ConnectX-7 link.
+  FABRIC_MASTER: "198.19.240.11"
+  MASTER_PORT: "29500"
+  # LWS passes the NCCL bootstrap port directly (tp_watch listens on port + 1).
+  TF_TP_PORT_OFFSET: "0"
+  TF_ROCE: "1"
+  # Talos exposes kernel RDMA HCA names rather than DGX OS udev names (#1400).
+  TF_ROCE_HCA: "mlx5_0,mlx5_2"
+  TF_ROCE_MAX_KB: "4096"
+  NCCL_SOCKET_IFNAME: "enp1s0f0np0"
+  HF_HOME: "/cache/huggingface"
+  HF_HUB_OFFLINE: "1"
+  TF_RUNTIME_INPUTS_DIR: "/opt/tensorfold-runtime/inputs"
+  MODEL_PATH: "/cache/huggingface/hub/models--Mia-AiLab--GLM-5.3-Flash-EXL3-4bpw-TensorFold/snapshots/078455ffe6472f9a52fbc1139f58b9db2881b25c"
+  DRAFTER: "/cache/huggingface/hub/models--incoai--GLM-5.3-Flash-DFlash2/snapshots/bf582e4eacc1810f76656d1811693ff6c6737d2a"
+  DRAFTER_BITS: "4"
+  CHAT_TEMPLATE: "/opt/tensorfold-runtime/inputs/chat_template.jinja"
+  SERVED_NAME: "GLM-5.3-Flash"
+  HOST: "0.0.0.0"
+  PORT: "8888"
+  CONTEXT: "1048576"
+  MAX_TOKENS: "32768"
+  PARALLEL: "6"
+  PROMPT_CACHE_GIB: "12"
+  KV_CACHE: "fp8"
+  TF_KV_PAGES: "on"
+  TENSORFOLD_MEMORY_RESERVE_GIB: "10.5"
+  # Sits between NodeMemoryAvailableLow warning (2.0 GiB) and critical (1.25 GiB)
+  # and below the historical 2.39 GiB low-water mark to avoid spurious exit-73
+  # restarts (confirm against live Talos 64K baseline in #1722).
+  MEMGUARD_FLOOR_GIB: "1.5"
+  TOP_K: "20"
+  VISION_ENABLED: "1"
+  VISION_MAX_IMAGES: "50"
+  VISION_VIDEO_TOKENS: "64"
+  THINKING_ENABLED: "1"
+  REASONING_EFFORT: "xhigh"
+  TF_GLM_CLEAR_THINKING: "0"
+  DASHBOARD_ENABLED: "1"
+  CUDA_DEVICE_ORDER: "PCI_BUS_ID"
+  TENSORFOLD_NO_UPDATE_CHECK: "1"
+  TENSORFOLD_NO_LIVE: "1"
+  GLM_LEARN_ENABLED: "1"
+  GLM_LEARN_ROOT: "/var/lib/tensorfold/learn"
+  GLM_LEARN_DIR: "/var/lib/tensorfold/learn/glm53-kelchm-2026.11.29-learn"
+  GLM_LEARN_GIB: "64"
+  GLM_LEARN_MIN_FREE_GIB: "50"
+  GLM_LEARN_DAILY_GIB: "1024"
+  TF_GLM_KV_LIVE_HALF: "1"
+  TF_LEARN_MIN_TOKENS: "8192"
+  TF_LEARN_MIN_NEW_TOKENS: "16384"
+  TF_LEARN_MIN_TURNS: "12"
+  TF_GLM_DENSE_BITS: "4"
+  TF_GLM_HEAD_BITS: "8"
+  TF_GLM_DFLASH_ONLY: "1"
+  TF_GLM_DFLASH_Q4_DOWN: "1"
+  TF_GLM_DFLASH_SNAP_CONTEXT: "1"
+  TF_GLM_COPY_8_16: "1"
+  TF_GLM_DECODE_MLA_WIDE: "1"
+  TF_GLM_DECODE_TILE_RANGES: "1"
+  TF_GLM_L2PF_SHARED_FIRST: "1"
+  TF_GLM_EXL3_DECODE: "1"
+  TF_GLM_EXL3_N_MAJOR: "1"
+  TF_GLM_PACKED_PROMPT_S2: "1"
+  TF_GLM_PAIR_DFLASH: "1"
+  TF_GLM_MULTI_PREFILL: "1"
+  TF_GLM_ROCE_FUSE: "1"
+  TF_GLM_PRICED_WINDOWS: "0"
+  TF_GLM_REQUEST_STARTS: "marks"
+  TF_EXL3_PROMPT_GU: "pc"
+  TF_GLM_MM_FAST4: "1"
+  TF_GLM_SHARED_SLOT: "1"
+  TF_GLM_DENSE_PRUNE: "1"
+  TF_GLM_HC_FUSE: "1"
+  TF_GLM_ROUTER_FUSE: "1"
+  TF_GLM_CHUNK_SOLO: "4096"
+  TF_GLM_PROMPT_PAIR: "solo"
+  TF_IMPRINT_VERIFY: "0"
+---
 # Manually applied LeaderWorkerSet for native Zig TensorFold GLM-5.3-Flash TP2
 # on spark-1 (rank 0) and spark-2 (rank 1). Kept outside kubernetes/apps/ so
 # Flux never auto-restarts an active inference session.
 #
+# Uses the container's baked /usr/local/bin/tensorfold-entrypoint supervisor
+# (PID-1 zombie reaping, rank-1 SIGTERM flush grace, MemGuard, oom_score_adj,
+# 3-way mount validation, canonical --tp/--rank/--master flags, NCCL defaults)
+# and /usr/local/bin/tensorfold-health probes.
+#
 # Prerequisites before `kubectl apply -f sparks/inference/k8s/glm53-native-tp2.yaml`:
-# 1. Both Sparks joined to k8s-prod with nvidia-device-plugin and lws Ready (#1721, #1722).
-# 2. Model weights staged on /var/mnt/spark-data/models/ on both Sparks.
-# 3. API keys Secret `inference/tensorfold-api-keys` (key: `keys`) applied (see README.md).
+# 1. Both Sparks joined to k8s-prod with nvidia-device-plugin, generic-device-plugin
+#    (devic.es/infiniband), and lws Ready (#1721, #1722).
+# 2. Hugging Face cache snapshots staged under /var/mnt/spark-data/huggingface/
+#    on both Sparks.
+# 3. ConfigMap `inference/tensorfold-chat-template` created from the frozen mod
+#    file (see README.md).
+# 4. API keys Secret `inference/tensorfold-api-keys` (keys: `keys`, `vmagent-token`)
+#    applied (see README.md).
 apiVersion: leaderworkerset.x-k8s.io/v1
 kind: LeaderWorkerSet
 metadata:
@@ -28,7 +129,7 @@ spec:
           app.kubernetes.io/name: tensorfold
           inference.model: GLM-5.3-Flash
           inference.runtime: tensorfold
-          inference.recipe: glm53-mia-2026.11.07-agent-1m
+          inference.recipe: glm53-kelchm-2026.11.29-agent-1m
           inference.rank: "0"
         annotations:
           resource.opentelemetry.io/service.name: inference
@@ -47,148 +148,93 @@ spec:
             effect: NoSchedule
         containers:
           - name: tensorfold
-            image: ghcr.io/kelchm/spark-inference/glm53-mia@sha256:0956a18406597abc252564b6f23e7f205dc35c5eac5b475ea6c0c229d10d4d9c
-            # Rank 0 runs directly as PID 1 so SIGTERM flushes --learn-conversations cleanly.
-            # Host unified-memory protection (kubelet evictionHard vs a dedicated MemAvailable
-            # watchdog DaemonSet) is evaluated on live Talos 64K NVMe in #1722 (superseding #944).
+            image: ghcr.io/kelchm/spark-inference/glm53-kelchm@sha256:63039e0b808f0b8b605d1c6d24999b7109e0e85f777c6859a0e0c25c307bb3dd
             command:
-              - /opt/tensorfold/native/bin/tensorfold-native
-            args:
-              - serve
-              - /var/mnt/spark-data/models/Mia-AiLab--GLM-5.3-Flash-EXL3-4bpw-TensorFold
-              - --name
-              - GLM-5.3-Flash
-              - --host
-              - 0.0.0.0
-              - --port
-              - "8888"
-              - --context
-              - "1048576"
-              - --parallel
-              - "4"
-              - --max-tokens
-              - "32768"
-              - --kv-cache
-              - fp8
-              - --thinking
-              - --reasoning-effort
-              - xhigh
-              - --top-k
-              - "20"
-              - --no-update-check
-              - --dashboard
-              - --vision
-              - --vision-max-images
-              - "50"
-              - --drafter
-              - /var/mnt/spark-data/models/incoai--GLM-5.3-Flash-DFlash2
-              - --drafter-bits
-              - "4"
-              - --prompt-cache-gib
-              - "6"
-              - --learn-conversations
-              - --learn-dir
-              - /var/mnt/spark-data/learn/glm53-mia-2026.11.07-agent-1m
-              - --learn-gib
-              - "64"
-              - --learn-min-free-gib
-              - "50"
-              - --learn-daily-gib
-              - "128"
-              - --api-key-file
-              - /run/secrets/tensorfold-api-keys/keys
+              - /usr/local/bin/tensorfold-entrypoint
+            envFrom:
+              - configMapRef:
+                  name: glm53-kelchm-2026-11-29-env
             env:
-              - name: TF_GLM_RANK
+              - name: RANK
                 value: "0"
-              - name: TF_GLM_WORLD
-                value: "2"
-              - name: TF_CUDA_DEVICE
-                value: "0"
-              - name: NCCL_COMM_ID
-                value: 198.19.240.11:29500
-              - name: NCCL_IB_HCA
-                value: rocep1s0f0,roceP2p1s0f0
-              - name: NCCL_MIN_NCHANNELS
-                value: "4"
-              - name: NCCL_MAX_NCHANNELS
-                value: "4"
-              - name: HF_HUB_OFFLINE
+              - name: ALLOW_EXTRA_ARGS
                 value: "1"
-              - name: CUDA_DEVICE_ORDER
-                value: PCI_BUS_ID
-              - name: TENSORFOLD_NO_UPDATE_CHECK
-                value: "1"
-              - name: TENSORFOLD_NO_LIVE
-                value: "1"
-              - name: TENSORFOLD_LOG_TIME
-                value: "1"
-              - name: TENSORFOLD_MEMORY_RESERVE_GIB
-                value: "12"
-              - name: TENSORFOLD_PREFILL_SHARE
-                value: "0.68"
-              - name: TF_GLM_DENSE_BITS
-                value: "8"
-              - name: TF_GLM_HEAD_BITS
-                value: "8"
-              - name: TF_KV_PAGES
-                value: "on"
-              - name: TF_GLM_KV_SHARD
-                value: "1"
-              - name: TF_PROMPT_CACHE_FIRST
-                value: "1"
-              - name: TF_GLM_HOST_CACHE_GIB
-                value: "0"
-              - name: TF_GLM_CLEAR_THINKING
-                value: "0"
-              - name: TF_GLM_CE_EXCHANGE
-                value: "0"
-              - name: TF_GLM_ABSORB_MMA
-                value: "1"
-              - name: TF_GLM_W8A8
-                value: "0"
-              - name: TF_ROCE
-                value: "1"
-              - name: TF_ROCE_MAX_KB
-                value: "4096"
+              - name: EXTRA_ARGS
+                value: "--api-key-file /run/secrets/tensorfold-api-keys/keys"
             ports:
               - name: http
                 containerPort: 8888
                 protocol: TCP
-            readinessProbe:
-              httpGet:
-                path: /health
-                port: http
-              initialDelaySeconds: 60
-              periodSeconds: 5
-              timeoutSeconds: 3
-              failureThreshold: 60
             resources:
+              requests:
+                nvidia.com/gpu: "1"
+                devic.es/infiniband: "1"
               limits:
                 nvidia.com/gpu: "1"
+                devic.es/infiniband: "1"
+            startupProbe:
+              exec:
+                command:
+                  - /usr/local/bin/tensorfold-health
+                  - --mode
+                  - ready
+              periodSeconds: 5
+              timeoutSeconds: 5
+              failureThreshold: 60
+            readinessProbe:
+              exec:
+                command:
+                  - /usr/local/bin/tensorfold-health
+                  - --mode
+                  - ready
+              periodSeconds: 5
+              timeoutSeconds: 5
+              failureThreshold: 3
+            livenessProbe:
+              exec:
+                command:
+                  - /usr/local/bin/tensorfold-health
+                  - --mode
+                  - live
+              periodSeconds: 15
+              timeoutSeconds: 5
+              failureThreshold: 3
             securityContext:
               privileged: false
               capabilities:
                 add:
                   - IPC_LOCK
             volumeMounts:
-              - name: spark-data
-                mountPath: /var/mnt/spark-data
-              - name: infiniband
-                mountPath: /dev/infiniband
+              - name: hf-cache
+                mountPath: /cache/huggingface
+              - name: chat-template
+                mountPath: /opt/tensorfold-runtime/inputs/chat_template.jinja
+                subPath: chat_template.jinja
+                readOnly: true
+              - name: learn-store
+                mountPath: /var/lib/tensorfold/learn
               - name: dshm
                 mountPath: /dev/shm
+              # subPath yields a regular file rather than Kubernetes's ..data
+              # symlink so TensorFold's O_NOFOLLOW check in auth.zig succeeds
+              # (key rotation requires restarting the LeaderWorkerSet until
+              # live API_KEY_FILE reload is added in spark-inference).
               - name: api-keys
-                mountPath: /run/secrets/tensorfold-api-keys
+                mountPath: /run/secrets/tensorfold-api-keys/keys
+                subPath: keys
                 readOnly: true
         volumes:
-          - name: spark-data
+          - name: hf-cache
             hostPath:
-              path: /var/mnt/spark-data
+              path: /var/mnt/spark-data/huggingface
               type: Directory
-          - name: infiniband
+          - name: chat-template
+            configMap:
+              name: tensorfold-chat-template
+          - name: learn-store
             hostPath:
-              path: /dev/infiniband
-              type: Directory
+              path: /var/mnt/spark-data/learn
+              type: DirectoryOrCreate
           - name: dshm
             emptyDir:
               medium: Memory
@@ -203,7 +249,7 @@ spec:
           app.kubernetes.io/name: tensorfold
           inference.model: GLM-5.3-Flash
           inference.runtime: tensorfold
-          inference.recipe: glm53-mia-2026.11.07-agent-1m
+          inference.recipe: glm53-kelchm-2026.11.29-agent-1m
           inference.rank: "1"
         annotations:
           resource.opentelemetry.io/service.name: inference
@@ -222,136 +268,81 @@ spec:
             effect: NoSchedule
         containers:
           - name: tensorfold
-            image: ghcr.io/kelchm/spark-inference/glm53-mia@sha256:0956a18406597abc252564b6f23e7f205dc35c5eac5b475ea6c0c229d10d4d9c
-            # Ignore SIGTERM on rank 1 (inherited across exec) so rank 1 stays
-            # alive until rank 0 completes its --learn-conversations flush and
-            # tears down the TP peer channel; terminationGracePeriodSeconds bounds crashes.
+            image: ghcr.io/kelchm/spark-inference/glm53-kelchm@sha256:63039e0b808f0b8b605d1c6d24999b7109e0e85f777c6859a0e0c25c307bb3dd
             command:
-              - /bin/sh
-              - -c
-              - |
-                trap '' TERM
-                exec /opt/tensorfold/native/bin/tensorfold-native "$@"
-              - --
-            args:
-              - serve
-              - /var/mnt/spark-data/models/Mia-AiLab--GLM-5.3-Flash-EXL3-4bpw-TensorFold
-              - --name
-              - GLM-5.3-Flash
-              - --host
-              - 0.0.0.0
-              - --port
-              - "8888"
-              - --context
-              - "1048576"
-              - --parallel
-              - "4"
-              - --max-tokens
-              - "32768"
-              - --kv-cache
-              - fp8
-              - --thinking
-              - --reasoning-effort
-              - xhigh
-              - --top-k
-              - "20"
-              - --no-update-check
-              - --dashboard
-              - --vision
-              - --vision-max-images
-              - "50"
-              - --drafter
-              - /var/mnt/spark-data/models/incoai--GLM-5.3-Flash-DFlash2
-              - --drafter-bits
-              - "4"
-              - --prompt-cache-gib
-              - "6"
-              - --learn-conversations
-              - --learn-dir
-              - /var/mnt/spark-data/learn/glm53-mia-2026.11.07-agent-1m
-              - --learn-gib
-              - "64"
-              - --learn-min-free-gib
-              - "50"
-              - --learn-daily-gib
-              - "128"
+              - /usr/local/bin/tensorfold-entrypoint
+            envFrom:
+              - configMapRef:
+                  name: glm53-kelchm-2026-11-29-env
             env:
-              - name: TF_GLM_RANK
+              - name: RANK
                 value: "1"
-              - name: TF_GLM_WORLD
-                value: "2"
-              - name: TF_CUDA_DEVICE
-                value: "0"
-              - name: NCCL_COMM_ID
-                value: 198.19.240.11:29500
-              - name: NCCL_IB_HCA
-                value: rocep1s0f0,roceP2p1s0f0
-              - name: NCCL_MIN_NCHANNELS
-                value: "4"
-              - name: NCCL_MAX_NCHANNELS
-                value: "4"
-              - name: HF_HUB_OFFLINE
-                value: "1"
-              - name: CUDA_DEVICE_ORDER
-                value: PCI_BUS_ID
-              - name: TENSORFOLD_NO_UPDATE_CHECK
-                value: "1"
-              - name: TENSORFOLD_NO_LIVE
-                value: "1"
-              - name: TENSORFOLD_LOG_TIME
-                value: "1"
-              - name: TENSORFOLD_MEMORY_RESERVE_GIB
-                value: "12"
-              - name: TENSORFOLD_PREFILL_SHARE
-                value: "0.68"
-              - name: TF_GLM_DENSE_BITS
-                value: "8"
-              - name: TF_GLM_HEAD_BITS
-                value: "8"
-              - name: TF_KV_PAGES
-                value: "on"
-              - name: TF_GLM_KV_SHARD
-                value: "1"
-              - name: TF_PROMPT_CACHE_FIRST
-                value: "1"
-              - name: TF_GLM_HOST_CACHE_GIB
-                value: "0"
-              - name: TF_GLM_CLEAR_THINKING
-                value: "0"
-              - name: TF_GLM_CE_EXCHANGE
-                value: "0"
-              - name: TF_GLM_ABSORB_MMA
-                value: "1"
-              - name: TF_GLM_W8A8
-                value: "0"
-              - name: TF_ROCE
-                value: "1"
-              - name: TF_ROCE_MAX_KB
-                value: "4096"
+              # Hold follower engine up while rank 0 gathers pages and commits
+              # pending --learn-conversations writes on concurrent SIGTERM.
+              - name: RANK1_FLUSH_GRACE_SECONDS
+                value: "60"
             resources:
+              requests:
+                nvidia.com/gpu: "1"
+                devic.es/infiniband: "1"
               limits:
                 nvidia.com/gpu: "1"
+                devic.es/infiniband: "1"
+            startupProbe:
+              exec:
+                command:
+                  - /usr/local/bin/tensorfold-health
+                  - --mode
+                  - worker
+              periodSeconds: 5
+              timeoutSeconds: 5
+              failureThreshold: 60
+            readinessProbe:
+              exec:
+                command:
+                  - /usr/local/bin/tensorfold-health
+                  - --mode
+                  - worker
+              periodSeconds: 10
+              timeoutSeconds: 5
+              failureThreshold: 3
+            livenessProbe:
+              exec:
+                command:
+                  - /usr/local/bin/tensorfold-health
+                  - --mode
+                  - worker-live
+              periodSeconds: 15
+              timeoutSeconds: 5
+              failureThreshold: 3
             securityContext:
               privileged: false
               capabilities:
                 add:
                   - IPC_LOCK
             volumeMounts:
-              - name: spark-data
-                mountPath: /var/mnt/spark-data
-              - name: infiniband
-                mountPath: /dev/infiniband
+              - name: hf-cache
+                mountPath: /cache/huggingface
+              - name: chat-template
+                mountPath: /opt/tensorfold-runtime/inputs/chat_template.jinja
+                subPath: chat_template.jinja
+                readOnly: true
+              - name: learn-store
+                mountPath: /var/lib/tensorfold/learn
               - name: dshm
                 mountPath: /dev/shm
         volumes:
-          - name: spark-data
+          - name: hf-cache
             hostPath:
-              path: /var/mnt/spark-data
+              path: /var/mnt/spark-data/huggingface
               type: Directory
-          - name: infiniband
+          - name: chat-template
+            configMap:
+              name: tensorfold-chat-template
+          - name: learn-store
             hostPath:
-              path: /dev/infiniband
-              type: Directory
+              path: /var/mnt/spark-data/learn
+              type: DirectoryOrCreate
           - name: dshm
             emptyDir:
               medium: Memory

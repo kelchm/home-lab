@@ -2,31 +2,44 @@
 
 Manually applied `LeaderWorkerSet` manifests for the DGX Spark GPU workers in `k8s-prod` (namespace `inference`). These live outside `kubernetes/apps/` so Flux never auto-restarts an active inference deployment.
 
+## Chat template ConfigMap (`inference/tensorfold-chat-template`)
+
+Create the ConfigMap directly from the frozen recipe template before launching the `LeaderWorkerSet`:
+
+```bash
+kubectl -n inference create configmap tensorfold-chat-template \
+  --from-file=chat_template.jinja=sparks/inference/sparkrun/mods/kelchm-tensorfold-glm53-2026.11.29/chat_template.jinja \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
 ## API keys Secret (`inference/tensorfold-api-keys`)
 
-TensorFold's `--api-key-file` accepts one API key per line (`Authorization: Bearer <key>` or `x-api-key: <key>`). Pipe the generated Secret directly through `sops` (never writing plaintext keys into the repository tree) before launching a `LeaderWorkerSet`:
+TensorFold's `--api-key-file` accepts one scoped entry per line (`label[inference|read|inference,read|admin]: <key>`), using `Authorization: Bearer <key>` or `x-api-key: <key>`. Include a read-only `vmagent[read]: <token>` line in `keys.txt` and pass the same raw token in `vmagent-token` so `PodMonitor/spark-inference` scrapes `/metrics` without `--metrics-open` (which would also un-gate `/v1/metrics` and `/v1/load`).
+
+Pipe the generated Secret directly through `sops` (never writing plaintext keys into the repository tree):
 
 ```bash
 kubectl -n inference create secret generic tensorfold-api-keys \
   --from-file=keys=/path/to/keys.txt \
+  --from-file=vmagent-token=/path/to/vmagent-token.txt \
   --dry-run=client -o yaml \
   | sops --filename-override kubernetes/apps/inference/ingress/app/secret-api-keys.sops.yaml --encrypt /dev/stdin \
   > kubernetes/apps/inference/ingress/app/secret-api-keys.sops.yaml
 ```
 
-Add `secret-api-keys.sops.yaml` to `kubernetes/apps/inference/ingress/app/kustomization.yaml` once encrypted, or apply it out-of-band during bring-up.
+Once `secret-api-keys.sops.yaml` is encrypted (or applied out-of-band), uncomment both `./secret-api-keys.sops.yaml` and `./podmonitor.yaml` together in [kustomization.yaml](../../../kubernetes/apps/inference/ingress/app/kustomization.yaml). Rank 0 mounts `keys` via `subPath: keys` with `defaultMode: 0400` so TensorFold's `O_NOFOLLOW` and mode check pass; key rotation requires restarting the `LeaderWorkerSet` until symlink-safe `SIGHUP` reload is added in `kelchm/spark-inference`.
 
 ## Launch and clean stop
 
-Start the 2-rank GLM-5.3-Flash group (after staging model weights on `/var/mnt/spark-data/models/` on both Sparks; add `--chat-template` if using a custom template outside the model directory):
+Stage the pinned Hugging Face snapshots (`078455ffe6472f9a52fbc1139f58b9db2881b25c` and `bf582e4eacc1810f76656d1811693ff6c6737d2a`) under `/var/mnt/spark-data/huggingface/` on both Sparks, then apply:
 
 ```bash
 kubectl apply -f sparks/inference/k8s/glm53-native-tp2.yaml
 ```
 
-Wait for rank 0 to become Ready, then verify `https://ai.home.kelch.io/v1/models` with a client key.
+Wait for both ranks to pass `/usr/local/bin/tensorfold-health`, verify `/metrics` returns `401` unauthenticated and `200` with the `vmagent[read]` token, and verify `https://ai.home.kelch.io/v1/models` with a client key.
 
-To stop cleanly while preserving `--learn-conversations` disk state, wait until requests are idle and delete the `LeaderWorkerSet` so rank 0 receives `SIGTERM` first while rank 1 ignores `SIGTERM` until rank 0 completes the flush and tears down the peer channel (rank 1 is force-killed only if it exceeds the 120 s `terminationGracePeriodSeconds`):
+To stop cleanly while preserving `--learn-conversations` disk state, wait until requests are idle and delete the manifest. The baked `/usr/local/bin/tensorfold-entrypoint` supervisor holds rank 1 up for `RANK1_FLUSH_GRACE_SECONDS` (`60s`) on concurrent `SIGTERM` so rank 0 can gather pages, flush pending imprints to `/var/lib/tensorfold/learn`, and exit `0` cleanly (bounded by `terminationGracePeriodSeconds: 120`):
 
 ```bash
 kubectl delete -f sparks/inference/k8s/glm53-native-tp2.yaml

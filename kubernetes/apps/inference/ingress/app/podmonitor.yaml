@@ -1,0 +1,54 @@
+---
+# Scrapes head-rank (rank 0 or single-node unranked) inference pods in the
+# `inference` namespace every second, stamping the job/instance/platform/model/
+# runtime/recipe labels expected by InferenceEngine* alerts and the Spark and
+# TensorFold dashboards.
+#
+# TensorFold gates /metrics when --api-key-file is set; authenticate vmagent
+# with a scoped `vmagent[read]: <token>` entry rather than --metrics-open
+# (which also un-gates /v1/metrics and /v1/load). Lives in `inference` so
+# authorization.credentials reads the same-namespace Secret.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: spark-inference
+spec:
+  namespaceSelector:
+    matchNames:
+      - inference
+  selector:
+    matchExpressions:
+      - key: inference.runtime
+        operator: Exists
+  podMetricsEndpoints:
+    - port: http
+      path: /metrics
+      interval: 1s
+      scrapeTimeout: 800ms
+      authorization:
+        type: Bearer
+        credentials:
+          name: tensorfold-api-keys
+          key: vmagent-token
+      relabelings:
+        # Only rank 0 (or single-node pods with no rank label) serves HTTP.
+        - sourceLabels:
+            - __meta_kubernetes_pod_label_inference_rank
+          regex: "0|"
+          action: keep
+        - targetLabel: job
+          replacement: spark-inference
+        - sourceLabels:
+            - __meta_kubernetes_pod_node_name
+          targetLabel: instance
+        - targetLabel: platform
+          replacement: k8s
+        - sourceLabels:
+            - __meta_kubernetes_pod_label_inference_model
+          targetLabel: model
+        - sourceLabels:
+            - __meta_kubernetes_pod_label_inference_runtime
+          targetLabel: runtime
+        - sourceLabels:
+            - __meta_kubernetes_pod_label_inference_recipe
+          targetLabel: recipe
