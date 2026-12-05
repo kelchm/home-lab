@@ -9,6 +9,11 @@ spec:
     name: spegel
   interval: 1h
   values:
+    # Keep registry mirroring on x86 nodes only; two GPU workers rarely pull
+    # new images and model weights live on local host cache, not in layers.
+    nodeSelector:
+      kubernetes.io/os: linux
+      kubernetes.io/arch: amd64
     spegel:
       containerdSock: /run/containerd/containerd.sock
       containerdRegistryConfigPath: /etc/cri/conf.d/hosts

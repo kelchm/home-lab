@@ -9,8 +9,8 @@ kind: Kustomization
 # EPERM, which is why the prior Jellyfin VAAPI config never worked.
 #
 # Upstream ships args for serial/video/fuse/audio/capture; the
-# dri-only patch replaces them with a single device entry for the
-# AMD iGPU render node, exposed as devic.es/dri.
+# devices patch replaces them with explicit definitions for the AMD iGPU
+# render node (devic.es/dri) and ConnectX-7 RDMA nodes (devic.es/infiniband).
 resources:
   # Use the runtime release, not the separately versioned Helm chart tags.
   # renovate: cni-source=squat/generic-device-plugin tag=0.2.0
@@ -21,7 +21,7 @@ images:
     newTag: 0.2.0@sha256:66c8d5c270eb2b721f1064c549b9b7898152a6d2f0163380a5d37dc7636c20ff
 
 patches:
-  - path: ./patches/dri-only.yaml
+  - path: ./patches/devices.yaml
     target:
       kind: DaemonSet
       name: generic-device-plugin

@@ -32,6 +32,12 @@ spec:
       # provides the per-node mount-path agency that actually matters.
       replicas: 1
 
+    node:
+      # Only x86 workloads mount NFS PVs; skip arm64 GPU workers to preserve
+      # unified memory for inference.
+      nodeSelector:
+        kubernetes.io/arch: amd64
+
     # `File` would have kubelet recursively chown the entire NFS tree to each
     # pod's fsGroup on every mount; `None` skips that.
     feature:

@@ -22,7 +22,8 @@ resources:
   - ./spegel/ks.yaml
   - ./whereabouts/ks.yaml
 
-# kube-system normally runs about 36 pods. Keep enough room for a complete
+# kube-system normally runs ~40 pods on the 3 control planes, plus up to ~12
+# once LWS and the 2 arm64 GPU workers join. Keep headroom for a complete
 # replacement set during control-plane and CNI recovery.
 patches:
   - target:
@@ -31,4 +32,4 @@ patches:
     patch: |-
       - op: replace
         path: /spec/hard/count~1pods
-        value: "100"
+        value: "120"

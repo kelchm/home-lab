@@ -1,8 +1,10 @@
 ---
-# Override Cilium's device list for arm64 GPU worker nodes (DGX Sparks) without
-# changing the global HelmRelease `devices` value or rolling the x86 agents.
+# Override Cilium's device list and BPF map sizing for arm64 GPU worker nodes
+# (DGX Sparks) without changing the global HelmRelease or rolling x86 agents.
 # enP7s7 is the 10GbE management NIC on VLAN 30; the ConnectX-7 RoCE fabric
 # interfaces (enp1s0f0np0, enP2p1s0f0np0) stay excluded from Cilium attachment.
+# Any ratio in (0.0, 1.0] clamps to Cilium's built-in 128Ki/64Ki table floors
+# (~63 MiB total vs ~556 MiB preallocated at the 0.0025 default on 128 GiB).
 apiVersion: cilium.io/v2
 kind: CiliumNodeConfig
 metadata:
@@ -13,3 +15,4 @@ spec:
       kubernetes.io/arch: arm64
   defaults:
     devices: "enP7s7"
+    bpf-map-dynamic-size-ratio: "0.0001"
