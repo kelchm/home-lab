@@ -21,6 +21,8 @@ The active `home.kelch.io` delegation points to k8s-gateway at `10.32.130.2`. Th
 
 Athena's management interface has a fixed DHCP assignment at `10.32.20.5`, outside the Infra Mgmt pool of `10.32.20.100–10.32.20.254`. The assignment and live client address were verified on 2026-11-15, together with trusted DSM HTTPS at that address. The retired ADS-B Pi's `10.32.20.121` assignment and the owner-approved unused Ragnar assignment at `10.32.10.99` were disabled that day; their client records and history remain. The other 26 fixed-IP assignments, including the Thingino cameras, were preserved.
 
+On 2026-12-04 in UniFi Network 11.1.61, the Main VLAN (`10.32.10.0/24`, dynamic pool `.100–.254`) fleet DHCP reservations and client `local_dns_record` entries were organized by device class below the dynamic pool: Macs in `.10–.19` (`10.32.10.10` Hyperion, `10.32.10.11` Persephone), laptops in `.20–.29` (`10.32.10.20` Talaria, `10.32.10.21` ThinkPad, `10.32.10.22` Motile), and handhelds/cyberdecks in `.30–.39` (`10.32.10.30` Hackberry, `10.32.10.31` uConsole), each resolving `<host>.home.kelch.io` through `10.32.10.1`. Hyperion and Persephone are pinned to their macOS Fixed Private Wi-Fi MACs, so their per-network private-address settings must stay fixed. Motile, Hackberry, and uConsole were still associated to `Kelch` with the Guest PPSK at apply time and adopt their Main leases once switched to the Main passphrase (or `Kelch 6`).
+
 The DNS-filter compatibility entries live in `dns_filters` on the legacy `ips` setting, read through `/proxy/network/api/s/default/rest/setting`. The newer `/proxy/network/v2/api/site/default/content-filtering` collection alone does not inventory them. On 2026-11-15, all six legacy entries referenced existing networks and had `filter: none`; no orphan entries remained and no filtering setting was changed. Compare their network IDs with the current network inventory before removing a supposedly orphaned entry.
 
 ## Remote Admin applied state
@@ -176,7 +178,7 @@ Settings → Networks → Network Lists. Each list's description records what th
 | List | Type | Members |
 |---|---|---|
 | Home Assistant | IPv4 | `10.32.1.244` |
-| Hyperion | IPv4 | `10.32.10.244` |
+| Hyperion | IPv4 | `10.32.10.10` |
 | Visionect Test Display | IPv4 | `10.32.90.179` |
 | Hermes | IPv4 | `10.32.21.100` |
 | Time Servers | IPv4 | `10.32.20.111`, `10.32.20.112` |
@@ -200,7 +202,7 @@ Settings → Networks → Network Lists. Each list's description records what th
 | Ritornel Hub | Port | 4747 |
 | Thingino Update Hosts | Domain | `github.com`, `raw.githubusercontent.com`, `release-assets.githubusercontent.com` |
 
-The Home Assistant, Hyperion and Visionect Test Display reservations were added on 2026-11-08 at their existing addresses. Hyperion's reservation is tied to a private Wi-Fi address, so that network's private-address setting must stay fixed. The `Ritornel Streamers` reservation at `10.32.90.60` was added on 2026-11-28 below the IoT dynamic pool (`.100–.254`). No client groups are used; the five unused ones were deleted.
+The Home Assistant, Hyperion and Visionect Test Display reservations were added on 2026-11-08 at their existing addresses; on 2026-12-04 Hyperion moved to `10.32.10.10` below the Main dynamic pool and the `Hyperion` Network List was updated to match. A Network backup and before/after JSON snapshots verified that only the seven fleet client records, the `Hyperion` list and its two generated return policies (`Visionect Test Display to Lab Server (Return)` and `Ritornel Streamers to Hub (Return)`) changed. Hyperion's reservation is tied to a private Wi-Fi address, so that network's private-address setting must stay fixed. The `Ritornel Streamers` reservation at `10.32.90.60` was added on 2026-11-28 below the IoT dynamic pool (`.100–.254`). No client groups are used; the five unused ones were deleted.
 
 ### Untrusted zone
 
