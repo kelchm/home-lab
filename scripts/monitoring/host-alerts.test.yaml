@@ -851,7 +851,7 @@ tests:
           severity: warning
         exp_annotations:
           summary: The inference engine on spark-1 has stopped serving GLM-5.3-Flash
-          description: The engine reports a fault that stops it serving. Check /health on port 8888 of spark-1 and the inference logs for the cause, then restart the model with SparkRun.
+          description: 'The engine reports a fault that stops it serving. Check /health on port 8888 of spark-1 and the inference logs for the cause, then restart the inference workload (see sparks/inference/k8s/README.md, or SparkRun on legacy DGX OS).'
 
   - name: A broken native Zig engine alerts; healthy, parked and overlapping recipes stay isolated
     interval: 1m
@@ -882,7 +882,7 @@ tests:
           severity: warning
         exp_annotations:
           summary: The inference engine on spark-1 has stopped serving GLM-5.3-Flash
-          description: The engine reports a fault that stops it serving. Check /health on port 8888 of spark-1 and the inference logs for the cause, then restart the model with SparkRun.
+          description: 'The engine reports a fault that stops it serving. Check /health on port 8888 of spark-1 and the inference logs for the cause, then restart the inference workload (see sparks/inference/k8s/README.md, or SparkRun on legacy DGX OS).'
 
   - name: A decoding stream that stops writing tokens alerts; one that keeps writing does not
     interval: 1m
@@ -907,7 +907,7 @@ tests:
           severity: warning
         exp_annotations:
           summary: The inference engine on spark-1 has stopped writing tokens
-          description: A stream has been decoding GLM-5.3-Flash for three minutes with no new tokens. Check /health on port 8888 of spark-1, GPU temperature and heat_wait_s inference logs, and the RoCE link, then restart the model with SparkRun if it does not recover.
+          description: 'A stream has been decoding GLM-5.3-Flash for three minutes with no new tokens. Check /health on port 8888 of spark-1, GPU temperature and heat_wait_s inference logs, and the RoCE link, then restart the inference workload if it does not recover (see sparks/inference/k8s/README.md, or SparkRun on legacy DGX OS).'
 
   - name: A stream that has only just started decoding is given three minutes
     interval: 1m
@@ -932,7 +932,7 @@ tests:
           severity: warning
         exp_annotations:
           summary: The inference engine on spark-1 has stopped writing tokens
-          description: A stream has been decoding GLM-5.3-Flash for three minutes with no new tokens. Check /health on port 8888 of spark-1, GPU temperature and heat_wait_s inference logs, and the RoCE link, then restart the model with SparkRun if it does not recover.
+          description: 'A stream has been decoding GLM-5.3-Flash for three minutes with no new tokens. Check /health on port 8888 of spark-1, GPU temperature and heat_wait_s inference logs, and the RoCE link, then restart the inference workload if it does not recover (see sparks/inference/k8s/README.md, or SparkRun on legacy DGX OS).'
 
   - name: A newly started engine is judged only once it has three minutes of history
     interval: 15s
@@ -960,7 +960,7 @@ tests:
           severity: warning
         exp_annotations:
           summary: The inference engine on spark-1 has stopped writing tokens
-          description: A stream has been decoding GLM-5.3-Flash for three minutes with no new tokens. Check /health on port 8888 of spark-1, GPU temperature and heat_wait_s inference logs, and the RoCE link, then restart the model with SparkRun if it does not recover.
+          description: 'A stream has been decoding GLM-5.3-Flash for three minutes with no new tokens. Check /health on port 8888 of spark-1, GPU temperature and heat_wait_s inference logs, and the RoCE link, then restart the inference workload if it does not recover (see sparks/inference/k8s/README.md, or SparkRun on legacy DGX OS).'
 
   - name: An engine restarted after a stall is judged afresh, not on samples from before the restart
     interval: 15s
@@ -988,7 +988,7 @@ tests:
           severity: warning
         exp_annotations:
           summary: The inference engine on spark-1 has stopped writing tokens
-          description: A stream has been decoding GLM-5.3-Flash for three minutes with no new tokens. Check /health on port 8888 of spark-1, GPU temperature and heat_wait_s inference logs, and the RoCE link, then restart the model with SparkRun if it does not recover.
+          description: 'A stream has been decoding GLM-5.3-Flash for three minutes with no new tokens. Check /health on port 8888 of spark-1, GPU temperature and heat_wait_s inference logs, and the RoCE link, then restart the inference workload if it does not recover (see sparks/inference/k8s/README.md, or SparkRun on legacy DGX OS).'
 
   - name: A pause restarts the three minutes
     interval: 1m
@@ -1048,7 +1048,7 @@ tests:
           severity: warning
         exp_annotations:
           summary: The inference engine on spark-1 has stopped writing tokens
-          description: A stream has been decoding GLM-5.3-Flash for three minutes with no new tokens. Check /health on port 8888 of spark-1, GPU temperature and heat_wait_s inference logs, and the RoCE link, then restart the model with SparkRun if it does not recover.
+          description: 'A stream has been decoding GLM-5.3-Flash for three minutes with no new tokens. Check /health on port 8888 of spark-1, GPU temperature and heat_wait_s inference logs, and the RoCE link, then restart the inference workload if it does not recover (see sparks/inference/k8s/README.md, or SparkRun on legacy DGX OS).'
 
   - name: A native Zig engine restarted after a stall is judged afresh
     interval: 15s
@@ -1076,7 +1076,7 @@ tests:
           severity: warning
         exp_annotations:
           summary: The inference engine on spark-1 has stopped writing tokens
-          description: A stream has been decoding GLM-5.3-Flash for three minutes with no new tokens. Check /health on port 8888 of spark-1, GPU temperature and heat_wait_s inference logs, and the RoCE link, then restart the model with SparkRun if it does not recover.
+          description: 'A stream has been decoding GLM-5.3-Flash for three minutes with no new tokens. Check /health on port 8888 of spark-1, GPU temperature and heat_wait_s inference logs, and the RoCE link, then restart the inference workload if it does not recover (see sparks/inference/k8s/README.md, or SparkRun on legacy DGX OS).'
 
   - name: A pause on native Zig restarts the three minutes
     interval: 1m
@@ -1144,7 +1144,7 @@ tests:
           severity: warning
         exp_annotations:
           summary: spark-1 has 1.5GiB of memory available
-          description: Available memory on spark-1 has been under the 2 GiB stop line for ten minutes, and GPU allocations share it. The engine is likely holding memory it will not return. Finish what is running, then restart the model with the clean stop in sparks/inference/sparkrun/README.md, which keeps its prompt states.
+          description: 'Available memory on spark-1 has been under the 2 GiB stop line for ten minutes, and GPU allocations share it. The engine is likely holding memory it will not return. Finish what is running, then restart the model with the clean stop in sparks/inference/k8s/README.md (or sparks/inference/sparkrun/README.md on legacy DGX OS), which keeps its prompt states.'
 
   - name: A dip under 2 GiB that recovers within ten minutes stays quiet
     interval: 1m
@@ -1178,7 +1178,7 @@ tests:
           severity: critical
         exp_annotations:
           summary: spark-1 is nearly out of memory, with 1GiB available
-          description: Available memory on spark-1 has been under 1.25 GiB for two minutes. Restart the model now, with the clean stop in sparks/inference/sparkrun/README.md if the engine still answers, before an allocation fails or the Spark freezes.
+          description: 'Available memory on spark-1 has been under 1.25 GiB for two minutes. Restart the model now, with the clean stop in sparks/inference/k8s/README.md (or sparks/inference/sparkrun/README.md on legacy DGX OS) if the engine still answers, before an allocation fails or the Spark freezes.'
 
   - name: A Talos Spark on node-exporter fires Spark memory and board temperature alerts while x86 nodes stay quiet
     interval: 1m
@@ -1203,7 +1203,7 @@ tests:
           severity: critical
         exp_annotations:
           summary: spark-1 is nearly out of memory, with 1GiB available
-          description: Available memory on spark-1 has been under 1.25 GiB for two minutes. Restart the model now, with the clean stop in sparks/inference/sparkrun/README.md if the engine still answers, before an allocation fails or the Spark freezes.
+          description: 'Available memory on spark-1 has been under 1.25 GiB for two minutes. Restart the model now, with the clean stop in sparks/inference/k8s/README.md (or sparks/inference/sparkrun/README.md on legacy DGX OS) if the engine still answers, before an allocation fails or the Spark freezes.'
     - eval_time: 16m
       alertname: NodeMemoryAvailableLow
       exp_alerts:
@@ -1215,7 +1215,7 @@ tests:
           severity: warning
         exp_annotations:
           summary: spark-1 has 1GiB of memory available
-          description: Available memory on spark-1 has been under the 2 GiB stop line for ten minutes, and GPU allocations share it. The engine is likely holding memory it will not return. Finish what is running, then restart the model with the clean stop in sparks/inference/sparkrun/README.md, which keeps its prompt states.
+          description: 'Available memory on spark-1 has been under the 2 GiB stop line for ten minutes, and GPU allocations share it. The engine is likely holding memory it will not return. Finish what is running, then restart the model with the clean stop in sparks/inference/k8s/README.md (or sparks/inference/sparkrun/README.md on legacy DGX OS), which keeps its prompt states.'
     - eval_time: 6m
       alertname: NodeBoardTemperatureCritical
       exp_alerts:

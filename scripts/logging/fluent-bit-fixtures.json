@@ -46,7 +46,9 @@
       "ownerReferences": [{"kind": "DaemonSet", "name": "fluent-bit"}]},
     "tensorfold": {"namespace_name": "inference", "pod_name": "glm53-native-tp2-0", "container_name": "tensorfold",
       "labels": {"app.kubernetes.io/name": "tensorfold", "inference.model": "GLM-5.3-Flash", "inference.runtime": "tensorfold", "inference.recipe": "glm53-mia-2026.11.07-agent-1m", "inference.rank": "0"},
-      "annotations": {"resource.opentelemetry.io/service.name": "inference"}}
+      "annotations": {"resource.opentelemetry.io/service.name": "inference"}},
+    "tensorfold-unannotated": {"namespace_name": "inference", "pod_name": "glm53-native-tp2-0", "container_name": "tensorfold",
+      "labels": {"app.kubernetes.io/name": "tensorfold", "inference.model": "GLM-5.3-Flash", "inference.runtime": "tensorfold", "inference.recipe": "glm53-kelchm-2026.11.29-agent-1m", "inference.rank": "0"}}
   },
   "cases": [
     {"name": "traefik-204", "pod": "traefik",
@@ -181,7 +183,11 @@
       "dropped": true},
     {"name": "tensorfold-http-500", "pod": "tensorfold",
       "line": "2026-12-05T04:00:04.000Z [tensorfold] 10.42.0.10 \"POST /v1/chat/completions HTTP/1.1\" 500",
-      "expect": {"attributes": {"http.request.method": "POST", "url.path": "/v1/chat/completions", "http.response.status_code": 500, "error.type": "500", "inference.model": "GLM-5.3-Flash"}}}
+      "expect": {"attributes": {"http.request.method": "POST", "url.path": "/v1/chat/completions", "http.response.status_code": 500, "error.type": "500", "inference.model": "GLM-5.3-Flash"}}},
+    {"name": "tensorfold-default-service-name", "pod": "tensorfold-unannotated",
+      "line": "2026-12-05T04:00:04.000Z [tensorfold] 10.42.0.10 \"POST /v1/chat/completions HTTP/1.1\" 500",
+      "expect": {"resource": {"service.name": "inference", "k8s.namespace.name": "inference"},
+        "attributes": {"http.request.method": "POST", "url.path": "/v1/chat/completions", "http.response.status_code": 500, "error.type": "500", "inference.runtime": "tensorfold"}}}
   ],
   "syslog": [
     {"name": "unifi-cef-client-roamed",

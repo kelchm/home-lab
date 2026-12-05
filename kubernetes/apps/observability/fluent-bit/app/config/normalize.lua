@@ -562,6 +562,12 @@ local function build(ingress, record)
 
   local klabels = (ingress.kubernetes and ingress.kubernetes.labels) or {}
   if present(klabels['inference.runtime']) then
+    -- Spark inference log alerts filter {service.name="inference"}; default it
+    -- here when a pod omits the resource.opentelemetry.io/service.name annotation.
+    local kannots = (ingress.kubernetes and ingress.kubernetes.annotations) or {}
+    if not present(kannots['resource.opentelemetry.io/service.name']) then
+      resource['service.name'] = 'inference'
+    end
     attributes['inference.model'] = present(klabels['inference.model'])
     attributes['inference.runtime'] = present(klabels['inference.runtime'])
     attributes['inference.recipe'] = present(klabels['inference.recipe'])

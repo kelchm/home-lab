@@ -1005,7 +1005,7 @@
                       },
                       "spec": {
                         "editorMode": "code",
-                        "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{job=~\"node-exporter|(pve|spark|synology|pi)-node\",platform!=\"\",platform=\"k8s\",mode=\"idle\"}[5m])))",
+                        "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{job=~\"node-exporter|(pve|spark|synology|pi)-node\",platform!=\"\",platform=\"k8s\",instance!~\"spark-.*\",mode=\"idle\"}[5m])))",
                         "legendFormat": "CPU",
                         "instant": true,
                         "range": false
@@ -1027,7 +1027,7 @@
                       },
                       "spec": {
                         "editorMode": "code",
-                        "expr": "100 * (1 - sum(node_memory_MemAvailable_bytes{job=~\"node-exporter|(pve|spark|synology|pi)-node\",platform!=\"\",platform=\"k8s\"}) / sum(node_memory_MemTotal_bytes{job=~\"node-exporter|(pve|spark|synology|pi)-node\",platform!=\"\",platform=\"k8s\"}))",
+                        "expr": "100 * (1 - sum(node_memory_MemAvailable_bytes{job=~\"node-exporter|(pve|spark|synology|pi)-node\",platform!=\"\",platform=\"k8s\",instance!~\"spark-.*\"}) / sum(node_memory_MemTotal_bytes{job=~\"node-exporter|(pve|spark|synology|pi)-node\",platform!=\"\",platform=\"k8s\",instance!~\"spark-.*\"}))",
                         "legendFormat": "memory",
                         "instant": true,
                         "range": false
