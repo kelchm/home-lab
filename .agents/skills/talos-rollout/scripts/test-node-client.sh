@@ -20,6 +20,7 @@ case "$5" in
     k8s-prod-1) printf '%s' 'Talos (v1.13.11)' ;;
     k8s-prod-2) printf '%s' 'Talos (v1.14.4)' ;;
     k8s-prod-3) printf '%s' 'unrecognized OS' ;;
+    spark-1) printf '%s' 'Talos (v1.14.7-dgx1022.12)' ;;
     *) exit 1 ;;
 esac
 STUB
@@ -53,3 +54,18 @@ expect_no_dispatch 10.32.30.99 talosctl upgrade
 CLIENT_TEST_LOOKUP_FAIL=1 expect_no_dispatch 10.32.30.11 talosctl upgrade
 TALOSCONFIG="$TEST_DIR/missing" expect_no_dispatch 10.32.30.11 talosctl upgrade
 echo 'ok: unknown OS, unknown node, failed lookup and missing credentials stop execution'
+
+cat > "$TEST_DIR/talconfig-with-worker.yaml" <<'YAML'
+nodes:
+  - hostname: "k8s-prod-1"
+    ipAddress: "10.32.30.11"
+    controlPlane: true
+  - hostname: "spark-1"
+    ipAddress: "10.32.30.14"
+    controlPlane: false
+YAML
+TALOS_CONFIG_FILE="$TEST_DIR/talconfig-with-worker.yaml" \
+    "$SCRIPT_DIR/with-node-client.sh" 10.32.30.14 talosctl version
+printf '%s\n' exec aqua:siderolabs/talos@1.14.7 -- talosctl version > "$TEST_DIR/expected"
+cmp "$TEST_DIR/expected" "$CLIENT_TEST_LOG"
+echo 'ok: worker nodes resolve from talconfig.yaml and strip custom Talos suffixes'

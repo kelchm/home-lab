@@ -239,3 +239,51 @@ printf '[]' > "$TEST_DIR/state/ep-cilium-b.json"
 ! gate || fail 'an empty endpoint list passed'
 expect_out 'unexpected or empty policy state from cilium-b on k8s-prod-2'
 echo 'ok: rolled node and new failures gate; the recorded known set does not; every node needs a readable agent'
+
+# Worker nodes and non-trivial YAML layouts resolve cleanly via nodes.sh (yq).
+cat > "$TEST_DIR/talconfig-with-worker.yaml" <<'YAML'
+nodes: # trailing comment
+  - ipAddress: "10.32.30.11"
+    hostname: "k8s-prod-1"
+    controlPlane: true
+    patches:
+      - |
+        # nested keys inside an inline patch must not overwrite the node row
+        ipAddress: "10.99.99.99"
+        controlPlane: false
+  - hostname: "spark-1"
+    ipAddress: "10.32.30.14"
+YAML
+nodes k8s-prod-1 spark-1
+agents k8s-prod-1=cilium-a spark-1=cilium-s1
+endpoints cilium-a '"10.0.0.2"'
+endpoints cilium-s1 '"10.0.0.2"'
+printf '%s' '{"items":[{"metadata":{"namespace":"ai","name":"tensorfold-0"},"status":{"podIP":"10.0.0.2"}}]}' > "$TEST_DIR/state/pods-spark-1.json"
+TALOS_CONFIG_FILE="$TEST_DIR/talconfig-with-worker.yaml" gate --record 10.32.30.14 || { cat "$TEST_DIR/out" >&2; fail 'worker recording failed'; }
+TALOS_CONFIG_FILE="$TEST_DIR/talconfig-with-worker.yaml" gate spark-1 || { cat "$TEST_DIR/out" >&2; fail 'worker gate failed'; }
+expect_out 'POLICY ENFORCEMENT PASSED for spark-1'
+# Verify controlPlane and reordered/nested-patch fields directly via list_cluster_nodes.
+# shellcheck source=nodes.sh
+source "$SCRIPT_DIR/nodes.sh"
+got_nodes="$(TALOS_CONFIG_FILE="$TEST_DIR/talconfig-with-worker.yaml" list_cluster_nodes "$TEST_DIR")"
+printf 'k8s-prod-1\t10.32.30.11\ttrue\nspark-1\t10.32.30.14\tfalse\n' > "$TEST_DIR/want-nodes"
+diff -u "$TEST_DIR/want-nodes" <(printf '%s\n' "$got_nodes") || fail 'list_cluster_nodes output differs'
+printf 'nodes: []\n' > "$TEST_DIR/talconfig-empty.yaml"
+! TALOS_CONFIG_FILE="$TEST_DIR/talconfig-empty.yaml" list_cluster_nodes "$TEST_DIR" >/dev/null 2>&1 \
+    || fail 'list_cluster_nodes accepted an empty node list'
+# Verify bootstrap_mise_env preserves explicit KUBECONFIG/TALOSCONFIG when mise env runs.
+cat > "$TEST_DIR/bin/mise" <<'STUB'
+#!/usr/bin/env bash
+printf 'export KUBECONFIG="/repo/default/kubeconfig"\nexport TALOSCONFIG="/repo/default/talosconfig"\n'
+STUB
+chmod +x "$TEST_DIR/bin/mise"
+printf 'explicit-talos\n' > "$TEST_DIR/explicit-talosconfig"
+(
+    export KUBECONFIG="$TEST_DIR/kubeconfig" TALOSCONFIG="$TEST_DIR/explicit-talosconfig"
+    # Force need_mise by omitting yq/talhelper from PATH while keeping stubbed mise.
+    PATH="$TEST_DIR/bin:/bin:/usr/bin" bootstrap_mise_env "$TEST_DIR" all
+    [[ "$KUBECONFIG" == "$TEST_DIR/kubeconfig" ]] || fail "bootstrap_mise_env clobbered KUBECONFIG: $KUBECONFIG"
+    [[ "$TALOSCONFIG" == "$TEST_DIR/explicit-talosconfig" ]] || fail "bootstrap_mise_env clobbered TALOSCONFIG: $TALOSCONFIG"
+)
+rm -f "$TEST_DIR/bin/mise"
+echo 'ok: worker nodes, reordered keys, nested patches, empty inventory, and mise env preservation handled cleanly'

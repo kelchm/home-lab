@@ -49,17 +49,13 @@ tasks:
     desc: Upgrade Talos on a single node with a full power cycle, if preflight passes [IP=required]
     dir: '{{.TALOS_DIR}}'
     cmds:
-      # Refuses the upgrade unless the cluster can lose this node.
-      - '{{.ROOT_DIR}}/.agents/skills/talos-rollout/scripts/preflight.sh {{.IP}}'
-      # The default reboot mode uses kexec and has hung these nodes during the
-      # shutdown handoff. powercycle bypasses kexec and must remain explicit.
-      - >-
-        {{.ROOT_DIR}}/.agents/skills/talos-rollout/scripts/with-node-client.sh {{.IP}}
-        {{.ROOT_DIR}}/scripts/talos/run-gencommand.sh upgrade --node {{.IP}} --extra-flags "--endpoints={{.IP}} --drain-timeout=15m --timeout=20m --reboot-mode=powercycle"
+      # Runs preflight.sh for this node, resolves its rendered .machine.install.image
+      # (honoring per-node patches like Kindling Spark builds), and pins --reboot-mode=powercycle.
+      - '{{.ROOT_DIR}}/scripts/talos/upgrade-node.sh {{.IP}}'
     requires:
       vars: [IP]
     preconditions:
-      - which jq kubectl talhelper mise
+      - which jq kubectl talhelper yq mise
 
   upgrade-k8s:
     desc: Upgrade Kubernetes

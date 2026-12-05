@@ -11,29 +11,26 @@
 set -Eeuo pipefail
 
 usage() {
-    echo "usage: $0 <k8s-prod-1|k8s-prod-2|k8s-prod-3|node-ip>" >&2
+    echo "usage: $0 <node-name|node-ip>" >&2
     exit 2
 }
 
-case "${1:-}" in
-    k8s-prod-1|10.32.30.11) node_name=k8s-prod-1; node_ip=10.32.30.11 ;;
-    k8s-prod-2|10.32.30.12) node_name=k8s-prod-2; node_ip=10.32.30.12 ;;
-    k8s-prod-3|10.32.30.13) node_name=k8s-prod-3; node_ip=10.32.30.13 ;;
-    *) usage ;;
-esac
-
-ROOT_DIR="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
 cd "$ROOT_DIR"
 
-if command -v mise >/dev/null 2>&1 \
-    && { [[ -z "${KUBECONFIG:-}" || ! -f "${KUBECONFIG}" ]] \
-      || [[ -z "${TALOSCONFIG:-}" || ! -f "${TALOSCONFIG}" ]]; }; then
-    eval "$(mise env -s bash)"
-fi
+# shellcheck source=nodes.sh
+source "$SCRIPT_DIR/nodes.sh"
+bootstrap_mise_env "$ROOT_DIR" all
+
+resolve_cluster_node "$ROOT_DIR" "${1:-}" || usage
+node_name="$RESOLVED_NODE_NAME"
+node_ip="$RESOLVED_NODE_IP"
+node_is_control_plane="$RESOLVED_NODE_CONTROL_PLANE"
 # The shared helpers resolve the kubeconfig the same way.
 export KUBECONFIG="${KUBECONFIG:-$ROOT_DIR/kubeconfig}"
 
-for bin in jq kubectl talosctl yq; do
+for bin in jq kubectl talhelper talosctl yq; do
     command -v "$bin" >/dev/null 2>&1 || { echo "missing required tool: $bin" >&2; exit 1; }
 done
 
@@ -76,16 +73,25 @@ until talos_version="$(talosctl -n "$node_ip" version --short 2>/dev/null)"; do
     sleep "$poll_secs"
 done
 
-expected_version="$(yq '.talosVersion' talos/talenv.yaml)"
+expected_image="$("$ROOT_DIR/scripts/talos/node-install-image.sh" "$node_name")"
+expected_tag="${expected_image%@*}"
+expected_tag="${expected_tag##*:}"
+expected_base="${expected_tag%%-*}"
 server_version="$(awk '
     /^Server:/ { server=1; next }
     server && /^[[:space:]]*Tag:/ { print $2; exit }
     server && /Talos v/ { print $2; exit }
 ' <<<"$talos_version")"
-line "server version ${server_version:-unknown} (target $expected_version)"
+line "server version ${server_version:-unknown} (target $expected_tag)"
 detail "$talos_version"
-if [[ "$server_version" != "$expected_version" ]]; then
-    printf 'server version %s does not match target %s\n' "${server_version:-unknown}" "$expected_version" >&2
+version_ok=0
+if [[ "$expected_tag" == "$expected_base" ]]; then
+    [[ "$server_version" == "$expected_tag" ]] && version_ok=1
+elif [[ "$server_version" == "$expected_tag" || "$server_version" == "$expected_base" || "$expected_tag" == "${server_version}-"* ]]; then
+    version_ok=1
+fi
+if (( version_ok == 0 )); then
+    printf 'server version %s does not match target %s (from %s)\n' "${server_version:-unknown}" "$expected_tag" "$expected_image" >&2
     printf '%s\n' "$talos_version" | sed 's/^/    /' >&2
     exit 1
 fi
@@ -99,30 +105,34 @@ line 'lhnet1 attachments are only possible once this file is back; present'
 
 # --- instance-manager on this node --------------------------------------------
 section "instance-manager on $node_name"
-im_reported=0
-while true; do
-    instance_json="$(kubectl -n longhorn-system get pods \
-        -l longhorn.io/component=instance-manager \
-        --field-selector "spec.nodeName=$node_name" -o json)"
-    im_total="$(jq '.items | length' <<<"$instance_json")"
-    im_failing="$(failing_instance_managers <<<"$instance_json")"
-    im_bad="$(grep -c . <<<"${im_failing:-}" || true)"
-    if (( im_total > 0 && im_bad == 0 )); then
-        break
-    fi
-    if (( im_reported == 0 )); then
-        line "waiting for a Running, Ready instance-manager with lhnet1 (found ${im_total}, ${im_bad} not yet attached)..."
-        im_reported=1
-    fi
-    if ! (( $(date +%s) < deadline )); then
-        echo "timed out waiting for a healthy instance-manager attachment on $node_name" >&2
-        printf '%s\n' "$im_failing" >&2
-        jq -r '.items[] | [.metadata.name, .status.phase, ((.metadata.annotations["k8s.v1.cni.cncf.io/network-status"] // "none"))] | @tsv' <<<"$instance_json" >&2
-        exit 1
-    fi
-    sleep "$poll_secs"
-done
-jq -r '.items[] | "  \(.metadata.name)  Running and Ready on lhnet1"' <<<"$instance_json"
+if [[ "$node_is_control_plane" != true ]]; then
+    line "$node_name is a non-Longhorn worker; skipping per-node instance-manager wait"
+else
+    im_reported=0
+    while true; do
+        instance_json="$(kubectl -n longhorn-system get pods \
+            -l longhorn.io/component=instance-manager \
+            --field-selector "spec.nodeName=$node_name" -o json)"
+        im_total="$(jq '.items | length' <<<"$instance_json")"
+        im_failing="$(failing_instance_managers <<<"$instance_json")"
+        im_bad="$(grep -c . <<<"${im_failing:-}" || true)"
+        if (( im_total > 0 && im_bad == 0 )); then
+            break
+        fi
+        if (( im_reported == 0 )); then
+            line "waiting for a Running, Ready instance-manager with lhnet1 (found ${im_total}, ${im_bad} not yet attached)..."
+            im_reported=1
+        fi
+        if ! (( $(date +%s) < deadline )); then
+            echo "timed out waiting for a healthy instance-manager attachment on $node_name" >&2
+            printf '%s\n' "$im_failing" >&2
+            jq -r '.items[] | [.metadata.name, .status.phase, ((.metadata.annotations["k8s.v1.cni.cncf.io/network-status"] // "none"))] | @tsv' <<<"$instance_json" >&2
+            exit 1
+        fi
+        sleep "$poll_secs"
+    done
+    jq -r '.items[] | "  \(.metadata.name)  Running and Ready on lhnet1"' <<<"$instance_json"
+fi
 
 # --- Longhorn volumes ---------------------------------------------------------
 section "Longhorn volume recovery"

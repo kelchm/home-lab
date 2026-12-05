@@ -1,4 +1,2 @@
-kubernetes-k8s-prod-1.yaml
-kubernetes-k8s-prod-2.yaml
-kubernetes-k8s-prod-3.yaml
+*.yaml
 talosconfig
