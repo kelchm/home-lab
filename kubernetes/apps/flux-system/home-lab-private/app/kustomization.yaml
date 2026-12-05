@@ -1,0 +1,9 @@
+---
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ./deploy-key.sops.yaml
+  - ./webhook-secret.sops.yaml
+  - ./gitrepository.yaml
+  - ./ks.yaml
+  - ./receiver.yaml

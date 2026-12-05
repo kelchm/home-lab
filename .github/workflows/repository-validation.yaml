@@ -209,7 +209,7 @@ jobs:
           XDG_CACHE_HOME: /tmp/flate-cache
           FLATE_NO_PROGRESS: "1"
         with:
-          args: test all --path /github/workspace/kubernetes/flux/cluster
+          args: test all --path /github/workspace/kubernetes/flux/cluster --source-root flux-system/home-lab-private=/github/workspace/scripts/ci/fixtures/home-lab-private
 
       - name: No Kubernetes changes
         if: needs.pre-job.outputs.kubernetes_changed != 'true'
@@ -264,6 +264,7 @@ jobs:
           diff ${{ matrix.resources }}
           --path pull/kubernetes/flux/cluster
           --path-orig base/kubernetes/flux/cluster
+          --source-root flux-system/home-lab-private=pull/scripts/ci/fixtures/home-lab-private
           --no-progress
           -o github
           > diff.txt
@@ -415,6 +416,7 @@ jobs:
             --kustomization-file kubernetes/flux/cluster/ks.yaml \
             --recursive \
             --local-sources GitRepository/flux-system/flux-system=. \
+            --local-sources GitRepository/flux-system/home-lab-private=scripts/ci/fixtures/home-lab-private \
             --dry-run > /tmp/flux-render.yaml
 
       - name: Validate rendered resources

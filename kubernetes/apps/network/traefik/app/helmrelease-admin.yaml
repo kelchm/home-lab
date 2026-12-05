@@ -58,7 +58,7 @@ spec:
       # or we rotate the traefik-oidc-auth session encryption key. Env-from-
       # Secret doesn't propagate to running pods otherwise.
       annotations:
-        secret.reloader.stakater.com/reload: arr-suite-kanidm-oauth2-credentials,ops-suite-kanidm-oauth2-credentials,traefik-oidc-session-key
+        secret.reloader.stakater.com/reload: arr-suite-kanidm-oauth2-credentials,ops-suite-kanidm-oauth2-credentials,private-suite-kanidm-oauth2-credentials,traefik-oidc-session-key
     providers:
       kubernetesGateway:
         enabled: true
@@ -136,6 +136,12 @@ spec:
           secretKeyRef:
             name: ops-suite-kanidm-oauth2-credentials
             key: CLIENT_SECRET
+      - name: PRIVATE_SUITE_CLIENT_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: private-suite-kanidm-oauth2-credentials
+            key: CLIENT_SECRET
+            optional: true
       - name: OIDC_SESSION_SECRET
         valueFrom:
           secretKeyRef:
