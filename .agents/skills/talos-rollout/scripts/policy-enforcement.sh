@@ -24,9 +24,14 @@
 set -Eeuo pipefail
 
 usage() {
-    echo "usage: $0 [--record] [k8s-prod-1|k8s-prod-2|k8s-prod-3|node-ip]" >&2
+    echo "usage: $0 [--record] [node-name|node-ip]" >&2
     exit 2
 }
+
+readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
+# shellcheck source=nodes.sh
+source "$SCRIPT_DIR/nodes.sh"
 
 record=0
 if [[ "${1:-}" == --record ]]; then
@@ -34,17 +39,14 @@ if [[ "${1:-}" == --record ]]; then
     shift
 fi
 node=''
-case "${1:-}" in
-    '') (( ! record )) || usage ;;
-    k8s-prod-1|10.32.30.11) node=k8s-prod-1 ;;
-    k8s-prod-2|10.32.30.12) node=k8s-prod-2 ;;
-    k8s-prod-3|10.32.30.13) node=k8s-prod-3 ;;
-    *) usage ;;
-esac
+if [[ -n "${1:-}" ]]; then
+    resolve_cluster_node "$ROOT_DIR" "$1" || usage
+    node="$RESOLVED_NODE_NAME"
+elif (( record )); then
+    usage
+fi
 (( $# <= 1 )) || usage
 
-readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
 cd "$ROOT_DIR"
 
 if command -v mise >/dev/null 2>&1 && [[ -z "${KUBECONFIG:-}" || ! -f "${KUBECONFIG}" ]]; then

@@ -29,15 +29,19 @@ readonly KUBERNETES_VERSION="$(yq --exit-status '.kubernetesVersion' talenv.yaml
 readonly EXPECTED_NODES="$(yq --exit-status '.nodes | length' talconfig.yaml)"
 
 function check_image_version() {
-    local config="$1" field="$2" expected="$3" label="${4:-$2}" image tag
+    local config="$1" field="$2" expected="$3" label="${4:-$2}" allow_suffix="${5:-0}" image tag
     image="$(yq --exit-status "${field}" "${config}")"
     # A digest can follow the tag; an image with only a digest has no matching version.
     tag="${image%@*}"
     tag="${tag##*:}"
-    if [[ "${tag}" != "${expected}" ]]; then
-        echo "${config##*/}: ${label} version ${tag} does not match talenv.yaml (${expected})" >&2
-        return 1
+    if [[ "${tag}" == "${expected}" ]]; then
+        return 0
     fi
+    if [[ "${allow_suffix}" == 1 && "${tag}" == "${expected}-"* ]]; then
+        return 0
+    fi
+    echo "${config##*/}: ${label} version ${tag} does not match talenv.yaml (${expected})" >&2
+    return 1
 }
 
 shopt -s nullglob
@@ -49,7 +53,7 @@ fi
 
 for config in "${node_configs[@]}"; do
     talosctl validate --config "${config}" --mode metal
-    check_image_version "${config}" 'select(has("machine")) | .machine.install.image' "${TALOS_VERSION}" '.machine.install.image'
+    check_image_version "${config}" 'select(has("machine")) | .machine.install.image' "${TALOS_VERSION}" '.machine.install.image' 1
     check_image_version "${config}" 'select(has("machine")) | .machine.kubelet.image' "${KUBERNETES_VERSION}" '.machine.kubelet.image'
     if [[ "$(yq --exit-status 'select(has("machine")) | .machine.type' "${config}")" == controlplane ]]; then
         for component in KubeAPIServerConfig KubeControllerManagerConfig KubeSchedulerConfig; do

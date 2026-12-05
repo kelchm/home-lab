@@ -239,3 +239,23 @@ printf '[]' > "$TEST_DIR/state/ep-cilium-b.json"
 ! gate || fail 'an empty endpoint list passed'
 expect_out 'unexpected or empty policy state from cilium-b on k8s-prod-2'
 echo 'ok: rolled node and new failures gate; the recorded known set does not; every node needs a readable agent'
+
+# Worker nodes defined in talconfig.yaml resolve cleanly in policy-enforcement.sh.
+cat > "$TEST_DIR/talconfig-with-worker.yaml" <<'YAML'
+nodes:
+  - hostname: "k8s-prod-1"
+    ipAddress: "10.32.30.11"
+    controlPlane: true
+  - hostname: "spark-1"
+    ipAddress: "10.32.30.14"
+    controlPlane: false
+YAML
+nodes k8s-prod-1 spark-1
+agents k8s-prod-1=cilium-a spark-1=cilium-s1
+endpoints cilium-a '"10.0.0.2"'
+endpoints cilium-s1 '"10.0.0.2"'
+printf '%s' '{"items":[{"metadata":{"namespace":"ai","name":"tensorfold-0"},"status":{"podIP":"10.0.0.2"}}]}' > "$TEST_DIR/state/pods-spark-1.json"
+TALOS_CONFIG_FILE="$TEST_DIR/talconfig-with-worker.yaml" gate --record 10.32.30.14 || { cat "$TEST_DIR/out" >&2; fail 'worker recording failed'; }
+TALOS_CONFIG_FILE="$TEST_DIR/talconfig-with-worker.yaml" gate spark-1 || { cat "$TEST_DIR/out" >&2; fail 'worker gate failed'; }
+expect_out 'POLICY ENFORCEMENT PASSED for spark-1'
+echo 'ok: worker nodes resolve from talconfig.yaml in policy-enforcement.sh'

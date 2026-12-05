@@ -93,8 +93,6 @@ patches:
   - "@./patches/global/machine-network.yaml"
   - "@./patches/global/machine-sysctls.yaml"
   - "@./patches/global/machine-time.yaml"
-  - "@./patches/global/volume-ephemeral.yaml"
-  - "@./patches/global/user-volume-longhorn.yaml"
   - "@./patches/global/upgrade-compatibility.yaml"
 
 # Controller patches
@@ -102,4 +100,6 @@ controlPlane:
   patches:
     - "@./patches/controller/cluster.yaml"
     - "@./patches/controller/terminated-pod-gc.yaml"
+    - "@./patches/controller/volume-ephemeral.yaml"
+    - "@./patches/controller/user-volume-longhorn.yaml"
 

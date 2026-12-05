@@ -11,18 +11,19 @@
 set -Eeuo pipefail
 
 usage() {
-    echo "usage: $0 <k8s-prod-1|k8s-prod-2|k8s-prod-3|node-ip>" >&2
+    echo "usage: $0 <node-name|node-ip>" >&2
     exit 2
 }
 
-case "${1:-}" in
-    k8s-prod-1|10.32.30.11) node_name=k8s-prod-1; node_ip=10.32.30.11 ;;
-    k8s-prod-2|10.32.30.12) node_name=k8s-prod-2; node_ip=10.32.30.12 ;;
-    k8s-prod-3|10.32.30.13) node_name=k8s-prod-3; node_ip=10.32.30.13 ;;
-    *) usage ;;
-esac
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
+# shellcheck source=nodes.sh
+source "$SCRIPT_DIR/nodes.sh"
 
-ROOT_DIR="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+resolve_cluster_node "$ROOT_DIR" "${1:-}" || usage
+node_name="$RESOLVED_NODE_NAME"
+node_ip="$RESOLVED_NODE_IP"
+node_is_control_plane="$RESOLVED_NODE_CONTROL_PLANE"
 cd "$ROOT_DIR"
 
 if command -v mise >/dev/null 2>&1 \
@@ -84,7 +85,7 @@ server_version="$(awk '
 ' <<<"$talos_version")"
 line "server version ${server_version:-unknown} (target $expected_version)"
 detail "$talos_version"
-if [[ "$server_version" != "$expected_version" ]]; then
+if [[ "$server_version" != "$expected_version" && "$server_version" != "${expected_version}-"* ]]; then
     printf 'server version %s does not match target %s\n' "${server_version:-unknown}" "$expected_version" >&2
     printf '%s\n' "$talos_version" | sed 's/^/    /' >&2
     exit 1
@@ -99,30 +100,40 @@ line 'lhnet1 attachments are only possible once this file is back; present'
 
 # --- instance-manager on this node --------------------------------------------
 section "instance-manager on $node_name"
-im_reported=0
-while true; do
-    instance_json="$(kubectl -n longhorn-system get pods \
-        -l longhorn.io/component=instance-manager \
-        --field-selector "spec.nodeName=$node_name" -o json)"
-    im_total="$(jq '.items | length' <<<"$instance_json")"
-    im_failing="$(failing_instance_managers <<<"$instance_json")"
-    im_bad="$(grep -c . <<<"${im_failing:-}" || true)"
-    if (( im_total > 0 && im_bad == 0 )); then
-        break
-    fi
-    if (( im_reported == 0 )); then
-        line "waiting for a Running, Ready instance-manager with lhnet1 (found ${im_total}, ${im_bad} not yet attached)..."
-        im_reported=1
-    fi
-    if ! (( $(date +%s) < deadline )); then
-        echo "timed out waiting for a healthy instance-manager attachment on $node_name" >&2
-        printf '%s\n' "$im_failing" >&2
-        jq -r '.items[] | [.metadata.name, .status.phase, ((.metadata.annotations["k8s.v1.cni.cncf.io/network-status"] // "none"))] | @tsv' <<<"$instance_json" >&2
-        exit 1
-    fi
-    sleep "$poll_secs"
-done
-jq -r '.items[] | "  \(.metadata.name)  Running and Ready on lhnet1"' <<<"$instance_json"
+expects_longhorn=0
+if [[ "$node_is_control_plane" == true ]]; then
+    expects_longhorn=1
+elif (( $(kubectl -n longhorn-system get pods -l app=longhorn-manager --field-selector "spec.nodeName=$node_name" -o json | jq '.items | length') > 0 )); then
+    expects_longhorn=1
+fi
+if (( expects_longhorn == 0 )); then
+    line "$node_name is a non-Longhorn worker; skipping per-node instance-manager wait"
+else
+    im_reported=0
+    while true; do
+        instance_json="$(kubectl -n longhorn-system get pods \
+            -l longhorn.io/component=instance-manager \
+            --field-selector "spec.nodeName=$node_name" -o json)"
+        im_total="$(jq '.items | length' <<<"$instance_json")"
+        im_failing="$(failing_instance_managers <<<"$instance_json")"
+        im_bad="$(grep -c . <<<"${im_failing:-}" || true)"
+        if (( im_total > 0 && im_bad == 0 )); then
+            break
+        fi
+        if (( im_reported == 0 )); then
+            line "waiting for a Running, Ready instance-manager with lhnet1 (found ${im_total}, ${im_bad} not yet attached)..."
+            im_reported=1
+        fi
+        if ! (( $(date +%s) < deadline )); then
+            echo "timed out waiting for a healthy instance-manager attachment on $node_name" >&2
+            printf '%s\n' "$im_failing" >&2
+            jq -r '.items[] | [.metadata.name, .status.phase, ((.metadata.annotations["k8s.v1.cni.cncf.io/network-status"] // "none"))] | @tsv' <<<"$instance_json" >&2
+            exit 1
+        fi
+        sleep "$poll_secs"
+    done
+    jq -r '.items[] | "  \(.metadata.name)  Running and Ready on lhnet1"' <<<"$instance_json"
+fi
 
 # --- Longhorn volumes ---------------------------------------------------------
 section "Longhorn volume recovery"

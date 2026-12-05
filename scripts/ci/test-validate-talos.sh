@@ -47,8 +47,20 @@ printf 'machine: [\n' > "${TEST_DIR}/talos/patches/global/machine-files.yaml"
 expect_failure 'malformed patch' 'yaml: line'
 
 reset_fixture
-yq -i '.filesystem.invalidField = true' "${TEST_DIR}/talos/patches/global/user-volume-longhorn.yaml"
+yq -i '.filesystem.invalidField = true' "${TEST_DIR}/talos/patches/controller/user-volume-longhorn.yaml"
 expect_failure 'unknown UserVolumeConfig field' 'invalidField'
+
+reset_fixture
+talos_version="$(yq --exit-status '.talosVersion' "${TEST_DIR}/talos/talenv.yaml")"
+yq -i ".machine.install.image = \"ghcr.io/kindlingai/talos-dgx-kernel/installer:${talos_version}-dgx1022.12-open-64k\"" \
+    "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
+"${SCRIPT_DIR}/validate-talos.sh" "${TEST_DIR}/talos" > "${TEST_DIR}/output.log" 2>&1
+echo 'ok: suffixed custom installer tag matching talenv.yaml accepted'
+
+reset_fixture
+yq -i '.machine.install.image = "ghcr.io/kindlingai/talos-dgx-kernel/installer:v1.13.1-dgx1022.12-open-64k"' \
+    "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
+expect_failure 'suffixed installer version drift' '.machine.install.image version v1.13.1-dgx1022.12-open-64k does not match talenv.yaml'
 
 reset_fixture
 yq -i '.machine.install.image = "factory.talos.dev/installer:v1.13.1"' "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"

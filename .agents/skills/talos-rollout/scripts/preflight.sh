@@ -8,21 +8,21 @@
 set -Eeuo pipefail
 
 usage() {
-    echo "usage: $0 [k8s-prod-1|k8s-prod-2|k8s-prod-3|node-ip]" >&2
+    echo "usage: $0 [node-name|node-ip]" >&2
     echo "  the optional candidate makes the access-path and CloudNativePG checks candidate-aware" >&2
     exit 2
 }
 
-candidate=''
-case "${1:-}" in
-    '') ;;
-    k8s-prod-1|10.32.30.11) candidate=k8s-prod-1 ;;
-    k8s-prod-2|10.32.30.12) candidate=k8s-prod-2 ;;
-    k8s-prod-3|10.32.30.13) candidate=k8s-prod-3 ;;
-    *) usage ;;
-esac
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
+# shellcheck source=nodes.sh
+source "$SCRIPT_DIR/nodes.sh"
 
-ROOT_DIR="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+candidate=''
+if [[ -n "${1:-}" ]]; then
+    resolve_cluster_node "$ROOT_DIR" "$1" || usage
+    candidate="$RESOLVED_NODE_NAME"
+fi
 cd "$ROOT_DIR"
 
 if command -v mise >/dev/null 2>&1 \
@@ -45,8 +45,20 @@ talos_node() {
         talosctl --talosconfig "${TALOSCONFIG:-$ROOT_DIR/talos/clusterconfig/talosconfig}" -e "$ip" -n "$ip" "$@"
 }
 
-readonly NODES=(k8s-prod-1 k8s-prod-2 k8s-prod-3)
-readonly IPS=(10.32.30.11 10.32.30.12 10.32.30.13)
+NODES=()
+IPS=()
+CP_IPS=()
+WORKER_IPS=()
+while IFS=$'\t' read -r _host _ip _cp; do
+    NODES+=("$_host")
+    IPS+=("$_ip")
+    if [[ "$_cp" == true ]]; then
+        CP_IPS+=("$_ip")
+    else
+        WORKER_IPS+=("$_ip")
+    fi
+done < <(list_cluster_nodes "$ROOT_DIR")
+(( ${#NODES[@]} > 0 && ${#CP_IPS[@]} > 0 )) || { echo 'no control-plane nodes parsed from talos/talconfig.yaml' >&2; exit 1; }
 readonly API_ENDPOINT=10.32.30.8
 readonly VERBOSE="${VERBOSE:-}"
 
@@ -149,8 +161,9 @@ valid_semver "$client_version" && valid_semver "$desired_version" || comparison_
 line "$(printf '%-11s %-13s %s' 'client pin' '.mise.toml' "${client_version:-unparsed}")"
 line "$(printf '%-11s %-13s %s' 'desired' 'talenv.yaml' "${desired_version:-unparsed}")"
 
-live_versions=("" "" "")
+live_versions=()
 for index in "${!NODES[@]}"; do
+    live_versions+=("")
     if version_out="$(talos_node "${IPS[$index]}" version --short 2>&1)"; then
         server="$(awk '/^Server:/ { s = 1; next } s && /Tag:/ { print $2; exit }' <<<"$version_out")"
         live_versions["$index"]="$server"
@@ -180,14 +193,18 @@ done
 
 # A stopped etcd member stays registered, so ask Talos for health, not membership.
 section "Talos health"
-if health_out="$(talos_node "${IPS[0]}" health --control-plane-nodes "$(IFS=,; echo "${IPS[*]}")" --wait-timeout 1m 2>&1)"; then
+health_args=(--control-plane-nodes "$(IFS=,; echo "${CP_IPS[*]}")" --wait-timeout 1m)
+if (( ${#WORKER_IPS[@]} > 0 )); then
+    health_args+=(--worker-nodes "$(IFS=,; echo "${WORKER_IPS[*]}")")
+fi
+if health_out="$(talos_node "${CP_IPS[0]}" health "${health_args[@]}" 2>&1)"; then
     line 'talosctl health: OK (etcd, control plane, kubelets)'
     detail "$health_out"
 else
     fail 'talosctl health failed' "$health_out"
 fi
 # health reads a cached etcd status; this makes every member answer now.
-for ip in "${IPS[@]}"; do
+for ip in "${CP_IPS[@]}"; do
     if ! members_out="$(talos_node "$ip" etcd members 2>&1)"; then
         fail "etcd member query failed on $ip" "$members_out"
     fi
