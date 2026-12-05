@@ -1,0 +1,24 @@
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: lws
+spec:
+  chartRef:
+    kind: OCIRepository
+    name: lws
+  interval: 1h
+  values:
+    # Reuse the cluster's cert-manager for webhook TLS certificates.
+    enableCertManager: true
+    enablePrometheus: false
+    replicaCount: 1
+    # Keep the controller on the x86 control-plane nodes.
+    nodeSelector:
+      kubernetes.io/arch: amd64
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
