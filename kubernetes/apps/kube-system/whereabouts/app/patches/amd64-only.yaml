@@ -1,0 +1,13 @@
+---
+# Whereabouts currently serves only Longhorn's storage-network NAD and CNPG
+# backup pods on the x86 storage nodes. Keep it off arm64 GPU workers.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: whereabouts
+  namespace: kube-system
+spec:
+  template:
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: amd64

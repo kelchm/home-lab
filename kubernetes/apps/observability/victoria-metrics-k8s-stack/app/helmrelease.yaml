@@ -73,6 +73,13 @@ spec:
       enabled: true
       podAnnotations:
         resource.opentelemetry.io/service.name: prometheus-node-exporter
+      # Restate the chart's two filesystem-exclude defaults and disable cpufreq:
+      # on GB10 DGX Sparks the cpufreq collector never returns and stalls every
+      # scrape (sparks/monitoring/README.md).
+      extraArgs:
+        - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|var/lib/docker/.+|var/lib/kubelet/.+)($|/)
+        - --collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|erofs|sysfs|tracefs)$
+        - --no-collector.cpufreq
       # `instance` is the node name. This list replaces the chart's default
       # endpoint, so its mountpoint drop rule is restated.
       vmScrape:
