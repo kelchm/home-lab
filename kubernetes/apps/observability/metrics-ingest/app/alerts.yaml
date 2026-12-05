@@ -92,7 +92,10 @@ spec:
         # this uses stall time rather than a free-memory threshold. The two
         # NodeMemoryAvailable rules below sit under that normal range.
         - alert: NodeMemoryStalled
-          expr: rate(node_pressure_memory_stalled_seconds_total{job=~"(pve|spark|pi)-node"}[5m]) > 0.10
+          expr: |
+            rate(node_pressure_memory_stalled_seconds_total{job=~"(pve|spark|pi)-node"}[5m]) > 0.10
+            or
+            rate(node_pressure_memory_stalled_seconds_total{job="node-exporter", instance=~"spark-.*"}[5m]) > 0.10
           for: 15m
           labels:
             severity: warning
@@ -105,7 +108,10 @@ spec:
         # here, and the engine runs no check of its own, so this is the only warning
         # before an allocation fails. The hold ignores a long prefill's dip.
         - alert: NodeMemoryAvailableLow
-          expr: node_memory_MemAvailable_bytes{job="spark-node"} < 2 * 2^30
+          expr: |
+            node_memory_MemAvailable_bytes{job="spark-node"} < 2 * 2^30
+            or
+            node_memory_MemAvailable_bytes{job="node-exporter", instance=~"spark-.*"} < 2 * 2^30
           for: 10m
           labels:
             severity: warning
@@ -117,7 +123,10 @@ spec:
         # broken until both ranks restart. Running out can also freeze a Spark
         # until it is power-cycled.
         - alert: NodeMemoryAvailableCritical
-          expr: node_memory_MemAvailable_bytes{job="spark-node"} < 1.25 * 2^30
+          expr: |
+            node_memory_MemAvailable_bytes{job="spark-node"} < 1.25 * 2^30
+            or
+            node_memory_MemAvailable_bytes{job="node-exporter", instance=~"spark-.*"} < 1.25 * 2^30
           for: 2m
           labels:
             severity: critical
@@ -238,7 +247,12 @@ spec:
         # node-exporter does not report trip points: every ACPI thermal zone on a Spark
         # has a critical trip point of 104.8 °C, and this is 5 °C under it.
         - alert: NodeBoardTemperatureCritical
-          expr: max by (instance, platform) (node_thermal_zone_temp{job="spark-node"}) > 99.8
+          expr: |
+            max by (instance, platform) (
+              node_thermal_zone_temp{job="spark-node"}
+              or
+              node_thermal_zone_temp{job="node-exporter", instance=~"spark-.*"}
+            ) > 99.8
           for: 5m
           labels:
             severity: critical

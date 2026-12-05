@@ -18,12 +18,15 @@ spec:
         platform: spark
       rules:
         # A warning because one or two isolated lines have been harmless on
-        # other pairs. Repeats mean the engine is going down.
+        # other pairs. Repeats mean the engine is going down. Matches both
+        # legacy DGX OS (`service.namespace:=spark`) and Talos Sparks in
+        # `k8s-prod` (`service.namespace:=talos k8s.node.name:~"^spark-"`).
         - alert: NodeGPUMemoryExhausted
           expr: >-
-            _time:15m {service.name="kernel"} service.namespace:=spark "NV_ERR_NO_MEMORY"
-            | stats by (host.name) count() as failures
-            | rename host.name as instance
+            _time:15m {service.name="kernel"} (service.namespace:=spark OR (service.namespace:=talos k8s.node.name:~"^spark-")) "NV_ERR_NO_MEMORY"
+            | format "<host.name>" as instance
+            | format if (instance:"") "<k8s.node.name>" as instance
+            | stats by (instance) count() as failures
           labels:
             severity: warning
           annotations:
@@ -38,11 +41,14 @@ spec:
         # (`--learn-conversations` with `TF_IMPRINT_VERIFY=1`) either through
         # the default threaded writer (`warning: prompt cache: imprint: writing
         # ... failed (VerifyFailed)`) or synchronous `error: imprint verify:`.
+        # Matches both legacy DGX OS and k8s `inference` namespace pods.
         - alert: InferenceDiskCacheVerifyFailed
           expr: >-
-            _time:15m {service.name="inference"} service.namespace:=spark event.name:=inference.disk_cache.verify_failed
-            | stats by (host.name, inference.model) count() as failures
-            | rename host.name as instance, inference.model as model
+            _time:15m {service.name="inference"} (service.namespace:=spark OR k8s.namespace.name:=inference) event.name:=inference.disk_cache.verify_failed
+            | format "<host.name>" as instance
+            | format if (instance:"") "<k8s.node.name>" as instance
+            | stats by (instance, inference.model) count() as failures
+            | rename inference.model as model
           labels:
             severity: warning
           annotations:
