@@ -43,7 +43,10 @@
       "labels": {"app.kubernetes.io/name": "victoria-metrics-operator", "app.kubernetes.io/instance": "victoria-metrics-k8s-stack"}},
     "fluent-bit": {"namespace_name": "observability", "pod_name": "fluent-bit-75dkg", "container_name": "fluent-bit",
       "labels": {"app.kubernetes.io/name": "fluent-bit", "app.kubernetes.io/instance": "fluent-bit"},
-      "ownerReferences": [{"kind": "DaemonSet", "name": "fluent-bit"}]}
+      "ownerReferences": [{"kind": "DaemonSet", "name": "fluent-bit"}]},
+    "tensorfold": {"namespace_name": "inference", "pod_name": "glm53-native-tp2-0", "container_name": "tensorfold",
+      "labels": {"app.kubernetes.io/name": "tensorfold", "inference.model": "GLM-5.3-Flash", "inference.runtime": "tensorfold", "inference.recipe": "glm53-mia-2026.11.07-agent-1m", "inference.rank": "0"},
+      "annotations": {"resource.opentelemetry.io/service.name": "inference"}}
   },
   "cases": [
     {"name": "traefik-204", "pod": "traefik",
@@ -160,7 +163,21 @@
     {"name": "container-fallback", "pod": "bare", "line": "{\"level\":\"debug\",\"msg\":\"tick\"}",
       "expect": {"severity_number": 5, "resource": {"service.name": "lonely", "service.instance.id": "default.lonely.worker"}, "attributes": {}}},
     {"name": "cri-partial", "pod": "bare", "partial": ["{\"level\":\"info\",\"msg\":\"joined ", "across chunks\"}"],
-      "expect": {"severity_number": 9, "body": "joined across chunks"}}
+      "expect": {"severity_number": 9, "body": "joined across chunks"}},
+    {"name": "tensorfold-done", "pod": "tensorfold",
+      "line": "2026-12-05T04:00:01.123Z [tensorfold] done req_42 prompt=4096 cached=2048 tokens=128 thinking=TRUE effort=high finish=stop loop=period:12 rounds=32 accepted=96/128 ttft=0.450 prefill=0.420 decode=2.500 elapsed=2.950 tok/s=51.2",
+      "expect": {"severity_number": 0, "resource": {"service.name": "inference", "k8s.namespace.name": "inference"},
+        "attributes": {"event.name": "inference.request.done", "inference.request.id": "req_42", "inference.model": "GLM-5.3-Flash", "inference.runtime": "tensorfold", "inference.recipe": "glm53-mia-2026.11.07-agent-1m", "inference.rank": "0", "inference.tokens.prompt": "4096", "inference.tokens.cached": "2048", "inference.tokens.output": "128", "inference.thinking": "true", "inference.effort": "high", "inference.finish": "stop", "inference.loop_period": "12", "inference.spec.rounds": "32", "inference.spec.accepted": "96", "inference.spec.drafted": "128", "inference.output_tps": "51.2"}}},
+    {"name": "tensorfold-imprint-verify", "pod": "tensorfold", "stream": "stderr",
+      "line": "2026-12-05T04:00:02.000Z error: imprint verify: 19200 tokens read back differ or failed (HashMismatch)",
+      "expect": {"severity_number": 17, "severity_text": "error", "resource": {"service.name": "inference", "k8s.namespace.name": "inference"},
+        "attributes": {"event.name": "inference.disk_cache.verify_failed", "inference.disk_cache.tokens": "19200", "error.type": "HashMismatch", "inference.model": "GLM-5.3-Flash"}}},
+    {"name": "tensorfold-polled-dropped", "pod": "tensorfold",
+      "line": "2026-12-05T04:00:03.000Z [tensorfold] 10.42.0.10 \"GET /metrics HTTP/1.1\" 200",
+      "dropped": true},
+    {"name": "tensorfold-http-500", "pod": "tensorfold",
+      "line": "2026-12-05T04:00:04.000Z [tensorfold] 10.42.0.10 \"POST /v1/chat/completions HTTP/1.1\" 500",
+      "expect": {"attributes": {"http.request.method": "POST", "url.path": "/v1/chat/completions", "http.response.status_code": 500, "error.type": "500", "inference.model": "GLM-5.3-Flash"}}}
   ],
   "syslog": [
     {"name": "unifi-cef-client-roamed",

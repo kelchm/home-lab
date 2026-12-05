@@ -34,6 +34,9 @@ local TEXT_LEVEL = {
   flaresolverr = { '^%d%d%d%d%-%d%d%-%d%d %S+%s+(%a+)%s' },
   -- Level right-aligned in five columns: `[ warn]`, `[error]`.
   ['fluent-bit'] = { '^%[%d%d%d%d/%d%d/%d%d %d%d:%d%d:%d%d%.%d+%] %[ *(%a+)%]' },
+  -- Native Zig TensorFold std.log lines (`info:`, `warning:`, `error:`), with
+  -- optional leading UTC timestamp (`TENSORFOLD_LOG_TIME=1`).
+  tensorfold = { '^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%d%.%d+Z (%a+): ', '^(%a+): ' },
 }
 -- Fallbacks for other plain text, accepted only when the token is a known
 -- level: bracketed as the first token, directly after a leading ISO-8601
@@ -310,6 +313,125 @@ function capture(tag, ts, group, metadata, record)
   return 1, ts, metadata, { log = raw }
 end
 
+-- Inference request and native Zig engine events (ported from
+-- sparks/monitoring/inference-logs/inference.lua for launcher-neutral k8s pods
+-- carrying `inference.runtime`).
+local function inference_seconds(v)
+  local n = tonumber((v:gsub('s$', '')))
+  if n and n >= 0 then return n end
+end
+
+local function inference_loop_period(v)
+  return v:match('^period:(%d+)$')
+end
+
+local INFERENCE_DONE = {
+  prompt = { 'inference.tokens.prompt' },
+  cached = { 'inference.tokens.cached' },
+  tokens = { 'inference.tokens.output' },
+  thinking = { 'inference.thinking', string.lower },
+  effort = { 'inference.effort' },
+  finish = { 'inference.finish' },
+  loop = { 'inference.loop_period', inference_loop_period },
+  rounds = { 'inference.spec.rounds' },
+  preemptions = { 'inference.preemptions' },
+  queued = { 'inference.queue_s', inference_seconds },
+  ttft = { 'inference.ttft_s', inference_seconds },
+  prefill = { 'inference.prefill_s', inference_seconds },
+  decode = { 'inference.decode_s', inference_seconds },
+  elapsed = { 'inference.total_s', inference_seconds },
+  ['tok/s'] = { 'inference.output_tps' },
+}
+
+local INFERENCE_POLLED = {
+  ['/metrics'] = true, ['/v1/metrics'] = true, ['/health'] = true,
+  ['/stats'] = true, ['/v1/load'] = true,
+}
+
+local function inference_engine_event(attributes, line)
+  local wait = line:match('^info: heat_wait_s (%d+%.?%d*)$')
+  if wait then
+    attributes['event.name'] = 'inference.heat_wait'
+    attributes['inference.heat_wait_s'] = tonumber(wait)
+    return
+  end
+  local tokens, mib, ms = line:match('^info: imprint: (%d+) tokens on disk: %d+ new blocks and its own %d+ MiB %((%d+) MiB this state, %d+ MiB of rows it shares%) in (%d+) ms$')
+  if tokens then
+    attributes['event.name'] = 'inference.disk_cache.write'
+    attributes['inference.disk_cache.tokens'] = tokens
+    attributes['inference.disk_cache.mib'] = mib
+    attributes['inference.disk_cache.ms'] = ms
+    return
+  end
+  tokens, mib, ms = line:match('^info: imprint: read (%d+) tokens from disk %((%d+) MiB in (%d+) ms[,%a ]*%)$')
+  if tokens then
+    attributes['event.name'] = 'inference.disk_cache.read'
+    attributes['inference.disk_cache.tokens'] = tokens
+    attributes['inference.disk_cache.mib'] = mib
+    attributes['inference.disk_cache.ms'] = ms
+    return
+  end
+  local err
+  tokens, err = line:match('^error: imprint verify: (%d+) tokens read back differ or failed %((.-)%)$')
+  if tokens then
+    attributes['event.name'] = 'inference.disk_cache.verify_failed'
+    attributes['inference.disk_cache.tokens'] = tokens
+    attributes['error.type'] = err
+    return
+  end
+  tokens = line:match('^warning: prompt cache: imprint: writing (%d+) tokens failed %(VerifyFailed%);')
+  if tokens then
+    attributes['event.name'] = 'inference.disk_cache.verify_failed'
+    attributes['inference.disk_cache.tokens'] = tokens
+    attributes['error.type'] = 'VerifyFailed'
+  end
+end
+
+-- Returns false when a polled 2xx health/metrics access line should be dropped.
+local function inference_request(attributes, raw)
+  local line = (raw:gsub('^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%d%.%d+Z ', '', 1))
+  local tagged
+  line, tagged = line:gsub('^%[tensorfold%] ', '')
+  if tagged == 0 then
+    inference_engine_event(attributes, line)
+    return true
+  end
+  local verb, id, rest = line:match('^(%a+) ([%w_.-]+)(.*)$')
+  if verb == 'done' and rest:find(' prompt=%d') then
+    attributes['event.name'] = 'inference.request.done'
+    for key, value in rest:gmatch(' ([^%s=]+)=(%S+)') do
+      local field = INFERENCE_DONE[key]
+      if field and field[2] then
+        attributes[field[1]] = field[2](value)
+      elseif field then
+        attributes[field[1]] = value
+      end
+    end
+    attributes['inference.spec.accepted'], attributes['inference.spec.drafted'] = rest:match(' accepted=(%d+)/(%d+)')
+  elseif verb == 'ended' and rest:find('^ reason=') then
+    attributes['event.name'] = 'inference.request.ended'
+    attributes['inference.finish'] = rest:match('^ reason=(%S+)')
+    attributes['error.type'] = rest:match('^ reason=%S+ %((.-)%)')
+    attributes['inference.tokens.prompt'] = rest:match(' prompt=(%d+)')
+    attributes['inference.tokens.output'] = rest:match(' tokens=(%d+)')
+    local after = rest:match(' after=(%S+)')
+    attributes['inference.total_s'] = after and inference_seconds(after)
+  elseif verb == 'refused' and rest:find('^: ') then
+    attributes['event.name'] = 'inference.request.refused'
+    attributes['inference.finish'] = 'refused'
+  else
+    local method, path, status = line:match('^%S+ "(%u+) ([^%s?"]*)[^"]*" (%d+)')
+    if not method then return true end
+    if INFERENCE_POLLED[path] and status:sub(1, 1) == '2' then return false end
+    attributes['http.request.method'] = method
+    attributes['url.path'] = path
+    attributes['http.response.status_code'] = status
+    return true
+  end
+  attributes['inference.request.id'] = id
+  return true
+end
+
 local function build(ingress, record)
   local raw = ingress.raw
   local resource, app = identity(ingress.kubernetes)
@@ -433,6 +555,15 @@ local function build(ingress, record)
     end
   end
 
+  local klabels = (ingress.kubernetes and ingress.kubernetes.labels) or {}
+  if present(klabels['inference.runtime']) then
+    attributes['inference.model'] = present(klabels['inference.model'])
+    attributes['inference.runtime'] = present(klabels['inference.runtime'])
+    attributes['inference.recipe'] = present(klabels['inference.recipe'])
+    attributes['inference.rank'] = present(klabels['inference.rank'])
+    if not inference_request(attributes, raw) then return nil end
+  end
+
   location(payload, attributes)
 
   for _, key in ipairs(NUMERIC_ATTRIBUTES) do
@@ -453,6 +584,7 @@ end
 function normalize(tag, ts, group, metadata, record)
   local ingress = metadata.ingress
   local ok, attributes, body, resource = pcall(build, ingress, record)
+  if ok and attributes == nil then return -1, ts, metadata, record end
   if not ok then
     local found, r = pcall(identity, ingress.kubernetes)
     attributes = { ['log.iostream'] = ingress.stream, ['pipeline.normalize_error'] = tostring(attributes),

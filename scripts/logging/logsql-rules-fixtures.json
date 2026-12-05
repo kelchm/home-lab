@@ -1078,9 +1078,45 @@
       "_msg": "NVRM: Xid (PCI:000f:01:00): 31, pid=1234"
      },
      "offset": -120
+    },
+    {
+     "fields": {
+      "service.name": "kernel",
+      "service.namespace": "talos",
+      "k8s.node.name": "k8s-prod-1",
+      "host.name": "k8s-prod-1",
+      "severity_number": 17,
+      "_msg": "NVRM: NV_ERR_NO_MEMORY"
+     },
+     "offset": -120
     }
    ],
    "expect": []
+  },
+  {
+   "rule": "NodeGPUMemoryExhausted",
+   "name": "a Talos Spark kernel allocation failure fires",
+   "records": [
+    {
+     "fields": {
+      "service.name": "kernel",
+      "service.namespace": "talos",
+      "k8s.node.name": "spark-2",
+      "host.name": "spark-2",
+      "severity_number": 17,
+      "_msg": "NVRM: nvAssertFailedNoLog: Assertion failed: NV_ERR_NO_MEMORY"
+     },
+     "offset": -90
+    }
+   ],
+   "expect": [
+    {
+     "labels": {
+      "instance": "spark-2"
+     },
+     "value": 1
+    }
+   ]
   },
   {
    "rule": "InferenceDiskCacheVerifyFailed",
@@ -1126,6 +1162,34 @@
       "error.type": "VerifyFailed",
       "severity_number": 0,
       "_msg": "warning: prompt cache: imprint: writing 19200 tokens failed (VerifyFailed); the save is skipped"
+     },
+     "offset": -90
+    }
+   ],
+   "expect": [
+    {
+     "labels": {
+      "instance": "spark-1",
+      "model": "GLM-5.3-Flash"
+     },
+     "value": 1
+    }
+   ]
+  },
+  {
+   "rule": "InferenceDiskCacheVerifyFailed",
+   "name": "a Kubernetes inference pod imprint verification error fires",
+   "records": [
+    {
+     "fields": {
+      "service.name": "inference",
+      "k8s.namespace.name": "inference",
+      "k8s.node.name": "spark-1",
+      "inference.model": "GLM-5.3-Flash",
+      "event.name": "inference.disk_cache.verify_failed",
+      "error.type": "HashMismatch",
+      "severity_number": 17,
+      "_msg": "error: imprint verify: 19200 tokens read back differ or failed (HashMismatch)"
      },
      "offset": -90
     }

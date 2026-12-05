@@ -210,12 +210,14 @@ spec:
         - ports:
             - port: "443"
               protocol: TCP
-    # Node and control-plane metrics.
+    # Node, control-plane, and hostNetwork inference rank-0 metrics.
     - toEntities:
         - host
         - remote-node
       toPorts:
         - ports:
+            - port: "8888"
+              protocol: TCP
             - port: "9100"
               protocol: TCP
             - port: "10257"
