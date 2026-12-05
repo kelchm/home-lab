@@ -1,0 +1,19 @@
+---
+# Routes inference traffic to whichever TensorFold rank-0 pod is currently
+# active in the inference namespace (hostNetwork: true on the leader GPU node).
+apiVersion: v1
+kind: Service
+metadata:
+  name: tensorfold
+  labels:
+    app.kubernetes.io/name: tensorfold
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: tensorfold
+    inference.rank: "0"
+  ports:
+    - name: http
+      port: 8888
+      targetPort: 8888
+      protocol: TCP

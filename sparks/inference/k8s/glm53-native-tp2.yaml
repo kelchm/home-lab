@@ -1,0 +1,358 @@
+---
+# Manually applied LeaderWorkerSet for native Zig TensorFold GLM-5.3-Flash TP2
+# on spark-1 (rank 0) and spark-2 (rank 1). Kept outside kubernetes/apps/ so
+# Flux never auto-restarts an active inference session.
+#
+# Prerequisites before `kubectl apply -f sparks/inference/k8s/glm53-native-tp2.yaml`:
+# 1. Both Sparks joined to k8s-prod with nvidia-device-plugin and lws Ready (#1721, #1722).
+# 2. Model weights staged on /var/mnt/spark-data/models/ on both Sparks.
+# 3. API keys Secret `inference/tensorfold-api-keys` (key: `keys`) applied (see README.md).
+apiVersion: leaderworkerset.x-k8s.io/v1
+kind: LeaderWorkerSet
+metadata:
+  name: glm53-native-tp2
+  namespace: inference
+spec:
+  replicas: 1
+  rolloutStrategy:
+    type: RollingUpdate
+    rollingUpdateConfiguration:
+      maxUnavailable: 1
+      maxSurge: 0
+  leaderWorkerTemplate:
+    size: 2
+    restartPolicy: RecreateGroupOnPodRestart
+    leaderTemplate:
+      metadata:
+        labels:
+          app.kubernetes.io/name: tensorfold
+          inference.model: GLM-5.3-Flash
+          inference.runtime: tensorfold
+          inference.recipe: glm53-mia-2026.11.07-agent-1m
+          inference.rank: "0"
+        annotations:
+          resource.opentelemetry.io/service.name: inference
+      spec:
+        runtimeClassName: nvidia
+        hostNetwork: true
+        hostIPC: true
+        dnsPolicy: ClusterFirstWithHostNet
+        terminationGracePeriodSeconds: 120
+        nodeSelector:
+          kubernetes.io/hostname: spark-1
+          nvidia.com/gpu.present: "true"
+        tolerations:
+          - key: nvidia.com/gpu
+            operator: Exists
+            effect: NoSchedule
+        containers:
+          - name: tensorfold
+            image: ghcr.io/kelchm/spark-inference/glm53-mia@sha256:0956a18406597abc252564b6f23e7f205dc35c5eac5b475ea6c0c229d10d4d9c
+            # Rank 0 runs directly as PID 1 so SIGTERM flushes --learn-conversations cleanly.
+            # Host unified-memory protection (kubelet evictionHard vs a dedicated MemAvailable
+            # watchdog DaemonSet) is evaluated on live Talos 64K NVMe in #1722 (superseding #944).
+            command:
+              - /opt/tensorfold/native/bin/tensorfold-native
+            args:
+              - serve
+              - /var/mnt/spark-data/models/Mia-AiLab--GLM-5.3-Flash-EXL3-4bpw-TensorFold
+              - --name
+              - GLM-5.3-Flash
+              - --host
+              - 0.0.0.0
+              - --port
+              - "8888"
+              - --context
+              - "1048576"
+              - --parallel
+              - "4"
+              - --max-tokens
+              - "32768"
+              - --kv-cache
+              - fp8
+              - --thinking
+              - --reasoning-effort
+              - xhigh
+              - --top-k
+              - "20"
+              - --no-update-check
+              - --dashboard
+              - --vision
+              - --vision-max-images
+              - "50"
+              - --drafter
+              - /var/mnt/spark-data/models/incoai--GLM-5.3-Flash-DFlash2
+              - --drafter-bits
+              - "4"
+              - --prompt-cache-gib
+              - "6"
+              - --learn-conversations
+              - --learn-dir
+              - /var/mnt/spark-data/learn/glm53-mia-2026.11.07-agent-1m
+              - --learn-gib
+              - "64"
+              - --learn-min-free-gib
+              - "50"
+              - --learn-daily-gib
+              - "128"
+              - --api-key-file
+              - /run/secrets/tensorfold-api-keys/keys
+            env:
+              - name: TF_GLM_RANK
+                value: "0"
+              - name: TF_GLM_WORLD
+                value: "2"
+              - name: TF_CUDA_DEVICE
+                value: "0"
+              - name: NCCL_COMM_ID
+                value: 198.19.240.11:29500
+              - name: NCCL_IB_HCA
+                value: rocep1s0f0,roceP2p1s0f0
+              - name: NCCL_MIN_NCHANNELS
+                value: "4"
+              - name: NCCL_MAX_NCHANNELS
+                value: "4"
+              - name: HF_HUB_OFFLINE
+                value: "1"
+              - name: CUDA_DEVICE_ORDER
+                value: PCI_BUS_ID
+              - name: TENSORFOLD_NO_UPDATE_CHECK
+                value: "1"
+              - name: TENSORFOLD_NO_LIVE
+                value: "1"
+              - name: TENSORFOLD_LOG_TIME
+                value: "1"
+              - name: TENSORFOLD_MEMORY_RESERVE_GIB
+                value: "12"
+              - name: TENSORFOLD_PREFILL_SHARE
+                value: "0.68"
+              - name: TF_GLM_DENSE_BITS
+                value: "8"
+              - name: TF_GLM_HEAD_BITS
+                value: "8"
+              - name: TF_KV_PAGES
+                value: "on"
+              - name: TF_GLM_KV_SHARD
+                value: "1"
+              - name: TF_PROMPT_CACHE_FIRST
+                value: "1"
+              - name: TF_GLM_HOST_CACHE_GIB
+                value: "0"
+              - name: TF_GLM_CLEAR_THINKING
+                value: "0"
+              - name: TF_GLM_CE_EXCHANGE
+                value: "0"
+              - name: TF_GLM_ABSORB_MMA
+                value: "1"
+              - name: TF_GLM_W8A8
+                value: "0"
+              - name: TF_ROCE
+                value: "1"
+              - name: TF_ROCE_MAX_KB
+                value: "4096"
+            ports:
+              - name: http
+                containerPort: 8888
+                protocol: TCP
+            readinessProbe:
+              httpGet:
+                path: /health
+                port: http
+              initialDelaySeconds: 60
+              periodSeconds: 5
+              timeoutSeconds: 3
+              failureThreshold: 60
+            resources:
+              limits:
+                nvidia.com/gpu: "1"
+            securityContext:
+              privileged: false
+              capabilities:
+                add:
+                  - IPC_LOCK
+            volumeMounts:
+              - name: spark-data
+                mountPath: /var/mnt/spark-data
+              - name: infiniband
+                mountPath: /dev/infiniband
+              - name: dshm
+                mountPath: /dev/shm
+              - name: api-keys
+                mountPath: /run/secrets/tensorfold-api-keys
+                readOnly: true
+        volumes:
+          - name: spark-data
+            hostPath:
+              path: /var/mnt/spark-data
+              type: Directory
+          - name: infiniband
+            hostPath:
+              path: /dev/infiniband
+              type: Directory
+          - name: dshm
+            emptyDir:
+              medium: Memory
+              sizeLimit: 16Gi
+          - name: api-keys
+            secret:
+              secretName: tensorfold-api-keys
+              defaultMode: 0400
+    workerTemplate:
+      metadata:
+        labels:
+          app.kubernetes.io/name: tensorfold
+          inference.model: GLM-5.3-Flash
+          inference.runtime: tensorfold
+          inference.recipe: glm53-mia-2026.11.07-agent-1m
+          inference.rank: "1"
+        annotations:
+          resource.opentelemetry.io/service.name: inference
+      spec:
+        runtimeClassName: nvidia
+        hostNetwork: true
+        hostIPC: true
+        dnsPolicy: ClusterFirstWithHostNet
+        terminationGracePeriodSeconds: 120
+        nodeSelector:
+          kubernetes.io/hostname: spark-2
+          nvidia.com/gpu.present: "true"
+        tolerations:
+          - key: nvidia.com/gpu
+            operator: Exists
+            effect: NoSchedule
+        containers:
+          - name: tensorfold
+            image: ghcr.io/kelchm/spark-inference/glm53-mia@sha256:0956a18406597abc252564b6f23e7f205dc35c5eac5b475ea6c0c229d10d4d9c
+            # Ignore SIGTERM on rank 1 (inherited across exec) so rank 1 stays
+            # alive until rank 0 completes its --learn-conversations flush and
+            # tears down the TP peer channel; terminationGracePeriodSeconds bounds crashes.
+            command:
+              - /bin/sh
+              - -c
+              - |
+                trap '' TERM
+                exec /opt/tensorfold/native/bin/tensorfold-native "$@"
+              - --
+            args:
+              - serve
+              - /var/mnt/spark-data/models/Mia-AiLab--GLM-5.3-Flash-EXL3-4bpw-TensorFold
+              - --name
+              - GLM-5.3-Flash
+              - --host
+              - 0.0.0.0
+              - --port
+              - "8888"
+              - --context
+              - "1048576"
+              - --parallel
+              - "4"
+              - --max-tokens
+              - "32768"
+              - --kv-cache
+              - fp8
+              - --thinking
+              - --reasoning-effort
+              - xhigh
+              - --top-k
+              - "20"
+              - --no-update-check
+              - --dashboard
+              - --vision
+              - --vision-max-images
+              - "50"
+              - --drafter
+              - /var/mnt/spark-data/models/incoai--GLM-5.3-Flash-DFlash2
+              - --drafter-bits
+              - "4"
+              - --prompt-cache-gib
+              - "6"
+              - --learn-conversations
+              - --learn-dir
+              - /var/mnt/spark-data/learn/glm53-mia-2026.11.07-agent-1m
+              - --learn-gib
+              - "64"
+              - --learn-min-free-gib
+              - "50"
+              - --learn-daily-gib
+              - "128"
+            env:
+              - name: TF_GLM_RANK
+                value: "1"
+              - name: TF_GLM_WORLD
+                value: "2"
+              - name: TF_CUDA_DEVICE
+                value: "0"
+              - name: NCCL_COMM_ID
+                value: 198.19.240.11:29500
+              - name: NCCL_IB_HCA
+                value: rocep1s0f0,roceP2p1s0f0
+              - name: NCCL_MIN_NCHANNELS
+                value: "4"
+              - name: NCCL_MAX_NCHANNELS
+                value: "4"
+              - name: HF_HUB_OFFLINE
+                value: "1"
+              - name: CUDA_DEVICE_ORDER
+                value: PCI_BUS_ID
+              - name: TENSORFOLD_NO_UPDATE_CHECK
+                value: "1"
+              - name: TENSORFOLD_NO_LIVE
+                value: "1"
+              - name: TENSORFOLD_LOG_TIME
+                value: "1"
+              - name: TENSORFOLD_MEMORY_RESERVE_GIB
+                value: "12"
+              - name: TENSORFOLD_PREFILL_SHARE
+                value: "0.68"
+              - name: TF_GLM_DENSE_BITS
+                value: "8"
+              - name: TF_GLM_HEAD_BITS
+                value: "8"
+              - name: TF_KV_PAGES
+                value: "on"
+              - name: TF_GLM_KV_SHARD
+                value: "1"
+              - name: TF_PROMPT_CACHE_FIRST
+                value: "1"
+              - name: TF_GLM_HOST_CACHE_GIB
+                value: "0"
+              - name: TF_GLM_CLEAR_THINKING
+                value: "0"
+              - name: TF_GLM_CE_EXCHANGE
+                value: "0"
+              - name: TF_GLM_ABSORB_MMA
+                value: "1"
+              - name: TF_GLM_W8A8
+                value: "0"
+              - name: TF_ROCE
+                value: "1"
+              - name: TF_ROCE_MAX_KB
+                value: "4096"
+            resources:
+              limits:
+                nvidia.com/gpu: "1"
+            securityContext:
+              privileged: false
+              capabilities:
+                add:
+                  - IPC_LOCK
+            volumeMounts:
+              - name: spark-data
+                mountPath: /var/mnt/spark-data
+              - name: infiniband
+                mountPath: /dev/infiniband
+              - name: dshm
+                mountPath: /dev/shm
+        volumes:
+          - name: spark-data
+            hostPath:
+              path: /var/mnt/spark-data
+              type: Directory
+          - name: infiniband
+            hostPath:
+              path: /dev/infiniband
+              type: Directory
+          - name: dshm
+            emptyDir:
+              medium: Memory
+              sizeLimit: 16Gi

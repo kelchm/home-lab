@@ -1,0 +1,12 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: inference
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+  labels:
+    # Required for GPU inference LeaderWorkerSets using hostNetwork (ConnectX-7
+    # RoCE), hostIPC, /dev/infiniband, and local /var/mnt/spark-data mounts.
+    # Kept separate from the ai/ namespace so MCP servers stay under baseline PSA.
+    pod-security.kubernetes.io/enforce: privileged

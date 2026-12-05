@@ -96,6 +96,16 @@ spec:
               to: websecure
               scheme: https
               permanent: true
+      # Long-lived inference requests (multi-minute 1M-context cold prefills and
+      # SSE streams on ai.home.kelch.io) exceed Traefik's 60s default timeouts.
+      # Keep a finite upload deadline (readTimeout: 300s) while allowing
+      # unbounded response streaming (writeTimeout: 0s).
+      websecure:
+        transport:
+          respondingTimeouts:
+            readTimeout: 300s
+            writeTimeout: 0s
+            idleTimeout: 300s
     metrics:
       prometheus:
         enabled: true

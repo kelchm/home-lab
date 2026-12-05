@@ -200,6 +200,14 @@ spec:
         - ports:
             - port: "3000"
               protocol: TCP
+    # TensorFold inference rank-0 backend (hostNetwork: true on GPU worker nodes
+    # for ConnectX-7 RoCE; reached via the inference/tensorfold Service on :8888).
+    - toEntities:
+        - remote-node
+      toPorts:
+        - ports:
+            - port: "8888"
+              protocol: TCP
     # Longhorn UI backend.
     - toEndpoints:
         - matchLabels:
