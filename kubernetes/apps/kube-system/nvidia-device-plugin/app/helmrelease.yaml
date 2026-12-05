@@ -17,7 +17,8 @@ spec:
     runtimeClassName: nvidia
     gfd:
       enabled: false
-    # Schedule strictly on labeled GPU workers (0/0 until DGX Sparks join).
+    # Schedule strictly on GPU workers labeled nvidia.com/gpu.present=true via
+    # Talos machine.nodeLabels when Sparks are enrolled in #1722 (0/0 until join).
     nodeSelector:
       nvidia.com/gpu.present: "true"
     tolerations:
