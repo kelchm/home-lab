@@ -7,9 +7,11 @@
 # Needed because multus-cni thick mode (still as of v4.3.2) unconditionally
 # deletes 00-multus.conf on SIGTERM (the os.Remove that runs when the
 # config-watcher goroutine in pkg/server/config/manager.go exits), so a
-# routine multus DS rolling restart leaves a window where kubelet
-# sandboxes new pods Cilium-only. Mirrors the pattern cilium-operator
-# uses for node.cilium.io/agent-not-ready.
+# routine multus DS rolling restart leaves a window with no CNI config.
+# Containerd fails closed during it (see
+# docs/runbooks/multus-fail-closed-cutover.md); this taint is the
+# scheduling aid that keeps new pods from piling onto the node meanwhile.
+# Mirrors the pattern cilium-operator uses for node.cilium.io/agent-not-ready.
 #
 # Talos kubelet.extraConfig.registerWithTaints applies the taint at fresh
 # node registration (a no-op on existing-node reboots — kubelet skips
@@ -127,30 +129,26 @@ spec:
               # re-registration).
               RESYNC_SECONDS=60
 
+              reconcile() {
+                if [ "$1" = present ]; then remove_taint; else apply_taint; fi
+              }
+
               log "starting continuous reconciler for ${NODE_NAME}"
-              prev=""   # last state successfully reconciled to the apiserver
-              since=0   # loop iterations (~seconds) since that reconcile
+              prev=""                  # last observed conf state
+              since=${RESYNC_SECONDS}  # iterations since last successful reconcile; >= RESYNC_SECONDS means due
               while true; do
                 if [ -f "${CONF}" ]; then cur=present; else cur=absent; fi
 
-                if [ "${cur}" != "${prev}" ] || [ "${since}" -ge "${RESYNC_SECONDS}" ]; then
-                  if [ "${cur}" != "${prev}" ]; then
-                    log "state change: ${prev:-init} -> ${cur}"
-                  fi
-                  if [ "${cur}" = present ]; then
-                    remove_taint
-                  else
-                    apply_taint
-                  fi
-                  if [ $? -eq 0 ]; then
-                    prev=${cur}
-                    since=0
-                  else
-                    # A failed or timed-out call may still have reached the
-                    # apiserver, so the node's taint is now unknown. Retry on
-                    # the next iteration even if the file flips back.
-                    prev=unknown
-                  fi
+                if [ "${cur}" != "${prev}" ]; then
+                  log "state change: ${prev:-init} -> ${cur}"
+                  prev=${cur}
+                  since=${RESYNC_SECONDS}
+                fi
+                # Only success resets since. A failed or timed-out call may
+                # still have reached the apiserver, so it stays due and the
+                # next iteration retries whatever the file does meanwhile.
+                if [ "${since}" -ge "${RESYNC_SECONDS}" ] && reconcile "${cur}"; then
+                  since=0
                 fi
                 sleep 1
                 since=$((since + 1))
