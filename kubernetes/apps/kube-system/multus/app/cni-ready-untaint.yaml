@@ -4,12 +4,12 @@
 # (Multus operational, pods may be admitted). Conf absent → taint applied
 # (Multus missing or restarting; block new pod admissions until it returns).
 #
-# Needed because multus-cni v4.2.4 thick mode unconditionally deletes
-# 00-multus.conf on SIGTERM (the monitorPluginConfiguration goroutine
-# in pkg/server/config/manager.go), so a routine multus DS rolling
-# restart leaves a window where kubelet sandboxes new pods Cilium-only.
-# Mirrors the pattern cilium-operator uses for
-# node.cilium.io/agent-not-ready.
+# Needed because multus-cni thick mode (still as of v4.3.2) unconditionally
+# deletes 00-multus.conf on SIGTERM (the os.Remove that runs when the
+# config-watcher goroutine in pkg/server/config/manager.go exits), so a
+# routine multus DS rolling restart leaves a window where kubelet
+# sandboxes new pods Cilium-only. Mirrors the pattern cilium-operator
+# uses for node.cilium.io/agent-not-ready.
 #
 # Talos kubelet.extraConfig.registerWithTaints applies the taint at fresh
 # node registration (a no-op on existing-node reboots — kubelet skips
@@ -117,26 +117,38 @@ spec:
                 return 1
               }
 
+              # The file check is a shell builtin, so polling it every second
+              # costs nothing; kubectl is a full Go process start, TLS
+              # handshake and node GET, so it runs only when the conf state
+              # changes, every second while the last call failed, and every
+              # RESYNC_SECONDS otherwise. The resync self-heals drift: a call
+              # that reported success without persisting, or the taint being
+              # changed by someone else (e.g. registerWithTaints on node
+              # re-registration).
+              RESYNC_SECONDS=60
+
               log "starting continuous reconciler for ${NODE_NAME}"
-              prev=""
+              prev=""   # last state successfully reconciled to the apiserver
+              since=0   # loop iterations (~seconds) since that reconcile
               while true; do
                 if [ -f "${CONF}" ]; then cur=present; else cur=absent; fi
 
-                if [ "${cur}" != "${prev}" ]; then
-                  log "state change: ${prev:-init} -> ${cur}"
+                if [ "${cur}" != "${prev}" ] || [ "${since}" -ge "${RESYNC_SECONDS}" ]; then
+                  if [ "${cur}" != "${prev}" ]; then
+                    log "state change: ${prev:-init} -> ${cur}"
+                  fi
+                  if [ "${cur}" = present ] && remove_taint; then
+                    prev=${cur}
+                    since=0
+                  elif [ "${cur}" = absent ] && apply_taint; then
+                    prev=${cur}
+                    since=0
+                  fi
+                  # On kubectl failure neither prev nor since resets, so the
+                  # next iteration retries.
                 fi
-                # Reconcile every iteration, not just on edge transitions:
-                # if a prior kubectl returned success but the apiserver state
-                # didn't persist (admission webhook drop, race), this self-
-                # heals on the next pass. Idempotent calls make the steady-
-                # state cost trivial.
-                if [ "${cur}" = present ] && remove_taint; then
-                  prev=${cur}
-                elif [ "${cur}" = absent ] && apply_taint; then
-                  prev=${cur}
-                fi
-                # On kubectl failure prev stays unchanged; next loop retries.
                 sleep 1
+                since=$((since + 1))
               done
           env:
             - name: NODE_NAME

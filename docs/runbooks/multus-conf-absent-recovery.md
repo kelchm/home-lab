@@ -9,7 +9,7 @@ Recovery procedure for pods stuck running on Cilium-only after a Multus restart,
 Two mechanisms guard the resulting window:
 
 1. **Fail-closed config publication (primary).** Cilium writes its conflist to `/etc/cni/multus/net.d` (`cni.confPath`) rather than `/etc/cni/net.d`, and Multus reads it from there as its master CNI. Containerd's live CNI directory therefore contains *only* `00-multus.conf`. When Multus is down that directory is empty, containerd reports CNI uninitialized, and no sandbox is created at all — instead of one created on Cilium alone.
-2. **`cni-ready-untaint` (supplementary).** Applies `node.multus.io/not-ready:NoSchedule` whenever the conf is absent. This keeps the scheduler from piling pending pods onto a node whose CNI is down. It is a scheduling nicety, **not** a correctness mechanism — see below.
+2. **`cni-ready-untaint` (supplementary).** Applies `node.multus.io/not-ready:NoSchedule` whenever the conf is absent. It checks the file every second and calls the API only when the file appears or disappears, every second while a call is failing, and every 60 seconds otherwise to correct drift, so a taint changed by anything else is restored within about a minute. This keeps the scheduler from piling pending pods onto a node whose CNI is down. It is a scheduling nicety, **not** a correctness mechanism — see below.
 
 ## When this runbook applies
 
