@@ -30,6 +30,13 @@ usage() {
 
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
+cd "$ROOT_DIR"
+
+if command -v mise >/dev/null 2>&1 \
+    && { ! command -v yq >/dev/null 2>&1 || [[ -z "${KUBECONFIG:-}" || ! -f "${KUBECONFIG}" ]]; }; then
+    eval "$(mise env -s bash)"
+fi
+
 # shellcheck source=nodes.sh
 source "$SCRIPT_DIR/nodes.sh"
 
@@ -46,12 +53,6 @@ elif (( record )); then
     usage
 fi
 (( $# <= 1 )) || usage
-
-cd "$ROOT_DIR"
-
-if command -v mise >/dev/null 2>&1 && [[ -z "${KUBECONFIG:-}" || ! -f "${KUBECONFIG}" ]]; then
-    eval "$(mise env -s bash)"
-fi
 
 for bin in jq kubectl; do
     command -v "$bin" >/dev/null 2>&1 || { echo "missing required tool: $bin" >&2; exit 1; }

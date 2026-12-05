@@ -10,6 +10,15 @@ usage() {
 
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+cd "${ROOT_DIR}"
+
+if command -v mise >/dev/null 2>&1 \
+    && { ! command -v yq >/dev/null 2>&1 || ! command -v talhelper >/dev/null 2>&1 \
+      || [[ -z "${KUBECONFIG:-}" || ! -f "${KUBECONFIG}" ]] \
+      || [[ -z "${TALOSCONFIG:-}" || ! -f "${TALOSCONFIG}" ]]; }; then
+    eval "$(mise env -s bash)"
+fi
+
 # shellcheck source=../../.agents/skills/talos-rollout/scripts/nodes.sh
 source "${ROOT_DIR}/.agents/skills/talos-rollout/scripts/nodes.sh"
 
@@ -18,7 +27,13 @@ readonly QUERY="${1:-}"
 
 resolve_cluster_node "${ROOT_DIR}" "${QUERY}" || { echo "unknown Talos node: ${QUERY}" >&2; exit 1; }
 readonly NODE_IP="${RESOLVED_NODE_IP}"
-readonly IMAGE="$("${SCRIPT_DIR}/node-install-image.sh" "${NODE_IP}")"
+
+# Refuse the upgrade unless the cluster can lose this node.
+"${ROOT_DIR}/.agents/skills/talos-rollout/scripts/preflight.sh" "${NODE_IP}"
+
+IMAGE="$("${SCRIPT_DIR}/node-install-image.sh" "${NODE_IP}")"
+[[ -n "${IMAGE}" ]] || { echo "resolved empty installer image for ${NODE_IP}" >&2; exit 1; }
+readonly IMAGE
 readonly TALOSCONFIG_PATH="${TALOSCONFIG:-${ROOT_DIR}/talos/clusterconfig/talosconfig}"
 
 # The default reboot mode uses kexec and has hung these nodes during the

@@ -49,10 +49,8 @@ tasks:
     desc: Upgrade Talos on a single node with a full power cycle, if preflight passes [IP=required]
     dir: '{{.TALOS_DIR}}'
     cmds:
-      # Refuses the upgrade unless the cluster can lose this node.
-      - '{{.ROOT_DIR}}/.agents/skills/talos-rollout/scripts/preflight.sh {{.IP}}'
-      # Resolves the node's rendered .machine.install.image (so per-node patches
-      # such as Kindling Spark builds are honored) and pins --reboot-mode=powercycle.
+      # Runs preflight.sh for this node, resolves its rendered .machine.install.image
+      # (honoring per-node patches like Kindling Spark builds), and pins --reboot-mode=powercycle.
       - '{{.ROOT_DIR}}/scripts/talos/upgrade-node.sh {{.IP}}'
     requires:
       vars: [IP]

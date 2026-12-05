@@ -10,6 +10,11 @@ usage() {
 
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+if command -v mise >/dev/null 2>&1 \
+    && { ! command -v yq >/dev/null 2>&1 || ! command -v talhelper >/dev/null 2>&1; }; then
+    eval "$(cd "${ROOT_DIR}" && mise env -s bash)"
+fi
+
 # shellcheck source=../../.agents/skills/talos-rollout/scripts/nodes.sh
 source "${ROOT_DIR}/.agents/skills/talos-rollout/scripts/nodes.sh"
 
@@ -25,10 +30,12 @@ TALOS_CONFIG_FILE="${TALOS_DIR}/talconfig.yaml" resolve_cluster_node "${ROOT_DIR
     || { echo "unknown Talos node: ${QUERY}" >&2; exit 1; }
 readonly NODE_NAME="${RESOLVED_NODE_NAME}"
 
-readonly CLUSTER_NAME="$(yq --exit-status '.clusterName' "${TALOS_DIR}/talconfig.yaml")"
+CLUSTER_NAME="$(yq --exit-status '.clusterName' "${TALOS_DIR}/talconfig.yaml")"
+readonly CLUSTER_NAME
 
 umask 077
-readonly TMP_DIR="$(mktemp -d)"
+TMP_DIR="$(mktemp -d)"
+readonly TMP_DIR
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
 (

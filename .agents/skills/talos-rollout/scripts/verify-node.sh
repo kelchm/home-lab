@@ -17,6 +17,15 @@ usage() {
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
+cd "$ROOT_DIR"
+
+if command -v mise >/dev/null 2>&1 \
+    && { ! command -v yq >/dev/null 2>&1 \
+      || [[ -z "${KUBECONFIG:-}" || ! -f "${KUBECONFIG}" ]] \
+      || [[ -z "${TALOSCONFIG:-}" || ! -f "${TALOSCONFIG}" ]]; }; then
+    eval "$(mise env -s bash)"
+fi
+
 # shellcheck source=nodes.sh
 source "$SCRIPT_DIR/nodes.sh"
 
@@ -24,13 +33,6 @@ resolve_cluster_node "$ROOT_DIR" "${1:-}" || usage
 node_name="$RESOLVED_NODE_NAME"
 node_ip="$RESOLVED_NODE_IP"
 node_is_control_plane="$RESOLVED_NODE_CONTROL_PLANE"
-cd "$ROOT_DIR"
-
-if command -v mise >/dev/null 2>&1 \
-    && { [[ -z "${KUBECONFIG:-}" || ! -f "${KUBECONFIG}" ]] \
-      || [[ -z "${TALOSCONFIG:-}" || ! -f "${TALOSCONFIG}" ]]; }; then
-    eval "$(mise env -s bash)"
-fi
 # The shared helpers resolve the kubeconfig the same way.
 export KUBECONFIG="${KUBECONFIG:-$ROOT_DIR/kubeconfig}"
 
