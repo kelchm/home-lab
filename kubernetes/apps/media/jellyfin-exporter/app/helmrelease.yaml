@@ -23,7 +23,7 @@ spec:
             image:
               # renovate: datasource=docker depName=docker.io/rebelcore/jellyfin-exporter
               repository: docker.io/rebelcore/jellyfin-exporter
-              tag: v1.6.0@sha256:d1985ef9ad50b8924e74ee1dd12accd64936a65150375a8e190c2293b6e2678c
+              tag: v1.6.1@sha256:ac97e8ddacce783a1696a5d307b781503360c233ea5e1fd25d6e79e958367e44
             args:
               - --jellyfin.address=http://jellyfin.media.svc.cluster.local:8096
               # The users and activity collectors only produce per-user series;
