@@ -400,15 +400,18 @@ case "$1" in
         path="$2"
         case "$path" in
             */policy0/scaling_driver) cat "$d/driver" ;;
-            */policy0/cpuinfo_max_freq|*/policy10/cpuinfo_max_freq) printf '2808000\n' ;;
+            */policy0/cpuinfo_max_freq|*/policy10/cpuinfo_max_freq)
+                if [[ -e "$d/homogeneous" ]]; then printf '3900000\n'; else printf '2808000\n'; fi ;;
             */policy19/cpuinfo_max_freq) printf '3900000\n' ;;
             */policy0/affected_cpus) printf '0 1 2 3\n' ;;
             */policy10/affected_cpus) printf '10 11\n' ;;
             */policy19/affected_cpus) printf '18 19\n' ;;
-            */policy19/cpuinfo_avg_freq)
+            */cpuinfo_avg_freq)
                 if [[ -e "$d/probe-running" ]]; then
+                    [[ ! -e "$d/avg-loaded-eagain" ]] || exit 1
                     cat "$d/avg-loaded"
                 else
+                    [[ ! -e "$d/avg-idle-eagain" ]] || exit 1
                     cat "$d/avg-idle"
                 fi ;;
             */policy19/scaling_cur_freq) printf '3900000\n' ;;
@@ -503,6 +506,27 @@ printf '1375207\n' > "$TEST_DIR/clock-state/avg-loaded"
 [[ -e "$TEST_DIR/clock-state/probe-deleted" ]] || fail 'probe pod was not deleted after failure'
 expect_out 'peaked at 1375207 kHz on policy19'
 expect_out 'scaling_cur_freq=3900000 kHz'
+
+# Transient EAGAIN on idle AMU read still launches probe and passes once loaded.
+touch "$TEST_DIR/clock-state/avg-idle-eagain"
+printf '3880000\n' > "$TEST_DIR/clock-state/avg-loaded"
+run_clock spark-1 || { cat "$TEST_DIR/out" >&2; fail 'idle EAGAIN arm64 read failed instead of probing'; }
+[[ -e "$TEST_DIR/clock-state/probe-deleted" ]] || fail 'probe pod was not deleted after idle-EAGAIN pass'
+# Persistent unreadable cpuinfo_avg_freq under load fails clearly and cleans up.
+touch "$TEST_DIR/clock-state/avg-loaded-eagain"
+! run_clock spark-1 || fail 'persistent unreadable cpuinfo_avg_freq passed'
+rm -f "$TEST_DIR/clock-state/avg-idle-eagain" "$TEST_DIR/clock-state/avg-loaded-eagain"
+[[ -e "$TEST_DIR/clock-state/probe-deleted" ]] || fail 'probe pod was not deleted after persistent EAGAIN failure'
+expect_out 'no readable cpuinfo_avg_freq sample'
+
+# Homogeneous arm64 node (empty slow_policies) works under Bash 3.2 set -u with 2 fallback workers.
+touch "$TEST_DIR/clock-state/homogeneous"
+printf '1200000\n' > "$TEST_DIR/clock-state/avg-idle"
+printf '3880000\n' > "$TEST_DIR/clock-state/avg-loaded"
+run_clock spark-1 || { cat "$TEST_DIR/out" >&2; fail 'homogeneous arm64 node failed'; }
+rm -f "$TEST_DIR/clock-state/homogeneous"
+[[ "$(jq -r '.spec.containers[0].command[5]' "$TEST_DIR/clock-state/created-pod.json")" == '2' ]] \
+    || fail 'homogeneous arm64 node did not use 2 fallback workers'
 
 # Missing cni-ready-untaint pod fails explicitly rather than pulling an unpinned image.
 printf '{"items":[]}\n' > "$TEST_DIR/clock-state/untaint-pods.json"

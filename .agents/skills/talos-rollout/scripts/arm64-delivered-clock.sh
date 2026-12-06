@@ -129,11 +129,15 @@ else
 fi
 
 best_fast_avg_khz() {
-    local best=0 best_policy='' p v
+    local best=0 best_policy='none' p v
     for p in "${fast_policies[@]}"; do
+        # On arm64 AMU, cpuinfo_avg_freq returns EAGAIN on deeply idle CPUs;
+        # treat empty/failed reads as unavailable samples so we preserve boosted
+        # readings from other fast policies and still launch the load probe.
         v="$(read_sysfs "${CPUFREQ_ROOT}/${p}/cpuinfo_avg_freq" || true)"
+        [[ -n "$v" ]] || continue
         if ! is_uint "$v"; then
-            printf 'unreadable cpuinfo_avg_freq for %s on %s: %s\n' "$p" "$NODE_NAME" "${v:-empty}" >&2
+            printf 'invalid cpuinfo_avg_freq for %s on %s: %s\n' "$p" "$NODE_NAME" "$v" >&2
             return 1
         fi
         if (( v > best )); then
@@ -171,7 +175,7 @@ fi
 # enough fallback workers when taskset is absent (unset in Alpine BusyBox),
 # ensuring at least one highest-tier core is saturated regardless of placement.
 slow_cpu_count=0
-for p in "${slow_policies[@]}"; do
+for p in ${slow_policies[@]+"${slow_policies[@]}"}; do
     cpus_str="$(read_sysfs_line "${CPUFREQ_ROOT}/${p}/affected_cpus" || true)"
     if [[ -z "$cpus_str" ]]; then
         printf 'unreadable affected_cpus for %s on %s\n' "$p" "$NODE_NAME" >&2
@@ -303,6 +307,11 @@ for (( sample = 1; sample <= SAMPLE_COUNT; sample++ )); do
     fi
 done
 
+if [[ "$peak_policy" == none ]]; then
+    printf 'FAIL: %s reported no readable cpuinfo_avg_freq sample across %s under load\n' \
+        "$NODE_NAME" "${fast_policies[*]}" >&2
+    exit 1
+fi
 requested_khz="$(read_sysfs "${CPUFREQ_ROOT}/${peak_policy}/scaling_cur_freq" || echo 'unknown')"
 printf 'FAIL: %s delivered clock under load peaked at %s kHz on %s (min %s kHz, %s%% of %s kHz max; scaling_cur_freq=%s kHz — check ACPI CPPC Enable patch)\n' \
     "$NODE_NAME" "$peak_khz" "$peak_policy" "$min_khz" "$MIN_PCT" "$max_freq" "$requested_khz" >&2
