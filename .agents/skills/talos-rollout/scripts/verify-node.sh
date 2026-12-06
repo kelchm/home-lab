@@ -103,6 +103,9 @@ section "Multus CNI conf"
 talosctl -n "$node_ip" read /etc/cni/net.d/00-multus.conf >/dev/null
 line 'lhnet1 attachments are only possible once this file is back; present'
 
+section "Delivered CPU clock on $node_name"
+"$SCRIPT_DIR/arm64-delivered-clock.sh" "$node_name"
+
 # --- instance-manager on this node --------------------------------------------
 section "instance-manager on $node_name"
 if [[ "$node_is_control_plane" != true ]]; then

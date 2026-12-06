@@ -95,3 +95,23 @@ resolve_cluster_node() {
 
     return 1
 }
+
+# Print comma-separated IPs of all control-plane nodes declared in talos/talconfig.yaml.
+control_plane_endpoints() {
+    local root_dir="${1:?root_dir is required}"
+    local rows host ip cp
+    local -a cps=()
+
+    rows="$(list_cluster_nodes "$root_dir")" || return 1
+    while IFS=$'\t' read -r host ip cp; do
+        [[ "$cp" == true ]] && cps+=("$ip")
+    done <<<"$rows"
+
+    if (( ${#cps[@]} == 0 )); then
+        echo 'no control-plane nodes defined in Talos config' >&2
+        return 1
+    fi
+
+    local IFS=','
+    printf '%s\n' "${cps[*]}"
+}

@@ -18,7 +18,7 @@ The permanent workaround is executable: `.taskfiles/talos/Taskfile.yaml` passes 
 
 A dead display is not a dead node, and a stalled `talosctl` session is not a stalled node. Removing power from a node that is mid-write is how a clean rollout becomes a Longhorn recovery. Collect all four before intervening:
 
-1. **Ports.** `nc -z -w 3 <ip> 50000` for the Talos API and `nc -z -w 3 <ip> 6443` for the Kubernetes API. A refused connection and a timeout mean different things — a refusal means something is answering on that host.
+1. **Ports.** `nc -z -w 3 <ip> 50000` for the Talos API and `nc -z -w 3 <ip> 6443` for the Kubernetes API. A refused connection and a timeout mean different things — a refusal means something is answering on that host. Note that a worker node's Talos API stays closed until a control-plane node is reachable (`trustd` certificate issuance), so ports `22` and `50000` closed with `10250` open during a control-plane outage is normal rather than a hang.
 2. **Talos API.** `talosctl -n <ip> version` and `talosctl -n <ip> service`. If these answer, the node is running and this is not a reboot failure.
 3. **Kubernetes.** `kubectl get node <name>` and `kubectl -n kube-system get pods --field-selector spec.nodeName=<name>`, run against a *surviving* control-plane endpoint so you are not asking the suspect node about itself.
 4. **KVM console.** Capture the final frame and the exact timestamps.
