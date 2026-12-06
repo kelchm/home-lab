@@ -287,3 +287,192 @@ printf 'explicit-talos\n' > "$TEST_DIR/explicit-talosconfig"
 )
 rm -f "$TEST_DIR/bin/mise"
 echo 'ok: worker nodes, reordered keys, nested patches, empty inventory, and mise env preservation handled cleanly'
+
+# --- control_plane_endpoints and scripts/talos/upgrade-node.sh ----------------
+readonly REPO_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
+cat > "$TEST_DIR/talconfig-multi-cp.yaml" <<'YAML'
+nodes:
+  - hostname: "k8s-prod-1"
+    ipAddress: "10.32.30.11"
+    controlPlane: true
+  - hostname: "k8s-prod-2"
+    ipAddress: "10.32.30.12"
+    controlPlane: true
+  - hostname: "spark-1"
+    ipAddress: "10.32.30.14"
+    controlPlane: false
+YAML
+got_eps="$(TALOS_CONFIG_FILE="$TEST_DIR/talconfig-multi-cp.yaml" control_plane_endpoints "$TEST_DIR")"
+[[ "$got_eps" == '10.32.30.11,10.32.30.12' ]] || fail "unexpected control_plane_endpoints: $got_eps"
+cat > "$TEST_DIR/talconfig-no-cp.yaml" <<'YAML'
+nodes:
+  - hostname: "spark-1"
+    ipAddress: "10.32.30.14"
+    controlPlane: false
+YAML
+! TALOS_CONFIG_FILE="$TEST_DIR/talconfig-no-cp.yaml" control_plane_endpoints "$TEST_DIR" >/dev/null 2>&1 \
+    || fail 'control_plane_endpoints accepted a worker-only inventory'
+
+# Exercise the real upgrade-node.sh inside a fake repo layout (zero hooks in production code).
+mkdir -p "$TEST_DIR/fake-repo/scripts/talos" "$TEST_DIR/fake-repo/.agents/skills/talos-rollout/scripts"
+cp "$REPO_ROOT/scripts/talos/upgrade-node.sh" "$TEST_DIR/fake-repo/scripts/talos/upgrade-node.sh"
+cp "$SCRIPT_DIR/nodes.sh" "$TEST_DIR/fake-repo/.agents/skills/talos-rollout/scripts/nodes.sh"
+cat > "$TEST_DIR/fake-repo/.agents/skills/talos-rollout/scripts/preflight.sh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$UPGRADE_TEST_DIR/preflight.log"
+STUB
+cat > "$TEST_DIR/fake-repo/scripts/talos/node-install-image.sh" <<'STUB'
+#!/usr/bin/env bash
+printf 'ghcr.io/example/installer:v1.14.7@sha256:0000\n'
+STUB
+cat > "$TEST_DIR/fake-repo/.agents/skills/talos-rollout/scripts/with-node-client.sh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$UPGRADE_TEST_DIR/dispatch.log"
+STUB
+chmod +x "$TEST_DIR/fake-repo/scripts/talos/"* "$TEST_DIR/fake-repo/.agents/skills/talos-rollout/scripts/"*
+printf 'fixture\n' > "$TEST_DIR/talosconfig"
+
+# On machines using mise shims, upgrade-node.sh cds into fake-repo (outside the
+# repo's .mise.toml), so resolve yq's real directory when mise manages it.
+upgrade_path="$PATH"
+if command -v mise >/dev/null 2>&1; then
+    yq_real="$(cd "$REPO_ROOT" && mise which yq 2>/dev/null || true)"
+    [[ -n "$yq_real" ]] && upgrade_path="$(dirname "$yq_real"):$upgrade_path"
+fi
+
+UPGRADE_TEST_DIR="$TEST_DIR" TALOS_CONFIG_FILE="$TEST_DIR/talconfig-multi-cp.yaml" \
+    KUBECONFIG="$TEST_DIR/kubeconfig" TALOSCONFIG="$TEST_DIR/talosconfig" \
+    PATH="$upgrade_path" \
+    "$TEST_DIR/fake-repo/scripts/talos/upgrade-node.sh" k8s-prod-1
+grep -qxF -- '--nodes=10.32.30.11' "$TEST_DIR/dispatch.log" || fail 'control-plane upgrade missing --nodes'
+grep -qxF -- '--endpoints=10.32.30.11' "$TEST_DIR/dispatch.log" || fail 'control-plane upgrade should target its own endpoint'
+grep -qxF -- '--reboot-mode=powercycle' "$TEST_DIR/dispatch.log" || fail 'upgrade missing --reboot-mode=powercycle'
+
+UPGRADE_TEST_DIR="$TEST_DIR" TALOS_CONFIG_FILE="$TEST_DIR/talconfig-multi-cp.yaml" \
+    KUBECONFIG="$TEST_DIR/kubeconfig" TALOSCONFIG="$TEST_DIR/talosconfig" \
+    PATH="$upgrade_path" \
+    "$TEST_DIR/fake-repo/scripts/talos/upgrade-node.sh" spark-1
+grep -qxF -- '--nodes=10.32.30.14' "$TEST_DIR/dispatch.log" || fail 'worker upgrade missing --nodes'
+grep -qxF -- '--endpoints=10.32.30.11,10.32.30.12' "$TEST_DIR/dispatch.log" \
+    || { cat "$TEST_DIR/dispatch.log" >&2; fail 'worker upgrade did not route --endpoints through control-plane nodes'; }
+grep -qxF -- '--reboot-mode=powercycle' "$TEST_DIR/dispatch.log" || fail 'worker upgrade missing --reboot-mode=powercycle'
+! UPGRADE_TEST_DIR="$TEST_DIR" TALOS_CONFIG_FILE="$TEST_DIR/talconfig-no-cp.yaml" \
+    KUBECONFIG="$TEST_DIR/kubeconfig" TALOSCONFIG="$TEST_DIR/talosconfig" \
+    PATH="$upgrade_path" \
+    "$TEST_DIR/fake-repo/scripts/talos/upgrade-node.sh" spark-1 >/dev/null 2>&1 \
+    || fail 'worker upgrade succeeded without any control-plane node'
+echo 'ok: upgrade-node.sh keeps self-endpoint for control planes and routes worker upgrades through control-plane endpoints'
+
+# --- arm64 delivered-clock gate -----------------------------------------------
+mkdir -p "$TEST_DIR/clock-bin" "$TEST_DIR/clock-state"
+cat > "$TEST_DIR/clock-bin/kubectl" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+d="$CLOCK_TEST_DIR"
+args="$*"
+case "$args" in
+    'get node '*' -o jsonpath={.status.nodeInfo.architecture}')
+        cat "$d/arch" ;;
+    '-n kube-system get pods -l app.kubernetes.io/name=cni-ready-untaint '*)
+        cat "$d/untaint-pods.json" ;;
+    'create -f -')
+        cat > "$d/created-pod.json"
+        touch "$d/probe-running"
+        printf 'pod/created\n' ;;
+    '-n '*' wait --for=jsonpath={.status.phase}=Running pod/'*)
+        [[ ! -e "$d/wait-fail" ]] || exit 1 ;;
+    '-n '*' delete pod '*)
+        touch "$d/probe-deleted"
+        rm -f "$d/probe-running" ;;
+    *) echo "unexpected clock kubectl call: $args" >&2; exit 1 ;;
+esac
+STUB
+cat > "$TEST_DIR/clock-bin/talosctl" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+d="$CLOCK_TEST_DIR"
+[[ "$1" == -n ]] && shift 2
+case "$1" in
+    ls)
+        printf 'NODE          NAME\n10.32.30.14   .\n10.32.30.14   policy0\n10.32.30.14   policy10\n10.32.30.14   policy19\n' ;;
+    read)
+        path="$2"
+        case "$path" in
+            */policy0/scaling_driver) cat "$d/driver" ;;
+            */policy0/cpuinfo_max_freq|*/policy10/cpuinfo_max_freq) printf '2808000\n' ;;
+            */policy19/cpuinfo_max_freq) printf '3900000\n' ;;
+            */policy19/cpuinfo_avg_freq)
+                if [[ -e "$d/probe-running" ]]; then
+                    cat "$d/avg-loaded"
+                else
+                    cat "$d/avg-idle"
+                fi ;;
+            */policy19/scaling_cur_freq) printf '3900000\n' ;;
+            *) echo "unexpected clock talosctl read: $path" >&2; exit 1 ;;
+        esac ;;
+    *) echo "unexpected clock talosctl call: $*" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$TEST_DIR/clock-bin/"*
+
+run_clock() {
+    local rc=0
+    rm -f "$TEST_DIR/clock-state/created-pod.json" "$TEST_DIR/clock-state/probe-running" "$TEST_DIR/clock-state/probe-deleted"
+    CLOCK_TEST_DIR="$TEST_DIR/clock-state" \
+        TALOS_CONFIG_FILE="$TEST_DIR/talconfig-multi-cp.yaml" \
+        KUBECONFIG="$TEST_DIR/kubeconfig" TALOSCONFIG="$TEST_DIR/talosconfig" \
+        CLOCK_SAMPLES=2 CLOCK_SAMPLE_INTERVAL_SECS=0 \
+        PATH="$TEST_DIR/clock-bin:$PATH" \
+        "$SCRIPT_DIR/arm64-delivered-clock.sh" "$@" > "$TEST_DIR/out" 2>&1 || rc=$?
+    return "$rc"
+}
+
+printf '{"items":[{"status":{"phase":"Running"},"spec":{"containers":[{"image":"docker.io/alpine/k8s:1.37.3"}]}}]}\n' \
+    > "$TEST_DIR/clock-state/untaint-pods.json"
+
+# amd64 skips cleanly.
+printf 'amd64' > "$TEST_DIR/clock-state/arch"
+run_clock k8s-prod-1 || { cat "$TEST_DIR/out" >&2; fail 'amd64 node failed arm64 clock gate'; }
+expect_out 'skipping arm64 delivered-clock gate'
+
+# Wrong scaling_driver fails.
+printf 'arm64' > "$TEST_DIR/clock-state/arch"
+printf 'acpi-cpufreq\n' > "$TEST_DIR/clock-state/driver"
+! run_clock spark-1 || fail 'wrong scaling_driver passed'
+expect_out 'expected scaling_driver=cppc_cpufreq'
+
+# Already boosted on highest-max policy passes without launching a probe pod.
+printf 'cppc_cpufreq\n' > "$TEST_DIR/clock-state/driver"
+printf '3850000\n' > "$TEST_DIR/clock-state/avg-idle"
+run_clock spark-1 || { cat "$TEST_DIR/out" >&2; fail 'already-boosted arm64 node failed'; }
+[[ ! -e "$TEST_DIR/clock-state/created-pod.json" ]] || fail 'probe pod created when node was already boosted'
+expect_out 'no probe load needed'
+
+# Idle under schedutil spawns restricted probe pod reusing cached cni-ready-untaint image, passes under load, and cleans up.
+printf '1200000\n' > "$TEST_DIR/clock-state/avg-idle"
+printf '3880000\n' > "$TEST_DIR/clock-state/avg-loaded"
+run_clock spark-1 || { cat "$TEST_DIR/out" >&2; fail 'healthy idle arm64 node failed after probe load'; }
+[[ -e "$TEST_DIR/clock-state/created-pod.json" ]] || fail 'expected probe pod for idle arm64 node'
+[[ -e "$TEST_DIR/clock-state/probe-deleted" ]] || fail 'probe pod was not deleted after pass'
+[[ "$(jq -r '.spec.containers[0].image' "$TEST_DIR/clock-state/created-pod.json")" == 'docker.io/alpine/k8s:1.37.3' ]] \
+    || fail 'probe pod did not reuse cni-ready-untaint image'
+[[ "$(jq -r '.spec.securityContext.runAsNonRoot' "$TEST_DIR/clock-state/created-pod.json")" == 'true' ]] \
+    || fail 'probe pod missing runAsNonRoot'
+[[ "$(jq -r '.spec.containers[0].securityContext.readOnlyRootFilesystem' "$TEST_DIR/clock-state/created-pod.json")" == 'true' ]] \
+    || fail 'probe pod missing readOnlyRootFilesystem'
+jq -r '.spec.containers[0].command[2]' "$TEST_DIR/clock-state/created-pod.json" | sh -n \
+    || fail 'probe pod /bin/sh snippet failed syntax check'
+expect_out 'delivered 3880000 kHz on policy19 under load'
+
+# Unpatched CPPC stuck at ~1.375 GHz under load fails (even though scaling_cur_freq reads 3.9 GHz) and cleans up.
+printf '1375207\n' > "$TEST_DIR/clock-state/avg-loaded"
+! run_clock spark-1 || fail 'unpatched CPPC stuck at 1.375 GHz passed'
+[[ -e "$TEST_DIR/clock-state/probe-deleted" ]] || fail 'probe pod was not deleted after failure'
+expect_out 'peaked at 1375207 kHz on policy19'
+expect_out 'scaling_cur_freq=3900000 kHz'
+
+# Missing cni-ready-untaint pod fails explicitly rather than pulling an unpinned image.
+printf '{"items":[]}\n' > "$TEST_DIR/clock-state/untaint-pods.json"
+! run_clock spark-1 || fail 'missing probe image passed'
+expect_out 'could not find a Running cni-ready-untaint pod'
+echo 'ok: arm64 delivered-clock gate checks cppc_cpufreq, fast-paths boosted cores, probes idle cores with restricted pod + cleanup, and catches stuck CPPC'

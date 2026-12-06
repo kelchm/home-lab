@@ -13,7 +13,7 @@ This is an operator-led procedure. The scripts collect facts and enforce mechani
 
 - Operate on exactly one node at a time.
 - Take an etcd snapshot before the first node and verify it at its path.
-- Use `task talos:upgrade-node IP=<node-ip>` for upgrades. It runs preflight for that node and stops if any gate fails, resolves the per-node `.machine.install.image` from the rendered Talos config (honoring custom worker installer patches), and pins `--reboot-mode=powercycle`; never use Talos's default kexec reboot path on these nodes.
+- Use `task talos:upgrade-node IP=<node-ip>` for upgrades. It runs preflight for that node and stops if any gate fails, resolves the per-node `.machine.install.image` from the rendered Talos config (honoring custom worker installer patches), routes `--endpoints` through the control-plane nodes when upgrading a non-control-plane worker (so `talosctl upgrade`'s client-side drain/uncordon can fetch kubeconfig from a control plane), and pins `--reboot-mode=powercycle`; never use Talos's default kexec reboot path on these nodes.
 - Never force a drain. `--force` and `--disable-eviction` bypass Longhorn's drain policy for every workload on the node, not only the one blocking you.
 - Check etcd and Talos health after every node.
 - Require every in-use Longhorn volume attached and healthy, no volume degraded or faulted, and every instance-manager Running and Ready with `longhorn-system/storage-network`, interface `lhnet1`, and a `10.32.25.x` address before moving to the next node. A sandbox recreated without Multus keeps the previous sandbox's network-status annotation, so the gates also require the annotation's default network to name the current `status.podIP` and ask the pod itself whether `lhnet1` carries the annotated address.
@@ -68,7 +68,7 @@ Then, in order:
 
 ## Roll one node
 
-Use the inventory in `talos/talconfig.yaml` (control-plane/storage nodes `k8s-prod-1`–`k8s-prod-3` at `10.32.30.11`–`10.32.30.13`, plus any enrolled worker nodes). Non-control-plane workers do not run etcd or Longhorn instance-managers; `verify-node.sh` skips the per-node instance-manager wait for workers while still gating on Talos API version (matched to the node's rendered `.machine.install.image`), Kubernetes Ready, Multus CNI config, cluster-wide Longhorn health, and Cilium policy enforcement.
+Use the inventory in `talos/talconfig.yaml` (control-plane/storage nodes `k8s-prod-1`–`k8s-prod-3` at `10.32.30.11`–`10.32.30.13`, plus any enrolled worker nodes). Non-control-plane workers do not run etcd or Longhorn instance-managers; `verify-node.sh` skips the per-node instance-manager wait for workers while still gating on Talos API version (matched to the node's rendered `.machine.install.image`), Kubernetes Ready, Multus CNI config, arm64 delivered CPU clock (`scripts/arm64-delivered-clock.sh`, which checks `cppc_cpufreq` and AMU `cpuinfo_avg_freq` under load because `scaling_cur_freq` still reads full boost if ACPI CPPC Enable is unset), cluster-wide Longhorn health, and Cilium policy enforcement.
 
 For the selected node:
 

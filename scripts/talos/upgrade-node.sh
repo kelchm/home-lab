@@ -21,6 +21,18 @@ readonly QUERY="${1:-}"
 
 resolve_cluster_node "${ROOT_DIR}" "${QUERY}" || { echo "unknown Talos node: ${QUERY}" >&2; exit 1; }
 readonly NODE_IP="${RESOLVED_NODE_IP}"
+readonly NODE_IS_CONTROL_PLANE="${RESOLVED_NODE_CONTROL_PLANE}"
+
+if [[ "${NODE_IS_CONTROL_PLANE}" == true ]]; then
+    ENDPOINTS="${NODE_IP}"
+else
+    # talosctl upgrade fetches kubeconfig for client-side drain/uncordon from
+    # --endpoints (cmd/talosctl/cmd/talos/drain.go), which rejects workers with
+    # "kubeconfig is only available on control plane nodes". Route worker
+    # upgrades through control-plane endpoints so apid proxies --nodes cleanly.
+    ENDPOINTS="$(control_plane_endpoints "${ROOT_DIR}")"
+fi
+readonly ENDPOINTS
 
 # Refuse the upgrade unless the cluster can lose this node.
 "${ROOT_DIR}/.agents/skills/talos-rollout/scripts/preflight.sh" "${NODE_IP}"
@@ -36,7 +48,7 @@ exec "${ROOT_DIR}/.agents/skills/talos-rollout/scripts/with-node-client.sh" "${N
     talosctl upgrade \
     --talosconfig="${TALOSCONFIG_PATH}" \
     --nodes="${NODE_IP}" \
-    --endpoints="${NODE_IP}" \
+    --endpoints="${ENDPOINTS}" \
     --image="${IMAGE}" \
     --drain-timeout=15m \
     --timeout=20m \
