@@ -69,6 +69,7 @@ spec:
               kanidm.kaniop.rs/cluster: kanidm
               kanidm.kaniop.rs/replica-group: default
           maxSkew: 1
+          nodeTaintsPolicy: Honor
           topologyKey: kubernetes.io/hostname
           whenUnsatisfiable: DoNotSchedule
 

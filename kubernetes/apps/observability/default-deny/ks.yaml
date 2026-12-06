@@ -16,6 +16,7 @@ spec:
     - name: grafana
     - name: json-exporter
     - name: metrics-ingest
+    - name: nvidia-gpu-exporter
     - name: prometheus-operator-crds
     - name: pve-exporter
     - name: smartctl-exporter

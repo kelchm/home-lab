@@ -14,6 +14,7 @@ resources:
   - ./grafana/ks.yaml
   - ./json-exporter/ks.yaml
   - ./metrics-ingest/ks.yaml
+  - ./nvidia-gpu-exporter/ks.yaml
   - ./prometheus-operator-crds/ks.yaml
   - ./pve-exporter/ks.yaml
   - ./smartctl-exporter/ks.yaml

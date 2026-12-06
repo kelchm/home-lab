@@ -1,0 +1,40 @@
+---
+# Replace upstream's serial/video/fuse/audio/capture args with explicit
+# definitions for the AMD iGPU render node (devic.es/dri on x86 nodes) and the
+# ConnectX-7 RDMA devices (devic.es/infiniband on arm64 GPU workers). Nodes
+# lacking the required paths advertise 0 of that resource.
+#
+# Upstream already sets wildcard NoSchedule/NoExecute tolerations, so the
+# DaemonSet runs on tainted GPU workers without an explicit taint patch.
+# List RDMA device paths explicitly inside one group rather than using a
+# `uverbs*` glob: generic-device-plugin splits glob matches into separate
+# allocations instead of granting all interfaces to one pod atomically.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: generic-device-plugin
+  namespace: kube-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: generic-device-plugin
+          args:
+            - --device
+            - |
+              name: dri
+              groups:
+                - paths:
+                    - path: /dev/dri/renderD128
+            - --device
+            - |
+              name: infiniband
+              groups:
+                - paths:
+                    - path: /dev/infiniband/rdma_cm
+                    - path: /dev/infiniband/uverbs0
+                    - path: /dev/infiniband/uverbs1
+                    - path: /dev/infiniband/uverbs2
+                      optional: true
+                    - path: /dev/infiniband/uverbs3
+                      optional: true
