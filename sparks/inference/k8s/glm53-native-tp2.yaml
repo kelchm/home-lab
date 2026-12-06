@@ -12,15 +12,23 @@ data:
   WORLD_SIZE: "2"
   # FABRIC_MASTER takes precedence over LWS_LEADER_ADDRESS, which resolves to
   # VLAN 30 (10.32.30.14) instead of the dedicated 200 GbE ConnectX-7 link.
-  FABRIC_MASTER: "198.19.240.11"
+  # Matches production/T1 P2-rail ordering (enP2p1s0f0np0 = 198.19.241.11 first).
+  FABRIC_MASTER: "198.19.241.11"
   MASTER_PORT: "29500"
   # LWS passes the NCCL bootstrap port directly (tp_watch listens on port + 1).
   TF_TP_PORT_OFFSET: "0"
   TF_ROCE: "1"
   # Talos exposes kernel RDMA HCA names rather than DGX OS udev names (#1400).
-  TF_ROCE_HCA: "mlx5_0,mlx5_2"
+  # Verify /sys/class/net/<if>/device/infiniband per node (P2 rail first: enP2p1s0f0np0 -> mlx5_2, enp1s0f0np0 -> mlx5_0).
+  TF_ROCE_HCA: "mlx5_2,mlx5_0"
   TF_ROCE_MAX_KB: "4096"
-  NCCL_SOCKET_IFNAME: "enp1s0f0np0"
+  NCCL_SOCKET_IFNAME: "enP7s7,enP2p1s0f0np0,enp1s0f0np0"
+  # Injected by SparkRun's adapter on DGX OS and not defaulted by tensorfold-entrypoint.
+  NCCL_IB_GID_INDEX: "3"
+  NCCL_IB_DISABLE: "0"
+  NCCL_NET: "IB"
+  NCCL_CROSS_NIC: "1"
+  NCCL_IGNORE_CPU_AFFINITY: "1"
   HF_HOME: "/cache/huggingface"
   HF_HUB_OFFLINE: "1"
   TF_RUNTIME_INPUTS_DIR: "/opt/tensorfold-runtime/inputs"
@@ -207,6 +215,7 @@ spec:
             volumeMounts:
               - name: hf-cache
                 mountPath: /cache/huggingface
+                readOnly: true
               - name: chat-template
                 mountPath: /opt/tensorfold-runtime/inputs/chat_template.jinja
                 subPath: chat_template.jinja
@@ -323,6 +332,7 @@ spec:
             volumeMounts:
               - name: hf-cache
                 mountPath: /cache/huggingface
+                readOnly: true
               - name: chat-template
                 mountPath: /opt/tensorfold-runtime/inputs/chat_template.jinja
                 subPath: chat_template.jinja

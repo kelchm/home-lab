@@ -31,13 +31,13 @@ Once `secret-api-keys.sops.yaml` is encrypted (or applied out-of-band), uncommen
 
 ## Launch and clean stop
 
-Stage the pinned Hugging Face snapshots (`078455ffe6472f9a52fbc1139f58b9db2881b25c` and `bf582e4eacc1810f76656d1811693ff6c6737d2a`) under `/var/mnt/spark-data/huggingface/` on both Sparks, then apply:
+Stage the pinned Hugging Face snapshots (`078455ffe6472f9a52fbc1139f58b9db2881b25c` and `bf582e4eacc1810f76656d1811693ff6c6737d2a`) under `/var/mnt/spark-data/huggingface/` on both Sparks (mounted read-only; learned conversation state lives in the separate writable `/var/mnt/spark-data/learn` mount), confirm `/sys/class/net/<if>/device/infiniband` still maps `enP2p1s0f0np0` -> `mlx5_2` and `enp1s0f0np0` -> `mlx5_0` on each node to match `TF_ROCE_HCA`, then apply:
 
 ```bash
 kubectl apply -f sparks/inference/k8s/glm53-native-tp2.yaml
 ```
 
-Wait for both ranks to pass `/usr/local/bin/tensorfold-health`, verify `/metrics` returns `401` unauthenticated and `200` with the `vmagent[read]` token, and verify `https://ai.home.kelch.io/v1/models` with a client key.
+Wait for both ranks to pass `/usr/local/bin/tensorfold-health` (a single `ERROR: init 250 result=11` line at rank startup is benign in a pod). With `--api-key-file` enabled, unauthenticated `/health` returns only `{"status": "ok"}` without memory or model fields, so read device memory from `tensorfold:device_memory_bytes` on `/metrics`. Verify `/metrics` returns `401` unauthenticated, `403` with an inference-only key, and `200` with the `vmagent[read]` token, and verify `https://ai.home.kelch.io/v1/models` with a client key.
 
 To stop cleanly while preserving `--learn-conversations` disk state, wait until requests are idle and delete the manifest. The baked `/usr/local/bin/tensorfold-entrypoint` supervisor holds rank 1 up for `RANK1_FLUSH_GRACE_SECONDS` (`60s`) on concurrent `SIGTERM` so rank 0 can gather pages, flush pending imprints to `/var/lib/tensorfold/learn`, and exit `0` cleanly (bounded by `terminationGracePeriodSeconds: 120`):
 
