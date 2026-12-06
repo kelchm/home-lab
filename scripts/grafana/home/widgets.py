@@ -19,7 +19,8 @@ FS = 'fstype=~"ext4|xfs|btrfs"'
 # A UPS belongs to power whichever machine reads it, and the probes run from a Pi belong to what they probe.
 SYSTEMS = ["k8s-prod", "pve-sbx", "spark", "athena", "network", "power", "devices"]
 PLATFORMS = {"k8s-prod": "k8s", "pve-sbx": "pve", "spark": "spark", "athena": "synology", "network": "unifi|starlink|tmobile", "devices": "pi|glkvm"}
-ALERT_FAMILIES = {"network": "(UniFi|Starlink|TMobile).*", "athena": "NAS.*", "devices": "GLKVM.*", "power": "UPS.*", "k8s-prod": "Probe.*"}
+ALERT_FAMILIES = {"network": "(UniFi|Starlink|TMobile).*", "athena": "NAS.*", "devices": "GLKVM.*", "power": "UPS.*", "k8s-prod": "Probe.*",
+                  "spark": "(Inference|NodeGPU|NodeBoardTemperature|NodeMemoryAvailable).*"}
 
 
 def S(expr):
@@ -32,6 +33,7 @@ def S(expr):
     for s, a in ALERT_FAMILIES.items():
         e = f'label_replace({e}, "system", "{s}", "alertname", "{a}")'
     e = f'label_replace(label_replace({e}, "system", "power", "job", "pi-nut"), "system", "k8s-prod", "job", "pi-blackbox")'
+    e = f'label_replace({e}, "system", "spark", "job", "spark-(gpu|inference)")'
     e = f'label_replace({e}, "system", "network", "probe", "unifi-gateway")'
     return f'label_replace({e}, "system", "unassigned", "system", "")'
 
@@ -92,7 +94,7 @@ BOARD_CRITICAL = 104.8
 
 
 def board(p):
-    return f'max by (instance) (node_thermal_zone_temp{{platform="{p}",job="spark-node"}})'
+    return f'max by (instance) (node_thermal_zone_temp{{platform="{p}",job=~"spark-node|node-exporter",instance=~"spark-.*"}})'
 
 
 def spark_gpu(p, metric):
@@ -193,12 +195,12 @@ W.tiles("k8s-state", "Cluster state · k8s-prod", [
     ("Volumes unhealthy", zero(f'sum(longhorn_volume_robustness{{state=~"degraded|faulted",{K}}})'), dict(thresholds=BROKEN))],
     desc="Two counts for scale, then five counts of things that are wrong. A tile lights up only when its count is above zero.")
 W.bars("k8s-capacity", "Capacity · k8s-prod", union(
-    ls(f'100 * sum(kube_pod_container_resource_requests{{resource="cpu",{K}}}) / sum(kube_node_status_allocatable{{resource="cpu",{K}}})', name="CPU promised"),
-    ls(f'100 * sum(kube_pod_container_resource_requests{{resource="memory",{K}}}) / sum(kube_node_status_allocatable{{resource="memory",{K}}})', name="Memory promised"),
-    ls(f'100 * sum(kube_pod_info{{{K}}}) / sum(kube_node_status_allocatable{{resource="pods",{K}}})', name="Pod slots taken"),
+    ls(f'100 * sum(kube_pod_container_resource_requests{{resource="cpu",{K},node!~"spark-.*"}}) / sum(kube_node_status_allocatable{{resource="cpu",{K},node!~"spark-.*"}})', name="CPU promised"),
+    ls(f'100 * sum(kube_pod_container_resource_requests{{resource="memory",{K},node!~"spark-.*"}}) / sum(kube_node_status_allocatable{{resource="memory",{K},node!~"spark-.*"}})', name="Memory promised"),
+    ls(f'100 * sum(kube_pod_info{{{K},node!~"spark-.*"}}) / sum(kube_node_status_allocatable{{resource="pods",{K},node!~"spark-.*"}})', name="Pod slots taken"),
     ls(f'100 * sum(longhorn_node_storage_usage_bytes{{{K}}}) / sum(longhorn_node_storage_capacity_bytes{{{K}}})', name="Longhorn disk used"),
     ls(f'100 * max(etcd_mvcc_db_total_size_in_bytes{{{K}}} / etcd_server_quota_backend_bytes{{{K}}})', name="etcd database")), "{{name}}",
-    desc="What the cluster has promised or used, against what it has. Orange at 80%, red at 90%.")
+    desc="What the cluster has promised or used, against what it has (CPU, memory, and pod slots exclude GPU workers so tainted 128 GiB unified-memory Sparks do not skew x86 capacity). Orange at 80%, red at 90%.")
 FX = f"flux_resource_info{{{K}}}"
 W.table("k8s-deploys", "Deploys · k8s-prod", "kind", "Kind", [
     ("Ready", f'count by (kind) (flux_resource_info{{ready="True",{K}}})', {}),
@@ -454,6 +456,7 @@ W.table("wifi", "Wi-Fi radios", "ap_radio", "Radio", [
 # ================================================================== logs: the newest lines at warning level and above, each led by where it came from
 LEVEL = ('| format if (severity_number:range[13, 16]) "warning" as level | format if (severity_number:range[17, 20]) "error" as level'
          ' | format if (severity_number:range[21, 24]) "critical" as level')
+SPARK_LOGS = '(service.namespace:=spark OR (service.namespace:=talos k8s.node.name:~"^spark-") OR k8s.namespace.name:=inference)'
 FEEDS = {
     "k8s-prod": (f"k8s.cluster.name:=k8s-prod severity_number:>=13 {LEVEL}"
                  ' | format if (service.namespace:=talos) "<k8s.node.name> <service.name>: <_msg>" as _msg'
@@ -463,8 +466,11 @@ FEEDS = {
                 "UniFi syslog at warning level and above, newest first, each line led by the device. Access points log routine Wi-Fi driver lines as errors."),
     "pve-sbx": (f"service.namespace:=pve severity_number:>=13 {LEVEL}" ' | format "<host.name> <service.name>: <_msg>" as _msg',
                 "Journal lines from the PVE nodes at warning level and above, newest first, each led by its node and service."),
-    "spark": (f"service.namespace:=spark severity_number:>=13 {LEVEL}" ' | format "<host.name> <service.name>: <_msg>" as _msg',
-              "Journal lines from the Sparks at warning level and above, newest first, each led by its Spark and service. Containers, inference included, log to Docker rather than the journal, so their output is not here."),
+    "spark": (f"{SPARK_LOGS} severity_number:>=13 {LEVEL}"
+              ' | format if (service.namespace:=spark) "<host.name> <service.name>: <_msg>" as _msg'
+              ' | format if (service.namespace:=talos) "<k8s.node.name> <service.name>: <_msg>" as _msg'
+              ' | format if (k8s.namespace.name:=inference) "<k8s.node.name> <service.name>: <_msg>" as _msg',
+              "Host logs (legacy DGX OS journal and Talos node streams) plus Kubernetes inference pod logs from the Sparks at warning level and above, newest first, each line led by its Spark and service."),
     "athena": (f"service.namespace:=synology severity_number:>=13 {LEVEL}" ' | format "<service.name>: <_msg>" as _msg',
                "Journal lines from the NAS at warning level and above, newest first, each led by its service. Containers log to Docker, and some packages to their own files, rather than the journal, so their output is not here."),
     "devices": (f"service.namespace:=pi severity_number:>=13 {LEVEL}" ' | format "<host.name> <service.name>: <_msg>" as _msg',

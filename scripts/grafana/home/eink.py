@@ -206,24 +206,26 @@ words("systems", [table(SYSTEMS_QUERY)], 17, "value_and_name", only("item", "qui
 P.elements["systems"]["spec"]["description"] = "What needs attention, judged by Home's own rules, worst first. While nothing does, the most recent warning or critical alert of the last week."
 
 # ------------------------------------------------------------------ Kubernetes
-CPU = '100 * (1 - avg(rate(node_cpu_seconds_total{%s,platform="%s",mode="idle"}[5m])))'
-MEM = '100 * (1 - sum(node_memory_MemAvailable_bytes{%s,platform="%s"}) / sum(node_memory_MemTotal_bytes{%s,platform="%s"}))'
+CPU = '100 * (1 - avg(rate(node_cpu_seconds_total{%s,platform="%s"%s,mode="idle"}[5m])))'
+MEM = '100 * (1 - sum(node_memory_MemAvailable_bytes{%s,platform="%s"%s}) / sum(node_memory_MemTotal_bytes{%s,platform="%s"%s}))'
 REQUESTS = f"60 * sum(rate(traefik_service_requests_total{{{K}}}[5m]))"
 PCT = [by_name("CPU", unit="percent"), by_name("memory", unit="percent")]
 
 
-def cpu(p):
-    return CPU % (HOSTS, p)
+def cpu(p, extra=""):
+    return CPU % (HOSTS, p, extra)
 
 
-def mem(p):
-    return MEM % (HOSTS, p, HOSTS, p)
+def mem(p, extra=""):
+    return MEM % (HOSTS, p, extra, HOSTS, p, extra)
 
 
 heading("k8s-head", "Kubernetes", 99, "k8s-prod", 57)
 state("k8s-state", "k8s-prod")
 stat("k8s-hero", [q(f'count(kube_pod_status_phase{{phase="Running",{K}}} == 1)', "pods running")], 72)
-stat("k8s-now", [q(cpu("k8s"), "CPU", "A"), q(mem("k8s"), "memory", "B"), q(REQUESTS, "requests/min", "C")], 30, names=PCT)
+# Exclude tainted 128 GiB GPU workers so unified-memory inference does not skew x86 cluster CPU/memory.
+K8S_GENERAL = ',instance!~"spark-.*"'
+stat("k8s-now", [q(cpu("k8s", K8S_GENERAL), "CPU", "A"), q(mem("k8s", K8S_GENERAL), "memory", "B"), q(REQUESTS, "requests/min", "C")], 30, names=PCT)
 chart("k8s-chart", "Requests through Traefik · 24 h", [series(REQUESTS, "requests")], "short")
 # The probes run from a Pi but belong to what they reach, as on Home.
 stat("k8s-facts", [q(f'sum(kube_node_status_condition{{condition="Ready",status="true",{K}}})', "nodes ready", "A"), q(f'count(flux_resource_info{{ready="True",{K}}})', "deploys ready", "B"),

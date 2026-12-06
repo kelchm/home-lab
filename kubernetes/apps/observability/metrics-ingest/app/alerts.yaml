@@ -92,7 +92,10 @@ spec:
         # this uses stall time rather than a free-memory threshold. The two
         # NodeMemoryAvailable rules below sit under that normal range.
         - alert: NodeMemoryStalled
-          expr: rate(node_pressure_memory_stalled_seconds_total{job=~"(pve|spark|pi)-node"}[5m]) > 0.10
+          expr: |
+            rate(node_pressure_memory_stalled_seconds_total{job=~"(pve|spark|pi)-node"}[5m]) > 0.10
+            or
+            rate(node_pressure_memory_stalled_seconds_total{job="node-exporter", instance=~"spark-.*"}[5m]) > 0.10
           for: 15m
           labels:
             severity: warning
@@ -105,25 +108,31 @@ spec:
         # here, and the engine runs no check of its own, so this is the only warning
         # before an allocation fails. The hold ignores a long prefill's dip.
         - alert: NodeMemoryAvailableLow
-          expr: node_memory_MemAvailable_bytes{job="spark-node"} < 2 * 2^30
+          expr: |
+            node_memory_MemAvailable_bytes{job="spark-node"} < 2 * 2^30
+            or
+            node_memory_MemAvailable_bytes{job="node-exporter", instance=~"spark-.*"} < 2 * 2^30
           for: 10m
           labels:
             severity: warning
           annotations:
             summary: '{{ $labels.instance }} has {{ $value | humanize1024 }}B of memory available'
-            description: 'Available memory on {{ $labels.instance }} has been under the 2 GiB stop line for ten minutes, and GPU allocations share it. The engine is likely holding memory it will not return. Finish what is running, then restart the model with the clean stop in sparks/inference/sparkrun/README.md, which keeps its prompt states.'
+            description: 'Available memory on {{ $labels.instance }} has been under the 2 GiB stop line for ten minutes, and GPU allocations share it. The engine is likely holding memory it will not return. Finish what is running, then restart the model with the clean stop in sparks/inference/k8s/README.md (or sparks/inference/sparkrun/README.md on legacy DGX OS), which keeps its prompt states.'
 
         # Allocations are failing or about to, and a failed one latches the engine
         # broken until both ranks restart. Running out can also freeze a Spark
         # until it is power-cycled.
         - alert: NodeMemoryAvailableCritical
-          expr: node_memory_MemAvailable_bytes{job="spark-node"} < 1.25 * 2^30
+          expr: |
+            node_memory_MemAvailable_bytes{job="spark-node"} < 1.25 * 2^30
+            or
+            node_memory_MemAvailable_bytes{job="node-exporter", instance=~"spark-.*"} < 1.25 * 2^30
           for: 2m
           labels:
             severity: critical
           annotations:
             summary: '{{ $labels.instance }} is nearly out of memory, with {{ $value | humanize1024 }}B available'
-            description: 'Available memory on {{ $labels.instance }} has been under 1.25 GiB for two minutes. Restart the model now, with the clean stop in sparks/inference/sparkrun/README.md if the engine still answers, before an allocation fails or the Spark freezes.'
+            description: 'Available memory on {{ $labels.instance }} has been under 1.25 GiB for two minutes. Restart the model now, with the clean stop in sparks/inference/k8s/README.md (or sparks/inference/sparkrun/README.md on legacy DGX OS) if the engine still answers, before an allocation fails or the Spark freezes.'
 
         # Filter with a set match so overlapping exporter pods cannot break
         # evaluation. Alert once per physical drive using the least headroom.
@@ -238,7 +247,12 @@ spec:
         # node-exporter does not report trip points: every ACPI thermal zone on a Spark
         # has a critical trip point of 104.8 °C, and this is 5 °C under it.
         - alert: NodeBoardTemperatureCritical
-          expr: max by (instance, platform) (node_thermal_zone_temp{job="spark-node"}) > 99.8
+          expr: |
+            max by (instance, platform) (
+              node_thermal_zone_temp{job="spark-node"}
+              or
+              node_thermal_zone_temp{job="node-exporter", instance=~"spark-.*"}
+            ) > 99.8
           for: 5m
           labels:
             severity: critical
@@ -269,7 +283,7 @@ spec:
             severity: warning
           annotations:
             summary: The inference engine on {{ $labels.instance }} has stopped serving {{ $labels.model }}
-            description: 'The engine reports a fault that stops it serving. Check /health on port 8888 of {{ $labels.instance }} and the inference logs for the cause, then restart the model with SparkRun.'
+            description: 'The engine reports a fault that stops it serving. Check /health on port 8888 of {{ $labels.instance }} and the inference logs for the cause, then restart the inference workload (see sparks/inference/k8s/README.md, or SparkRun on legacy DGX OS).'
 
         # Three minutes of unbroken decoding with no new token. The window sits in the
         # expression, not in `for`, so a stream that has only just started does not count.
@@ -302,7 +316,7 @@ spec:
             severity: warning
           annotations:
             summary: The inference engine on {{ $labels.instance }} has stopped writing tokens
-            description: 'A stream has been decoding {{ $labels.model }} for three minutes with no new tokens. Check /health on port 8888 of {{ $labels.instance }}, GPU temperature and heat_wait_s inference logs, and the RoCE link, then restart the model with SparkRun if it does not recover.'
+            description: 'A stream has been decoding {{ $labels.model }} for three minutes with no new tokens. Check /health on port 8888 of {{ $labels.instance }}, GPU temperature and heat_wait_s inference logs, and the RoCE link, then restart the inference workload if it does not recover (see sparks/inference/k8s/README.md, or SparkRun on legacy DGX OS).'
 
         # Native Zig TensorFold exports startup prompt-cache capacity alongside the live
         # store gauge. If the store is active but its budget cannot hold even one minimum

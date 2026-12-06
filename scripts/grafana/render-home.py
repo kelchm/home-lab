@@ -34,7 +34,7 @@ DEEPER = {
                  ("Traefik", d("n5bu_kv4k")), ("CloudNativePG", d("cloudnative-pg")), ("Identity", d("pan9z68")), ("Probes", d("pi-blackbox")), ("Cluster logs", w.explore("k8s.cluster.name:=k8s-prod"))],
     "pve-sbx": [("Proxmox via Prometheus", d("Dp7Cd57Zza")), ("Hosts", d("hosts")), ("Drive health", DRIVES), ("PVE logs", w.explore("service.namespace:=pve"))],
     "spark": [("Sparks / GPU and host health", d("sparks-health")), ("AI / Inference serving", d("spark-tensorfold-performance")), ("Hosts", d("hosts")), ("Drive health", DRIVES),
-              ("Spark logs", w.explore("service.namespace:=spark"))],
+              ("Spark logs", w.explore(w.SPARK_LOGS))],
     "athena": [("Synology / Storage and hardware health", d("synology-health")), ("Drive health", DRIVES), ("Hosts", d("hosts")), ("Athena logs", w.explore("service.namespace:=synology"))],
     "network": [("UniFi sites", d("9WaGWZaZk")), ("Switches", d("FsfxpWaZz")), ("Access points", d("g5wFWqxZk")), ("Gateway", d("4Yo8IZ-Wk")),
                 ("Network logs", w.explore("service.namespace:=unifi"))],

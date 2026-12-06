@@ -402,3 +402,8 @@ spec:
           enabled: false
         TooManyLogs:
           enabled: false
+        # DGX Spark GPU workers intentionally hold >95% of unified memory for
+        # model weights and KV cache; NodeMemoryAvailableLow/Critical cover them.
+        NodeMemoryHighUtilization:
+          spec:
+            expr: (100 - ((node_memory_MemAvailable_bytes{job="node-exporter",instance!~"spark-.*"} / node_memory_MemTotal_bytes{job="node-exporter",instance!~"spark-.*"}) * 100)) > 90

@@ -107,7 +107,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1) and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)",
+          "expr": "(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1) and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)",
           "legendFormat": "{{model}} · {{recipe}} · {{runtime}} · {{instance}}",
           "refId": "A",
           "range": false,
@@ -208,7 +208,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "min((((tensorfold_health:ok{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) or on(job,instance,platform,model,recipe,runtime) ((tensorfold:engine_parked{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1) * 2) or on(job,instance,platform,model,recipe,runtime) (((tensorfold:engine_parked{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 0) + 1) and on(job,instance,platform,model,recipe,runtime) max by (job,instance,platform,model,recipe,runtime) (tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"})) or on(job,instance,platform,model,recipe,runtime) ((tensorfold:engine_parked{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 0) unless on(job,instance,platform,model,recipe,runtime) max by (job,instance,platform,model,recipe,runtime) (tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) and on(job,instance,platform,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10))) or on(job,instance,platform,model,recipe,runtime) ((up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)) * 3))",
+          "expr": "min((((tensorfold_health:ok{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) or on(job,instance,platform,model,recipe,runtime) ((tensorfold:engine_parked{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1) * 2) or on(job,instance,platform,model,recipe,runtime) (((tensorfold:engine_parked{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 0) + 1) and on(job,instance,platform,model,recipe,runtime) max by (job,instance,platform,model,recipe,runtime) (tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"})) or on(job,instance,platform,model,recipe,runtime) ((tensorfold:engine_parked{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 0) unless on(job,instance,platform,model,recipe,runtime) max by (job,instance,platform,model,recipe,runtime) (tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) and on(job,instance,platform,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10))) or on(job,instance,platform,model,recipe,runtime) ((up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)) * 3))",
           "legendFormat": "",
           "refId": "A",
           "range": true,
@@ -300,7 +300,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((tensorfold:requests_running{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((tensorfold:requests_running{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "Running",
           "refId": "A",
           "range": true,
@@ -313,7 +313,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((tensorfold:requests_waiting{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((tensorfold:requests_waiting{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "Waiting",
           "refId": "B",
           "range": true,
@@ -389,7 +389,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((clamp_min(rate(tensorfold_health:completion_tokens_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[10s]) or on(job,instance,platform,model,recipe,runtime) sum without (mode) (rate(tensorfold:scheduler_tokens_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\",mode=\"decode\"}[10s])) or on(job,instance,platform,model,recipe,runtime) (rate(tensorfold:generation_tokens_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[10s]) + delta(tensorfold:generation_tokens_running{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[10s]) / 10), 0)) and on(job,instance,platform,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((clamp_min(rate(tensorfold_health:completion_tokens_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[10s]) or on(job,instance,platform,model,recipe,runtime) sum without (mode) (rate(tensorfold:scheduler_tokens_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\",mode=\"decode\"}[10s])) or on(job,instance,platform,model,recipe,runtime) (rate(tensorfold:generation_tokens_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[10s]) + delta(tensorfold:generation_tokens_running{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[10s]) / 10), 0)) and on(job,instance,platform,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "",
           "refId": "A",
           "range": true,
@@ -465,7 +465,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((increase(tensorfold:generation_tokens_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[5m]) / (increase({__name__=~\"tensorfold:request_decode_seconds_sum|tensorfold_health:decode_seconds_total\",job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[5m]) > 0.05)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((increase(tensorfold:generation_tokens_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[5m]) / (increase({__name__=~\"tensorfold:request_decode_seconds_sum|tensorfold_health:decode_seconds_total\",job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[5m]) > 0.05)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "",
           "refId": "A",
           "range": true,
@@ -541,7 +541,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((rate({__name__=~\"tensorfold:prompt_tokens_cached_total|tensorfold_health:cached_tokens_total\",job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[15m]) / (rate(tensorfold:prompt_tokens_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[15m]) > 0)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((rate({__name__=~\"tensorfold:prompt_tokens_cached_total|tensorfold_health:cached_tokens_total\",job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[15m]) / (rate(tensorfold:prompt_tokens_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[15m]) > 0)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "",
           "refId": "A",
           "range": true,
@@ -627,7 +627,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((((1 - tensorfold_health:pool_free_tokens{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} / (tensorfold_health:pool_tokens{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} > 0)) or on(job,instance,model,recipe,runtime) (1 - sum by (job,instance,model,recipe,runtime) (tensorfold:kv_pool_available_tokens{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) / (sum by (job,instance,model,recipe,runtime) (tensorfold:kv_pool_capacity_tokens{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) > 0))) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))) or (max((up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10))) - 2)",
+          "expr": "max((((1 - tensorfold_health:pool_free_tokens{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} / (tensorfold_health:pool_tokens{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} > 0)) or on(job,instance,model,recipe,runtime) (1 - sum by (job,instance,model,recipe,runtime) (tensorfold:kv_pool_available_tokens{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) / (sum by (job,instance,model,recipe,runtime) (tensorfold:kv_pool_capacity_tokens{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) > 0))) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))) or (max((up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10))) - 2)",
           "legendFormat": "",
           "refId": "A",
           "range": true,
@@ -722,7 +722,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(sort_by_label(label_set((sum by (job,instance,model,recipe,runtime) (topk(1, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) > 0, \"rank\", \"#1\") or label_set((sum by (job,instance,model,recipe,runtime) (topk(2, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"})) - sum by (job,instance,model,recipe,runtime) (topk(1, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) > 0, \"rank\", \"#2\") or label_set((sum by (job,instance,model,recipe,runtime) (topk(3, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"})) - sum by (job,instance,model,recipe,runtime) (topk(2, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) > 0, \"rank\", \"#3\") or label_set((sum by (job,instance,model,recipe,runtime) (topk(4, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"})) - sum by (job,instance,model,recipe,runtime) (topk(3, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) > 0, \"rank\", \"#4\") or label_set((sum by (job,instance,model,recipe,runtime) (topk(5, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"})) - sum by (job,instance,model,recipe,runtime) (topk(4, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) > 0, \"rank\", \"#5\") or label_set((sum by (job,instance,model,recipe,runtime) (topk(6, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"})) - sum by (job,instance,model,recipe,runtime) (topk(5, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) > 0, \"rank\", \"#6\") or label_set((sum by (job,instance,model,recipe,runtime) (topk(7, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"})) - sum by (job,instance,model,recipe,runtime) (topk(6, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) > 0, \"rank\", \"#7\") or label_set((sum by (job,instance,model,recipe,runtime) (topk(8, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"})) - sum by (job,instance,model,recipe,runtime) (topk(7, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) > 0, \"rank\", \"#8\"), \"rank\")) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10))",
+          "expr": "(sort_by_label(label_set((sum by (job,instance,model,recipe,runtime) (topk(1, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) > 0, \"rank\", \"#1\") or label_set((sum by (job,instance,model,recipe,runtime) (topk(2, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"})) - sum by (job,instance,model,recipe,runtime) (topk(1, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) > 0, \"rank\", \"#2\") or label_set((sum by (job,instance,model,recipe,runtime) (topk(3, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"})) - sum by (job,instance,model,recipe,runtime) (topk(2, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) > 0, \"rank\", \"#3\") or label_set((sum by (job,instance,model,recipe,runtime) (topk(4, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"})) - sum by (job,instance,model,recipe,runtime) (topk(3, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) > 0, \"rank\", \"#4\") or label_set((sum by (job,instance,model,recipe,runtime) (topk(5, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"})) - sum by (job,instance,model,recipe,runtime) (topk(4, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) > 0, \"rank\", \"#5\") or label_set((sum by (job,instance,model,recipe,runtime) (topk(6, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"})) - sum by (job,instance,model,recipe,runtime) (topk(5, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) > 0, \"rank\", \"#6\") or label_set((sum by (job,instance,model,recipe,runtime) (topk(7, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"})) - sum by (job,instance,model,recipe,runtime) (topk(6, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) > 0, \"rank\", \"#7\") or label_set((sum by (job,instance,model,recipe,runtime) (topk(8, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"})) - sum by (job,instance,model,recipe,runtime) (topk(7, tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))) > 0, \"rank\", \"#8\"), \"rank\")) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10))",
           "legendFormat": "{{rank}}",
           "refId": "A",
           "range": false,
@@ -819,7 +819,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} * on (instance, recipe) group_left tensorfold_health:context_length{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10))",
+          "expr": "(tensorfold:kv_cache_usage_ratio{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} * on (instance, recipe) group_left tensorfold_health:context_length{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10))",
           "legendFormat": "Request",
           "refId": "A",
           "range": true,
@@ -1089,7 +1089,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((clamp_min(rate(tensorfold_health:completion_tokens_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) or on(job,instance,platform,model,recipe,runtime) sum without (mode) (rate(tensorfold:scheduler_tokens_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\",mode=\"decode\"}[$__rate_interval])) or on(job,instance,platform,model,recipe,runtime) (rate(tensorfold:generation_tokens_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) + delta(tensorfold:generation_tokens_running{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) / ($__rate_interval_ms / 1000)), 0)) and on(job,instance,platform,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((clamp_min(rate(tensorfold_health:completion_tokens_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) or on(job,instance,platform,model,recipe,runtime) sum without (mode) (rate(tensorfold:scheduler_tokens_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\",mode=\"decode\"}[$__rate_interval])) or on(job,instance,platform,model,recipe,runtime) (rate(tensorfold:generation_tokens_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) + delta(tensorfold:generation_tokens_running{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) / ($__rate_interval_ms / 1000)), 0)) and on(job,instance,platform,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "Written",
           "refId": "A",
           "range": true,
@@ -1102,7 +1102,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(max by (job,instance,platform,model,recipe,runtime) (max_over_time(tensorfold:requests_running{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval])) >= bool max by (job,instance,platform,model,recipe,runtime) ({__name__=~\"tensorfold_health:streams_max|tensorfold:lanes\",job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))",
+          "expr": "max(max by (job,instance,platform,model,recipe,runtime) (max_over_time(tensorfold:requests_running{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval])) >= bool max by (job,instance,platform,model,recipe,runtime) ({__name__=~\"tensorfold_health:streams_max|tensorfold:lanes\",job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))",
           "legendFormat": "All streams busy",
           "refId": "C",
           "range": true,
@@ -1115,7 +1115,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(max_over_time(tensorfold:requests_waiting{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval])) > bool 0",
+          "expr": "max(max_over_time(tensorfold:requests_waiting{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval])) > bool 0",
           "legendFormat": "Requests waiting",
           "refId": "D",
           "range": true,
@@ -1128,7 +1128,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((max by (job,instance,platform,model,recipe,runtime) (max_over_time(tensorfold_health:streams{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\",state=\"filling\"}[$__rate_interval])) > bool 0) or on(job,instance,platform,model,recipe,runtime) ((max by (job,instance,platform,model,recipe,runtime) (tensorfold:requests_running{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) > bool 0) * on(job,instance,platform,model,recipe,runtime) ((max by (job,instance,platform,model,recipe,runtime) (tensorfold:filling_prompt_tokens_left{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) > bool 0) or on(job,instance,platform,model,recipe,runtime) (max by (job,instance,platform,model,recipe,runtime) (tensorfold:engine_parked{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) == bool 0))) or on(job,instance,platform,model,recipe,runtime) ((max by (job,instance,platform,model,recipe,runtime) (max_over_time(tensorfold:requests_running{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval])) > bool 0) * on(job,instance,platform,model,recipe,runtime) (max by (job,instance,platform,model,recipe,runtime) (max_over_time(tensorfold:generation_tokens_running{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval])) == bool 0)))",
+          "expr": "max((max by (job,instance,platform,model,recipe,runtime) (max_over_time(tensorfold_health:streams{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\",state=\"filling\"}[$__rate_interval])) > bool 0) or on(job,instance,platform,model,recipe,runtime) ((max by (job,instance,platform,model,recipe,runtime) (tensorfold:requests_running{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) > bool 0) * on(job,instance,platform,model,recipe,runtime) ((max by (job,instance,platform,model,recipe,runtime) (tensorfold:filling_prompt_tokens_left{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) > bool 0) or on(job,instance,platform,model,recipe,runtime) (max by (job,instance,platform,model,recipe,runtime) (tensorfold:engine_parked{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) == bool 0))) or on(job,instance,platform,model,recipe,runtime) ((max by (job,instance,platform,model,recipe,runtime) (max_over_time(tensorfold:requests_running{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval])) > bool 0) * on(job,instance,platform,model,recipe,runtime) (max by (job,instance,platform,model,recipe,runtime) (max_over_time(tensorfold:generation_tokens_running{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval])) == bool 0)))",
           "legendFormat": "Reading a prompt",
           "refId": "E",
           "range": true,
@@ -1344,7 +1344,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((increase(tensorfold:generation_tokens_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]) / (increase({__name__=~\"tensorfold:request_decode_seconds_sum|tensorfold_health:decode_seconds_total\",job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]) > 0.05)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((increase(tensorfold:generation_tokens_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]) / (increase({__name__=~\"tensorfold:request_decode_seconds_sum|tensorfold_health:decode_seconds_total\",job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]) > 0.05)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "Decode",
           "refId": "A",
           "range": true,
@@ -1357,7 +1357,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(max by (job,instance,platform,model,recipe,runtime) (max_over_time(tensorfold:requests_running{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval])) >= bool max by (job,instance,platform,model,recipe,runtime) ({__name__=~\"tensorfold_health:streams_max|tensorfold:lanes\",job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))",
+          "expr": "max(max by (job,instance,platform,model,recipe,runtime) (max_over_time(tensorfold:requests_running{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval])) >= bool max by (job,instance,platform,model,recipe,runtime) ({__name__=~\"tensorfold_health:streams_max|tensorfold:lanes\",job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}))",
           "legendFormat": "All streams busy",
           "refId": "B",
           "range": true,
@@ -1370,7 +1370,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(max_over_time(tensorfold:requests_waiting{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval])) > bool 0",
+          "expr": "max(max_over_time(tensorfold:requests_waiting{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval])) > bool 0",
           "legendFormat": "Requests waiting",
           "refId": "C",
           "range": true,
@@ -1466,7 +1466,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(((increase(tensorfold:prompt_tokens_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]) - (increase({__name__=~\"tensorfold:prompt_tokens_cached_total|tensorfold_health:cached_tokens_total\",job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]) or (increase(tensorfold:prompt_tokens_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]) * 0))) / (increase({__name__=~\"tensorfold:request_prefill_seconds_sum|tensorfold_health:prefill_seconds_total\",job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]) > 0)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max(((increase(tensorfold:prompt_tokens_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]) - (increase({__name__=~\"tensorfold:prompt_tokens_cached_total|tensorfold_health:cached_tokens_total\",job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]) or (increase(tensorfold:prompt_tokens_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]) * 0))) / (increase({__name__=~\"tensorfold:request_prefill_seconds_sum|tensorfold_health:prefill_seconds_total\",job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]) > 0)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "Prefill",
           "refId": "A",
           "range": true,
@@ -1577,7 +1577,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (le) (increase(tensorfold:time_to_first_token_seconds_bucket{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]))",
+          "expr": "sum by (le) (increase(tensorfold:time_to_first_token_seconds_bucket{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]))",
           "legendFormat": "{{le}}",
           "refId": "A",
           "range": true,
@@ -1664,7 +1664,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (le) (increase(tensorfold:request_latency_seconds_bucket{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]))",
+          "expr": "sum by (le) (increase(tensorfold:request_latency_seconds_bucket{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]))",
           "legendFormat": "{{le}}",
           "refId": "A",
           "range": true,
@@ -1749,7 +1749,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((rate(tensorfold:time_to_first_token_seconds_sum{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) / (rate(tensorfold:time_to_first_token_seconds_count{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) > 0)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((rate(tensorfold:time_to_first_token_seconds_sum{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) / (rate(tensorfold:time_to_first_token_seconds_count{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) > 0)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "First token",
           "refId": "A",
           "range": true,
@@ -1762,7 +1762,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((rate(tensorfold:request_latency_seconds_sum{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) / (rate(tensorfold:request_latency_seconds_count{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) > 0)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((rate(tensorfold:request_latency_seconds_sum{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) / (rate(tensorfold:request_latency_seconds_count{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) > 0)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "Whole request",
           "refId": "B",
           "range": true,
@@ -1953,7 +1953,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((max_over_time(tensorfold:requests_running{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval])) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((max_over_time(tensorfold:requests_running{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval])) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "Running",
           "refId": "A",
           "range": true,
@@ -1966,7 +1966,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((max_over_time(tensorfold:requests_waiting{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval])) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((max_over_time(tensorfold:requests_waiting{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval])) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "Waiting",
           "refId": "B",
           "range": true,
@@ -1979,7 +1979,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(({__name__=~\"tensorfold_health:streams_max|tensorfold:lanes\",job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max(({__name__=~\"tensorfold_health:streams_max|tensorfold:lanes\",job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "Capacity",
           "refId": "C",
           "range": true,
@@ -1992,7 +1992,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((max by (job,instance,platform,model,recipe,runtime) (max_over_time(tensorfold_health:streams{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\",state=\"filling\"}[$__rate_interval])) > bool 0) or on(job,instance,platform,model,recipe,runtime) ((max by (job,instance,platform,model,recipe,runtime) (tensorfold:requests_running{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) > bool 0) * on(job,instance,platform,model,recipe,runtime) ((max by (job,instance,platform,model,recipe,runtime) (tensorfold:filling_prompt_tokens_left{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) > bool 0) or on(job,instance,platform,model,recipe,runtime) (max by (job,instance,platform,model,recipe,runtime) (tensorfold:engine_parked{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) == bool 0))) or on(job,instance,platform,model,recipe,runtime) ((max by (job,instance,platform,model,recipe,runtime) (max_over_time(tensorfold:requests_running{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval])) > bool 0) * on(job,instance,platform,model,recipe,runtime) (max by (job,instance,platform,model,recipe,runtime) (max_over_time(tensorfold:generation_tokens_running{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval])) == bool 0)))",
+          "expr": "max((max by (job,instance,platform,model,recipe,runtime) (max_over_time(tensorfold_health:streams{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\",state=\"filling\"}[$__rate_interval])) > bool 0) or on(job,instance,platform,model,recipe,runtime) ((max by (job,instance,platform,model,recipe,runtime) (tensorfold:requests_running{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) > bool 0) * on(job,instance,platform,model,recipe,runtime) ((max by (job,instance,platform,model,recipe,runtime) (tensorfold:filling_prompt_tokens_left{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) > bool 0) or on(job,instance,platform,model,recipe,runtime) (max by (job,instance,platform,model,recipe,runtime) (tensorfold:engine_parked{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) == bool 0))) or on(job,instance,platform,model,recipe,runtime) ((max by (job,instance,platform,model,recipe,runtime) (max_over_time(tensorfold:requests_running{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval])) > bool 0) * on(job,instance,platform,model,recipe,runtime) (max by (job,instance,platform,model,recipe,runtime) (max_over_time(tensorfold:generation_tokens_running{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval])) == bool 0)))",
           "legendFormat": "Reading a prompt",
           "refId": "D",
           "range": true,
@@ -2088,7 +2088,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((increase(tensorfold:request_latency_seconds_count{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval])) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((increase(tensorfold:request_latency_seconds_count{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval])) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "Completed",
           "refId": "A",
           "range": true,
@@ -2196,7 +2196,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((increase(tensorfold:prompt_tokens_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]) - increase({__name__=~\"tensorfold:prompt_tokens_cached_total|tensorfold_health:cached_tokens_total\",job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval])) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((increase(tensorfold:prompt_tokens_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]) - increase({__name__=~\"tensorfold:prompt_tokens_cached_total|tensorfold_health:cached_tokens_total\",job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval])) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "New",
           "refId": "A",
           "range": true,
@@ -2209,7 +2209,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((increase({__name__=~\"tensorfold:prompt_tokens_cached_total|tensorfold_health:cached_tokens_total\",job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval])) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((increase({__name__=~\"tensorfold:prompt_tokens_cached_total|tensorfold_health:cached_tokens_total\",job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval])) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "From cache",
           "refId": "B",
           "range": true,
@@ -2222,7 +2222,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((increase(tensorfold:prompt_tokens_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]) unless on(job,instance,model,recipe,runtime) {__name__=~\"tensorfold:prompt_tokens_cached_total|tensorfold_health:cached_tokens_total\",job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((increase(tensorfold:prompt_tokens_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval]) unless on(job,instance,model,recipe,runtime) {__name__=~\"tensorfold:prompt_tokens_cached_total|tensorfold_health:cached_tokens_total\",job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "All tokens",
           "refId": "C",
           "range": true,
@@ -2319,7 +2319,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((((1 - tensorfold_health:pool_free_tokens{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} / (tensorfold_health:pool_tokens{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} > 0)) or on(job,instance,model,recipe,runtime) (1 - sum by (job,instance,model,recipe,runtime) (tensorfold:kv_pool_available_tokens{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) / (sum by (job,instance,model,recipe,runtime) (tensorfold:kv_pool_capacity_tokens{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) > 0))) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10))))",
+          "expr": "max((((1 - tensorfold_health:pool_free_tokens{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} / (tensorfold_health:pool_tokens{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} > 0)) or on(job,instance,model,recipe,runtime) (1 - sum by (job,instance,model,recipe,runtime) (tensorfold:kv_pool_available_tokens{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) / (sum by (job,instance,model,recipe,runtime) (tensorfold:kv_pool_capacity_tokens{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) > 0))) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10))))",
           "legendFormat": "Pool used",
           "refId": "A",
           "range": true,
@@ -2332,7 +2332,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((sum by (job,instance,model,recipe,runtime) (tensorfold:kv_pool_reclaimable_tokens{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) / (sum by (job,instance,model,recipe,runtime) (tensorfold:kv_pool_capacity_tokens{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) > 0)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((sum by (job,instance,model,recipe,runtime) (tensorfold:kv_pool_reclaimable_tokens{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) / (sum by (job,instance,model,recipe,runtime) (tensorfold:kv_pool_capacity_tokens{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) > 0)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "Reclaimable (prompt store)",
           "refId": "B",
           "range": true,
@@ -2467,7 +2467,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((tensorfold:prompt_cache_bytes{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((tensorfold:prompt_cache_bytes{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "Used",
           "refId": "A",
           "range": true,
@@ -2480,7 +2480,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((tensorfold:prompt_cache_budget_bytes{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((tensorfold:prompt_cache_budget_bytes{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "Budget",
           "refId": "B",
           "range": true,
@@ -2493,7 +2493,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((tensorfold:prompt_cache_states{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((tensorfold:prompt_cache_states{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "States",
           "refId": "C",
           "range": true,
@@ -2608,7 +2608,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((tensorfold:device_memory_bytes{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((tensorfold:device_memory_bytes{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "CUDA device",
           "refId": "A",
           "range": true,
@@ -2621,7 +2621,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((tensorfold:device_memory_peak_bytes{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((tensorfold:device_memory_peak_bytes{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "CUDA peak",
           "refId": "B",
           "range": true,
@@ -2634,7 +2634,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((tensorfold:pinned_memory_bytes{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((tensorfold:pinned_memory_bytes{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "CUDA pinned",
           "refId": "C",
           "range": true,
@@ -2647,7 +2647,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((tensorfold:process_resident_bytes{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((tensorfold:process_resident_bytes{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "Process RSS",
           "refId": "D",
           "range": true,
@@ -2756,7 +2756,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((1000 * rate({__name__=~\"tensorfold:request_decode_seconds_sum|tensorfold_health:decode_seconds_total\",job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) / (rate({__name__=~\"tensorfold:decode_rounds_total|tensorfold_health:rounds_total\",job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) > 0)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((1000 * rate({__name__=~\"tensorfold:request_decode_seconds_sum|tensorfold_health:decode_seconds_total\",job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) / (rate({__name__=~\"tensorfold:decode_rounds_total|tensorfold_health:rounds_total\",job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) > 0)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "Round",
           "refId": "A",
           "range": true,
@@ -2853,7 +2853,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((rate(tensorfold:mtp_accepted_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) / (rate(tensorfold:mtp_drafted_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) > 0)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
+          "expr": "max((rate(tensorfold:mtp_accepted_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) / (rate(tensorfold:mtp_drafted_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__rate_interval]) > 0)) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10)))",
           "legendFormat": "Accepted",
           "refId": "A",
           "range": true,
@@ -2949,7 +2949,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (reason) ((increase(tensorfold:request_refusals_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval])) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10))) > 0",
+          "expr": "sum by (reason) ((increase(tensorfold:request_refusals_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval])) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10))) > 0",
           "legendFormat": "Refused: {{reason}}",
           "refId": "A",
           "range": true,
@@ -2962,7 +2962,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (reason) ((increase(tensorfold:request_failures_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval])) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10))) > 0",
+          "expr": "sum by (reason) ((increase(tensorfold:request_failures_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval])) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10))) > 0",
           "legendFormat": "Failed: {{reason}}",
           "refId": "B",
           "range": true,
@@ -2975,7 +2975,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max((increase(tensorfold:restore_fallbacks_total{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval])) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10))) > 0",
+          "expr": "max((increase(tensorfold:restore_fallbacks_total{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}[$__interval])) and on(job,instance,model,recipe,runtime) (up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"} == 1 and (time() - timestamp(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\",instance=~\"$serving_host\"}) < 10))) > 0",
           "legendFormat": "Restore fallbacks",
           "refId": "C",
           "range": true,
@@ -3036,9 +3036,9 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "definition": "label_values(up{job=\"spark-inference\",platform=\"spark\"}, model)",
+        "definition": "label_values(up{job=\"spark-inference\",platform=~\"spark|k8s\"}, model)",
         "query": {
-          "query": "label_values(up{job=\"spark-inference\",platform=\"spark\"}, model)",
+          "query": "label_values(up{job=\"spark-inference\",platform=~\"spark|k8s\"}, model)",
           "refId": "model"
         },
         "includeAll": true,
@@ -3059,9 +3059,9 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "definition": "label_values(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\"}, recipe)",
+        "definition": "label_values(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\"}, recipe)",
         "query": {
-          "query": "label_values(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\"}, recipe)",
+          "query": "label_values(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\"}, recipe)",
           "refId": "recipe"
         },
         "includeAll": true,
@@ -3082,9 +3082,9 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "definition": "label_values(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\"}, instance)",
+        "definition": "label_values(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\"}, instance)",
         "query": {
-          "query": "label_values(up{job=\"spark-inference\",platform=\"spark\",model=~\"$model\",recipe=~\"$recipe\"}, instance)",
+          "query": "label_values(up{job=\"spark-inference\",platform=~\"spark|k8s\",model=~\"$model\",recipe=~\"$recipe\"}, instance)",
           "refId": "serving_host"
         },
         "includeAll": true,
