@@ -4,9 +4,11 @@
 # Mainline cppc_cpufreq without the ACPI CPPC Enable register patch leaves GB10
 # cores pinned near 1.38 GHz under load while scaling_cur_freq still reports
 # 3.9 GHz (requested, not delivered). Checks scaling_driver == cppc_cpufreq and
-# reads AMU cpuinfo_avg_freq on the highest-max-frequency policies; if the node
-# is idle under schedutil, runs a brief unprivileged restricted-PSA CPU spin
-# reusing the node's cached cni-ready-untaint image (zero new external pulls).
+# reads AMU cpuinfo_avg_freq on the highest-max-frequency policies; whenever the
+# initial reading is below threshold (typically an idle node under schedutil, or
+# a node stuck at its unpatched CPPC floor), runs a brief unprivileged
+# restricted-PSA CPU spin reusing the node's cached cni-ready-untaint image
+# (zero new external pulls).
 #
 # Non-arm64 nodes exit 0 immediately.
 set -Eeuo pipefail
@@ -55,8 +57,19 @@ read_sysfs() {
     printf '%s\n' "$val"
 }
 
+read_sysfs_line() {
+    local val
+    val="$(talosctl -n "$NODE_IP" read "$1" 2>/dev/null | tr '\r\n' '  ' | xargs)" || return 1
+    [[ -n "$val" ]] || return 1
+    printf '%s\n' "$val"
+}
+
 is_uint() {
     [[ "$1" =~ ^[0-9]+$ ]]
+}
+
+is_pos_int() {
+    [[ "$1" =~ ^[1-9][0-9]*$ ]]
 }
 
 # List cpufreq policy directories sorted numerically by policy index.
@@ -95,19 +108,23 @@ for i in "${!policies[@]}"; do
 done
 
 declare -a fast_policies=()
-slow_count=0
+declare -a slow_policies=()
 for i in "${!policies[@]}"; do
     if (( policy_max[i] == max_freq )); then
         fast_policies+=("${policies[$i]}")
     else
-        slow_count=$(( slow_count + 1 ))
+        slow_policies+=("${policies[$i]}")
     fi
 done
 
 if [[ -n "${CLOCK_MIN_KHZ:-}" ]]; then
-    is_uint "$CLOCK_MIN_KHZ" || { echo "invalid CLOCK_MIN_KHZ: $CLOCK_MIN_KHZ" >&2; exit 1; }
+    is_pos_int "$CLOCK_MIN_KHZ" || { echo "invalid CLOCK_MIN_KHZ (must be positive integer): $CLOCK_MIN_KHZ" >&2; exit 1; }
     min_khz="$CLOCK_MIN_KHZ"
 else
+    if ! is_pos_int "$MIN_PCT" || (( MIN_PCT > 100 )); then
+        echo "invalid CLOCK_MIN_PCT (must be 1..100): $MIN_PCT" >&2
+        exit 1
+    fi
     min_khz=$(( max_freq * MIN_PCT / 100 ))
 fi
 
@@ -150,15 +167,34 @@ if [[ -z "$probe_image" ]]; then
     exit 1
 fi
 
-# Without taskset (unset in Alpine BusyBox), spawn slow_count + 1 busy loops on
-# heterogeneous SoCs (e.g. 10 A725 + 10 X925 -> 11 workers) so at least one
-# highest-tier core is guaranteed saturated regardless of scheduler placement.
-if (( slow_count > 0 )); then
-    spin_workers=$(( slow_count + 1 ))
+# Count slower online CPUs from affected_cpus so shared-policy SoCs spawn
+# enough fallback workers when taskset is absent (unset in Alpine BusyBox),
+# ensuring at least one highest-tier core is saturated regardless of placement.
+slow_cpu_count=0
+for p in "${slow_policies[@]}"; do
+    cpus_str="$(read_sysfs_line "${CPUFREQ_ROOT}/${p}/affected_cpus" || true)"
+    if [[ -z "$cpus_str" ]]; then
+        printf 'unreadable affected_cpus for %s on %s\n' "$p" "$NODE_NAME" >&2
+        exit 1
+    fi
+    read -ra p_cpus <<<"$cpus_str"
+    slow_cpu_count=$(( slow_cpu_count + ${#p_cpus[@]} ))
+done
+
+fast_cpus_str="$(read_sysfs_line "${CPUFREQ_ROOT}/${fast_policies[0]}/affected_cpus" || true)"
+if [[ -z "$fast_cpus_str" ]]; then
+    printf 'unreadable affected_cpus for %s on %s\n' "${fast_policies[0]}" "$NODE_NAME" >&2
+    exit 1
+fi
+read -ra first_fast_cpus <<<"$fast_cpus_str"
+target_cpu="${first_fast_cpus[0]}"
+is_uint "$target_cpu" || { printf 'invalid target CPU from %s/affected_cpus: %s\n' "${fast_policies[0]}" "$fast_cpus_str" >&2; exit 1; }
+
+if (( slow_cpu_count > 0 )); then
+    spin_workers=$(( slow_cpu_count + 1 ))
 else
     spin_workers=2
 fi
-target_cpu="${fast_policies[0]#policy}"
 
 safe_node="${NODE_NAME//[^a-z0-9-]/-}"
 safe_node="${safe_node:0:32}"
@@ -173,7 +209,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-printf '  %s: idle delivered %s kHz on %s (< %s kHz); spinning brief load probe %s/%s...\n' \
+printf '  %s: initial delivered %s kHz on %s (< %s kHz); spinning brief load probe %s/%s...\n' \
     "$NODE_NAME" "$observed_khz" "$observed_policy" "$min_khz" "$PROBE_NS" "$probe_pod"
 
 # shellcheck disable=SC2016 # Variables expand inside the probe container shell.

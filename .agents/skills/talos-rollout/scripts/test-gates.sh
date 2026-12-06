@@ -359,8 +359,9 @@ grep -qxF -- '--reboot-mode=powercycle' "$TEST_DIR/dispatch.log" || fail 'worker
 ! UPGRADE_TEST_DIR="$TEST_DIR" TALOS_CONFIG_FILE="$TEST_DIR/talconfig-no-cp.yaml" \
     KUBECONFIG="$TEST_DIR/kubeconfig" TALOSCONFIG="$TEST_DIR/talosconfig" \
     PATH="$upgrade_path" \
-    "$TEST_DIR/fake-repo/scripts/talos/upgrade-node.sh" spark-1 >/dev/null 2>&1 \
+    "$TEST_DIR/fake-repo/scripts/talos/upgrade-node.sh" spark-1 >"$TEST_DIR/out" 2>&1 \
     || fail 'worker upgrade succeeded without any control-plane node'
+expect_out 'no control-plane nodes defined'
 echo 'ok: upgrade-node.sh keeps self-endpoint for control planes and routes worker upgrades through control-plane endpoints'
 
 # --- arm64 delivered-clock gate -----------------------------------------------
@@ -373,7 +374,7 @@ args="$*"
 case "$args" in
     'get node '*' -o jsonpath={.status.nodeInfo.architecture}')
         cat "$d/arch" ;;
-    '-n kube-system get pods -l app.kubernetes.io/name=cni-ready-untaint '*)
+    '-n kube-system get pods -l app.kubernetes.io/name=cni-ready-untaint --field-selector spec.nodeName=spark-1 -o json')
         cat "$d/untaint-pods.json" ;;
     'create -f -')
         cat > "$d/created-pod.json"
@@ -401,6 +402,9 @@ case "$1" in
             */policy0/scaling_driver) cat "$d/driver" ;;
             */policy0/cpuinfo_max_freq|*/policy10/cpuinfo_max_freq) printf '2808000\n' ;;
             */policy19/cpuinfo_max_freq) printf '3900000\n' ;;
+            */policy0/affected_cpus) printf '0 1 2 3\n' ;;
+            */policy10/affected_cpus) printf '10 11\n' ;;
+            */policy19/affected_cpus) printf '18 19\n' ;;
             */policy19/cpuinfo_avg_freq)
                 if [[ -e "$d/probe-running" ]]; then
                     cat "$d/avg-loaded"
@@ -448,21 +452,50 @@ run_clock spark-1 || { cat "$TEST_DIR/out" >&2; fail 'already-boosted arm64 node
 [[ ! -e "$TEST_DIR/clock-state/created-pod.json" ]] || fail 'probe pod created when node was already boosted'
 expect_out 'no probe load needed'
 
+# Reject zero CLOCK_MIN_KHZ and out-of-range CLOCK_MIN_PCT.
+! CLOCK_MIN_KHZ=0 run_clock spark-1 || fail 'CLOCK_MIN_KHZ=0 passed'
+expect_out 'invalid CLOCK_MIN_KHZ'
+! CLOCK_MIN_PCT=0 run_clock spark-1 || fail 'CLOCK_MIN_PCT=0 passed'
+expect_out 'invalid CLOCK_MIN_PCT'
+
 # Idle under schedutil spawns restricted probe pod reusing cached cni-ready-untaint image, passes under load, and cleans up.
 printf '1200000\n' > "$TEST_DIR/clock-state/avg-idle"
 printf '3880000\n' > "$TEST_DIR/clock-state/avg-loaded"
 run_clock spark-1 || { cat "$TEST_DIR/out" >&2; fail 'healthy idle arm64 node failed after probe load'; }
 [[ -e "$TEST_DIR/clock-state/created-pod.json" ]] || fail 'expected probe pod for idle arm64 node'
 [[ -e "$TEST_DIR/clock-state/probe-deleted" ]] || fail 'probe pod was not deleted after pass'
-[[ "$(jq -r '.spec.containers[0].image' "$TEST_DIR/clock-state/created-pod.json")" == 'docker.io/alpine/k8s:1.37.3' ]] \
+pod_json="$TEST_DIR/clock-state/created-pod.json"
+[[ "$(jq -r '.spec.containers[0].image' "$pod_json")" == 'docker.io/alpine/k8s:1.37.3' ]] \
     || fail 'probe pod did not reuse cni-ready-untaint image'
-[[ "$(jq -r '.spec.securityContext.runAsNonRoot' "$TEST_DIR/clock-state/created-pod.json")" == 'true' ]] \
+[[ "$(jq -r '.spec.automountServiceAccountToken' "$pod_json")" == 'false' ]] \
+    || fail 'probe pod missing automountServiceAccountToken=false'
+[[ "$(jq -r '.spec.nodeSelector["kubernetes.io/hostname"]' "$pod_json")" == 'spark-1' ]] \
+    || fail 'probe pod missing nodeSelector for spark-1'
+[[ "$(jq -r '.spec.securityContext.runAsNonRoot' "$pod_json")" == 'true' ]] \
     || fail 'probe pod missing runAsNonRoot'
-[[ "$(jq -r '.spec.containers[0].securityContext.readOnlyRootFilesystem' "$TEST_DIR/clock-state/created-pod.json")" == 'true' ]] \
+[[ "$(jq -r '.spec.securityContext.seccompProfile.type' "$pod_json")" == 'RuntimeDefault' ]] \
+    || fail 'probe pod missing seccompProfile RuntimeDefault'
+[[ "$(jq -r '.spec.containers[0].securityContext.allowPrivilegeEscalation' "$pod_json")" == 'false' ]] \
+    || fail 'probe pod missing allowPrivilegeEscalation=false'
+[[ "$(jq -r '.spec.containers[0].securityContext.readOnlyRootFilesystem' "$pod_json")" == 'true' ]] \
     || fail 'probe pod missing readOnlyRootFilesystem'
-jq -r '.spec.containers[0].command[2]' "$TEST_DIR/clock-state/created-pod.json" | sh -n \
+[[ "$(jq -rc '.spec.containers[0].securityContext.capabilities.drop' "$pod_json")" == '["ALL"]' ]] \
+    || fail 'probe pod missing capabilities.drop=[ALL]'
+# Shared slow policies (4 + 2 = 6 CPUs -> 7 fallback workers) and first online CPU from policy19 affected_cpus (18).
+[[ "$(jq -r '.spec.containers[0].command[4]' "$pod_json")" == '18' ]] \
+    || fail "probe pod did not read target_cpu from affected_cpus: $(jq -r '.spec.containers[0].command[4]' "$pod_json")"
+[[ "$(jq -r '.spec.containers[0].command[5]' "$pod_json")" == '7' ]] \
+    || fail "probe pod did not size spin_workers from affected_cpus: $(jq -r '.spec.containers[0].command[5]' "$pod_json")"
+jq -r '.spec.containers[0].command[2]' "$pod_json" | sh -n \
     || fail 'probe pod /bin/sh snippet failed syntax check'
 expect_out 'delivered 3880000 kHz on policy19 under load'
+
+# Probe pod failing to reach Running exits non-zero and still deletes the pod.
+touch "$TEST_DIR/clock-state/wait-fail"
+! run_clock spark-1 || fail 'wait-fail probe pod passed'
+rm -f "$TEST_DIR/clock-state/wait-fail"
+[[ -e "$TEST_DIR/clock-state/probe-deleted" ]] || fail 'probe pod was not deleted after wait failure'
+expect_out 'did not reach Running'
 
 # Unpatched CPPC stuck at ~1.375 GHz under load fails (even though scaling_cur_freq reads 3.9 GHz) and cleans up.
 printf '1375207\n' > "$TEST_DIR/clock-state/avg-loaded"
