@@ -27,7 +27,7 @@ kubectl -n inference create secret generic tensorfold-api-keys \
   > kubernetes/apps/inference/ingress/app/secret-api-keys.sops.yaml
 ```
 
-Once `secret-api-keys.sops.yaml` is encrypted (or applied out-of-band), uncomment both `./secret-api-keys.sops.yaml` and `./podmonitor.yaml` together in [kustomization.yaml](../../../kubernetes/apps/inference/ingress/app/kustomization.yaml). Rank 0 mounts `keys` via `subPath: keys` with `defaultMode: 0400` so TensorFold's `O_NOFOLLOW` and mode check pass; key rotation requires restarting the `LeaderWorkerSet` until symlink-safe `SIGHUP` reload is added in `kelchm/spark-inference`.
+When committing the encrypted `secret-api-keys.sops.yaml`, uncomment both `./secret-api-keys.sops.yaml` and `./podmonitor.yaml` together in [kustomization.yaml](../../../kubernetes/apps/inference/ingress/app/kustomization.yaml); if applying `Secret/tensorfold-api-keys` out-of-band without committing that file, uncomment only `./podmonitor.yaml` so Kustomize does not reference a missing file. Rank 0 mounts `keys` via `subPath: keys` with `defaultMode: 0400` so TensorFold's `O_NOFOLLOW` and mode check pass; key rotation requires restarting the `LeaderWorkerSet` until symlink-safe `SIGHUP` reload is added in `kelchm/spark-inference`.
 
 ## Launch and clean stop
 
