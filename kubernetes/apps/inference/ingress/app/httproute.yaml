@@ -1,0 +1,45 @@
+---
+# Exposes only explicit OpenAI/Anthropic-compatible /v1 inference endpoints of
+# TensorFold over gateway-admin (LAN, Hermes via `Hermes to MCPHub`, and
+# NetBird). /v1/metrics, /v1/load, /v1/tokenize, /metrics, /health, and the
+# built-in dashboard stay internal-only. Client authentication is enforced by
+# TensorFold's --api-key-file.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: ai
+spec:
+  hostnames:
+    - ai.home.kelch.io
+  parentRefs:
+    - name: gateway-admin
+      namespace: network
+      sectionName: https
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /v1/models
+        - path:
+            type: Exact
+            value: /v1/chat/completions
+        - path:
+            type: Exact
+            value: /v1/completions
+        - path:
+            type: PathPrefix
+            value: /v1/responses
+        - path:
+            type: Exact
+            value: /v1/messages
+        - path:
+            type: Exact
+            value: /v1/embeddings
+      # Disable request/backend timeouts for multi-minute 1M-context cold
+      # prefills and long-lived SSE streams.
+      timeouts:
+        request: 0s
+        backendRequest: 0s
+      backendRefs:
+        - name: tensorfold
+          port: 8888

@@ -1,0 +1,11 @@
+---
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ./service.yaml
+  - ./httproute.yaml
+  # Enable both entries together once secret-api-keys.sops.yaml is provisioned
+  # during #1722 bring-up. VictoriaMetrics operator's LoadKeyFromSecret ignores
+  # SecretKeySelector.optional and reports fetch errors if the Secret is absent.
+  # - ./secret-api-keys.sops.yaml
+  # - ./podmonitor.yaml
