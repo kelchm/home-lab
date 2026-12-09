@@ -42,7 +42,7 @@ A missing version marker with nonempty state, scratch or output is refused. The 
 
 ## Verification
 
-The focused harness executes the actual inline Compose command in the exact pinned image, with generated ZIPs, local read-only source, `--network none`, UID/GID 1026:100, dropped capabilities, read-only root and tmpfs token/config paths. Only the clock and selected I/O failures are injected. CI runs it in the Synology job. Local use against an existing Docker/Colima context whose daemon shares the checkout at the same path (for example `colima` or `colima-tf-build`, without creating a dedicated profile):
+The focused harness executes the actual inline Compose command in the exact pinned image, with generated ZIPs, local read-only source, `--network none`, UID/GID 1026:100, dropped capabilities, read-only root and tmpfs token/config paths. Only the clock and selected I/O failures are injected. CI runs it in the Synology job. Local use against an existing Docker/Colima context whose daemon shares the checkout at the same path (for example the default `colima` context, without creating a dedicated profile):
 
 ```sh
 python3 scripts/ci/test-google-photos-takeout.py --context <context>

@@ -41,8 +41,8 @@ Operate on one node at a time. Do not continue until etcd has quorum, every Kube
 
 ## Local Docker and Colima
 
-Reuse an existing Colima context (`DOCKER_CONTEXT=colima-tf-build` or the default `colima` context) instead of creating ad-hoc one-off `colima start --profile ...` VMs for tests or builds.
+Use the default `colima` (or active local Docker) context for general `home-lab` tests and drills instead of creating ad-hoc one-off `colima start --profile ...` VMs or piggybacking on `colima-tf-build`.
 
 If a disposable Colima profile is genuinely required, tear it down with `colima delete -p <profile> --data`. Running `colima delete` without `--data` leaves the Lima `datadisk` orphaned under `~/.colima/_lima/_disks/`.
 
-Keep `colima-tf-build` bounded: remove ad-hoc experimental tags and stopped containers when done, configure `docker.builder.gc` with an explicit `maxUsedSpace` policy in `~/.colima/tf-build/colima.yaml` so BuildKit cache stays capped, and run `colima ssh -p tf-build -- sudo fstrim -v /mnt/lima-colima-tf-build` after pruning because the Lima ext4 data volume mounts without `discard`.
+`colima-tf-build` (`DOCKER_CONTEXT=colima-tf-build`) is reserved for heavy TensorFold `linux/arm64` builds. Keep it bounded: remove ad-hoc experimental tags and stopped containers when done, configure `docker.builder.gc` with an explicit `maxUsedSpace` policy in `~/.colima/tf-build/colima.yaml` so BuildKit cache stays capped, and run `colima ssh -p tf-build -- sudo fstrim -v /mnt/lima-colima-tf-build` after pruning because the Lima ext4 data volume mounts without `discard`.
