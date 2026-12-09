@@ -792,7 +792,7 @@ Storage cleanup is separate from selecting a model. The owner's condition that d
 The workstation's `tf-build` Colima profile is the shared `linux/arm64` build daemon for local Spark image and binary rebuilds (`DOCKER_CONTEXT=colima-tf-build`). [`build-qwen-image.sh`](build-qwen-image.sh) and [`build-deepseek-image.sh`](build-deepseek-image.sh) remove their temporary `home-lab-*-candidate` tags on exit, and current GLM-5.3-Flash release images are built in CI by `kelchm/spark-inference`. Ad-hoc local builds (such as experimental `tensorfold-dev` tags), exited containers, and BuildKit cache layers still accumulate inside the VM unless maintained:
 
 - Remove superseded experimental tags and stopped containers once an experiment finishes, and avoid spinning up one-off Colima profiles for builds or tests (when a disposable profile is retired, always pass `--data` to `colima delete -p <profile> --data`).
-- Configure `docker.builder.gc` with an explicit `maxUsedSpace` policy in `~/.colima/tf-build/colima.yaml`; with `docker: {}`, BuildKit defaults its GC ceiling to over 100 GiB on the 140 GiB VM disk.
+- Configure `docker.builder.gc` with an explicit `maxUsedSpace` policy in `~/.colima/tf-build/colima.yaml`; do not rely on the default GC ceiling under `docker: {}`, which varies by Docker/BuildKit version and disk size (observed at 102.4 GiB on Docker 29.5.2 with the 140 GiB VM disk).
 - Colima mounts `/mnt/lima-colima-tf-build` without `discard`, so pruning inside Docker does not shrink the host APFS sparse `datadisk` until you run `colima ssh -p tf-build -- sudo fstrim -v /mnt/lima-colima-tf-build`.
 
 ## Operate and roll back

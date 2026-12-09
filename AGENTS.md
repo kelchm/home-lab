@@ -45,4 +45,4 @@ Reuse an existing Colima context (`DOCKER_CONTEXT=colima-tf-build` or the defaul
 
 If a disposable Colima profile is genuinely required, tear it down with `colima delete -p <profile> --data`. Running `colima delete` without `--data` leaves the Lima `datadisk` orphaned under `~/.colima/_lima/_disks/`.
 
-Keep `colima-tf-build` bounded: remove ad-hoc experimental tags and stopped containers when done, configure `docker.builder.gc` in `~/.colima/tf-build/colima.yaml` so BuildKit cache stays capped, and run `colima ssh -p tf-build -- sudo fstrim -v /mnt/lima-colima-tf-build` after pruning because the Lima ext4 data volume mounts without `discard`.
+Keep `colima-tf-build` bounded: remove ad-hoc experimental tags and stopped containers when done, configure `docker.builder.gc` with an explicit `maxUsedSpace` policy in `~/.colima/tf-build/colima.yaml` so BuildKit cache stays capped, and run `colima ssh -p tf-build -- sudo fstrim -v /mnt/lima-colima-tf-build` after pruning because the Lima ext4 data volume mounts without `discard`.

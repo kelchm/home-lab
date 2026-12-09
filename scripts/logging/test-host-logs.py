@@ -402,6 +402,8 @@ def test_task_logs(routes, fb_image, vl_image, memory, base):
                         break
                     time.sleep(2)
             except SystemExit as error:
+                if isinstance(error.code, int):
+                    raise
                 failures = [str(error)]
             if failures:
                 print(docker('logs', f'{net}-fb').stderr[-3000:], file=sys.stderr)
@@ -777,6 +779,8 @@ def test_nas(routes, vl_image):
             if 'journal.db' not in state or 'storage' not in state:
                 failures.append(f'state volume holds {state}')
         except SystemExit as error:
+            if isinstance(error.code, int):
+                raise
             failures = [str(error)]
             want = {}
         if failures:
