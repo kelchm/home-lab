@@ -142,6 +142,9 @@ spec:
       analytics:
         check_for_updates: false
         reporting_enabled: false
+      plugins:
+        # Keep the Assistant onboarding app out of automatic plugin installs.
+        disable_plugins: grafana-assistantonboarding-app
       log:
         mode: console
       log.console:
