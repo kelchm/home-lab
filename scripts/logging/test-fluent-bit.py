@@ -10,6 +10,7 @@ one pinned in the HelmRelease.
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -107,9 +108,9 @@ def run(work):
     docker = ['docker']
     # Run as the invoking user so the temporary directory stays removable.
     user = ['--user', f'{os.getuid()}:{os.getgid()}']
-    for n in (net, f'{net}-2'):
-        subprocess.run(docker + ['network', 'create', n], check=True, capture_output=True)
     try:
+        for n in (net, f'{net}-2'):
+            subprocess.run(docker + ['network', 'create', n], check=True, capture_output=True)
         subprocess.run(docker + ['run', '-d', '--rm', *user, '--name', f'{net}-capture', '--network', net, '--network-alias', 'capture',
                                  '-v', f'{ROOT}/scripts/logging/otlp-capture.py:/capture.py:ro', '-v', f'{work}:/work',
                                  PYTHON_IMAGE, 'python', '/capture.py', '/work/wire.jsonl'], check=True, capture_output=True)
@@ -138,7 +139,7 @@ def run(work):
         return [json.loads(line) for line in wire.open()] if wire.exists() else [], logs.stdout + logs.stderr
     finally:
         for name in ('fb', 'capture', 'send'):
-            subprocess.run(docker + ['rm', '-f', f'{net}-{name}'], capture_output=True)
+            subprocess.run(docker + ['rm', '-fv', f'{net}-{name}'], capture_output=True)
         for n in (net, f'{net}-2'):
             subprocess.run(docker + ['network', 'rm', n], capture_output=True)
 
@@ -224,4 +225,5 @@ def main():
 
 
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     main()

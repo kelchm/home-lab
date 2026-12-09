@@ -15,6 +15,7 @@ import datetime
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -93,8 +94,8 @@ def run(work):
     net = f'fbevents-{uuid.uuid4().hex[:8]}'
     docker = ['docker']
     user = ['--user', f'{os.getuid()}:{os.getgid()}']
-    subprocess.run(docker + ['network', 'create', net], check=True, stdout=subprocess.DEVNULL)
     try:
+        subprocess.run(docker + ['network', 'create', net], check=True, stdout=subprocess.DEVNULL)
         subprocess.run(docker + ['run', '-d', '--rm', *user, '--name', f'{net}-capture', '--network', net, '--network-alias', 'capture',
                                  '-v', f'{ROOT}/scripts/logging/otlp-capture.py:/capture.py:ro', '-v', f'{work}:/work',
                                  PYTHON_IMAGE, 'python', '/capture.py', '/work/wire.jsonl'], check=True, stdout=subprocess.DEVNULL)
@@ -123,7 +124,7 @@ def run(work):
         return rows, seen, logs.stdout + logs.stderr
     finally:
         for name in ('fb', 'api', 'capture'):
-            subprocess.run(docker + ['rm', '-f', f'{net}-{name}'], capture_output=True)
+            subprocess.run(docker + ['rm', '-fv', f'{net}-{name}'], capture_output=True)
         subprocess.run(docker + ['network', 'rm', net], capture_output=True)
 
 
@@ -205,4 +206,5 @@ def main():
 
 
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     main()

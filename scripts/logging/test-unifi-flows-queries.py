@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -154,8 +155,8 @@ def main():
     if base:
         return check(base)
     name = f'unifi-flows-{uuid.uuid4().hex[:8]}'
-    subprocess.run(['docker', 'run', '-d', '--rm', '--name', name, '-p', '127.0.0.1::9428', VL_IMAGE, '-retentionPeriod=100y'], check=True, capture_output=True)
     try:
+        subprocess.run(['docker', 'run', '-d', '--rm', '--name', name, '-p', '127.0.0.1::9428', VL_IMAGE, '-retentionPeriod=100y'], check=True, capture_output=True)
         port = subprocess.run(['docker', 'port', name, '9428/tcp'], check=True, capture_output=True, text=True).stdout.split(':')[-1].strip()
         base = f'http://127.0.0.1:{port}'
         deadline = time.time() + 30
@@ -168,8 +169,9 @@ def main():
                 time.sleep(0.5)
         check(base)
     finally:
-        subprocess.run(['docker', 'rm', '-f', name], check=False, capture_output=True)
+        subprocess.run(['docker', 'rm', '-fv', name], check=False, capture_output=True)
 
 
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     sys.exit(main())

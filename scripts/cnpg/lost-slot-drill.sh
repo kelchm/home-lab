@@ -46,6 +46,8 @@ cleanup() {
     rm -rf "${work}"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 trap 'printf "FAIL at line %s: %s\n" "${LINENO}" "${BASH_COMMAND}" >&2' ERR
 
 say() { printf '\n== %s\n' "$*"; }
