@@ -5,7 +5,7 @@ name: monitoring-gpu
 
 services:
   gpu-exporter:
-    image: docker.io/utkuozdemir/nvidia_gpu_exporter:2.1.0@sha256:3d5e7a9fbd43165f86a317845debeb686fdd3a0fa3950d37bc0a75e352269d6f
+    image: docker.io/utkuozdemir/nvidia_gpu_exporter:2.2.0@sha256:f15ad30a2f0176bfe4a16f1218c9a4a1e42fbf962ed701b0ad7b1250148ef5f9
     user: "65534:65534"
     network_mode: host
     read_only: true
