@@ -1,6 +1,6 @@
 # Hermes Agent
 
-`hermes-1` is the first persistent application guest on `pve-sbx`. It runs the official Hermes Agent container with its web dashboard available to LAN clients over HTTPS. Caddy terminates TLS on the VM; neither the dashboard nor the OpenAI-compatible API depends on Kubernetes ingress.
+`hermes-1` is the first persistent application guest on `pve-sbx`. The Hermes Agent gateway serves its Webapp on loopback. Caddy terminates TLS on the VM and makes the Webapp available to LAN clients.
 
 This directory is the source for the application deployment and its operating record. The PVE VM was provisioned manually for this first workload; whether PVE guests should be declared in IaC is undecided ([#1511](https://github.com/kelchm/home-lab/issues/1511)).
 
@@ -10,8 +10,8 @@ This directory is the source for the application deployment and its operating re
 | Node | `pve-sbx-1` initially; migratable |
 | Address | `10.32.21.100/24` on VLAN 21 |
 | Guest | Debian 13 genericcloud, 2 vCPU, 4 GiB RAM, 32 GiB `local-lvm` |
-| Dashboard | `https://hermes.home.kelch.io` |
-| Dashboard backend | `http://127.0.0.1:9119` in the guest |
+| Webapp | `https://hermes.home.kelch.io` |
+| Webapp listener | `http://127.0.0.1:9119` in the guest |
 | API | `http://127.0.0.1:8642` in the guest; not exposed to the LAN |
 | MCPHub Hacker News | `https://mcphub.home.kelch.io/mcp/hacker-news` through the existing TCP 443 allow |
 | State | `/srv/hermes` in the guest, mounted at `/opt/data` in the container |
@@ -42,9 +42,9 @@ The former `/srv/hermes/profiles/flatrate` state is preserved at `/srv/retired-h
 
 The Discord application and the MCPHub `flatrate-discord` principal were left intact for the standalone bot migration. Do not restore or start the Hermes profile while the replacement uses the same Discord application.
 
-## Dashboard access
+## Webapp access
 
-Hermes Desktop for macOS and compatible native clients connect to the canonical HTTPS dashboard through Hermes's server-mediated native PKCE flow, while Safari on iOS uses the same authenticated web UI. Kanidm therefore needs the dashboard's `/auth/callback` redirect rather than a native-client redirect URI. The dashboard offers Kanidm through a public PKCE client and retains the local password provider for break-glass access. UniFi local DNS resolves `hermes.home.kelch.io` directly to the VM at `10.32.21.100`.
+Hermes Desktop for macOS and compatible native clients connect to the canonical HTTPS Webapp through Hermes's server-mediated native PKCE flow. Safari on iOS uses the same authenticated web UI. The Kanidm client registers `https://hermes.home.kelch.io/auth/callback`. Hermes 1.0 reads the OAuth provider from `dashboard.oauth` and the local password provider from the existing `HERMES_DASHBOARD_BASIC_AUTH_*` values. The managed `webapp.public_url` makes the listener require sign-in behind Caddy. UniFi local DNS resolves `hermes.home.kelch.io` directly to the VM at `10.32.21.100`.
 
 Kanidm and local-password sessions are distinct authentication principals: daily Kanidm sessions use the Kanidm subject UUID, while the break-glass principal is `basic:kelchm`. They are not separate Hermes tenants; conversations, projects, memory, credentials, and dashboard preferences belong to this single instance. Browser-controller authorization remains scoped to the principal that registered a controller session.
 
@@ -85,6 +85,17 @@ Stage this directory at `/opt/hermes` on the guest, keeping `managed/` root-owne
 ```sh
 ssh kelchm@hermes.home.kelch.io 'sudo install -d -o 1000 -g 1000 -m 0750 /srv/caddy/data /srv/caddy/config && sudo chown -R 1000:1000 /srv/caddy/data /srv/caddy/config && cd /opt/hermes && sudo docker compose pull hermes && sudo docker compose build --pull caddy && sudo docker compose up -d --force-recreate'
 ```
+
+### Deploy Hermes configuration
+
+For a Hermes-only change, save the deployed `compose.yaml` and `managed/config.yaml`, then stage both files from the merged commit with their existing owners and modes. With the pinned image present on the guest, run this from `/opt/hermes`:
+
+```sh
+sudo docker compose config --quiet
+sudo docker compose up -d --no-deps --no-build --pull never --force-recreate hermes
+```
+
+Check HTTPS at `/api/status`, the loopback Webapp and API listeners, both sign-in providers, and an authenticated model turn. For a backend cutover, verify the Kanidm callback and a fresh Webapp chat. To roll back, restore both saved files and use the same Hermes-only command.
 
 ### Recreate only Caddy from its running image
 

@@ -20,8 +20,14 @@ mcp_servers:
     timeout: 120
     trust: untrusted
 
-dashboard:
+webapp:
+  enabled: true
+  host: 127.0.0.1
+  port: 9119
   public_url: https://hermes.home.kelch.io
+
+# The gateway Webapp uses the dashboard authentication providers.
+dashboard:
   oauth:
     provider: self-hosted
     self_hosted:
