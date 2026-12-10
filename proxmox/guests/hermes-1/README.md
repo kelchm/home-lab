@@ -22,7 +22,7 @@ The VM uses the official Debian 13 genericcloud image with SHA-512 `184761b0dad0
 
 ## Configuration
 
-Hermes configuration has two owners. [`managed/config.yaml`](managed/config.yaml) is mounted read-only at `/etc/hermes-managed` and named by `HERMES_MANAGED_DIR`, which makes it Hermes's managed layer: its keys override the user file and cannot be changed from the dashboard, Telegram, or `hermes config set`. It holds what the deployment depends on: the model endpoint and its prompt guidance, the MCPHub connection, dashboard sign-in, and gateway streaming. Everything else is Hermes's own state in `/srv/hermes/config.yaml`, covered by VM backups and not kept in Git: the theme, reasoning level, Telegram DM topics, and the schema migrations Hermes applies on upgrade. The managed layer settles ownership; it is not a security boundary. Hermes loads `/srv/hermes/.env` over the container environment, so anything that can write that file, including the agent's terminal tool, can repoint `HERMES_MANAGED_DIR` and lift the pins. `hermes doctor` reports the resolved directory. MCPHub's principal authorization, not this file, keeps the Hacker News connection away from the `browser` group.
+Hermes configuration has two owners. [`managed/config.yaml`](managed/config.yaml) is mounted read-only at `/etc/hermes-managed` and named by `HERMES_MANAGED_DIR`, which makes it Hermes's managed layer: its keys override the user file and cannot be changed from the dashboard, Telegram, or `hermes config set`. It holds what the deployment depends on: the model endpoint and its prompt guidance, the MCPHub connection, the Webapp listener and sign-in, and gateway streaming. Everything else is Hermes's own state in `/srv/hermes/config.yaml`, covered by VM backups and not kept in Git: the theme, reasoning level, Telegram DM topics, and the schema migrations Hermes applies on upgrade. The managed layer settles ownership; it is not a security boundary. Hermes loads `/srv/hermes/.env` over the container environment, so anything that can write that file, including the agent's terminal tool, can repoint `HERMES_MANAGED_DIR` and lift the pins. `hermes doctor` reports the resolved directory. MCPHub's principal authorization, not this file, keeps the Hacker News connection away from the `browser` group.
 
 Hermes uses the Sparks' OpenAI-compatible endpoint on `spark-1:8888` under the fixed model name `spark`. The Sparks serve one model at a time and answer any requested name with it. Hermes reads the context window from the endpoint's `/v1/models`, which lists only the served model, and sends the configured reasoning level as-is for the server to map onto the model's own levels, with no output cap. Switching Spark profiles therefore needs no Hermes change. Hermes also picks some behaviour by model family, which `spark` doesn't name. The managed file switches on the two prompt blocks that every family the Sparks have served would get: `tool_use_enforcement` and `execution_guidance`. Two family choices are still lost: the edit-format hint in coding sessions, and the advice Hermes adds when a long reasoning phase loses its connection. With `spark` and default timeout settings, local streaming uses a 900-second stale threshold and the non-stream stale detector is disabled; separate request deadlines still apply. Recognized model names can select different stale thresholds. Scheduled jobs should leave their model unpinned so they follow this default. spark-1's firewall admits this guest on port 8888; see the [SparkRun README](../../../sparks/inference/sparkrun/README.md).
 
@@ -45,6 +45,8 @@ The Discord application and the MCPHub `flatrate-discord` principal were left in
 ## Webapp access
 
 Hermes Desktop for macOS and compatible native clients connect to the canonical HTTPS Webapp through Hermes's server-mediated native PKCE flow. Safari on iOS uses the same authenticated web UI. The Kanidm client registers `https://hermes.home.kelch.io/auth/callback`. Hermes 1.0 reads the OAuth provider from `dashboard.oauth` and the local password provider from the existing `HERMES_DASHBOARD_BASIC_AUTH_*` values. The managed `webapp.public_url` makes the listener require sign-in behind Caddy. UniFi local DNS resolves `hermes.home.kelch.io` directly to the VM at `10.32.21.100`.
+
+After the Dashboard-to-Webapp cutover, existing browser and Hermes Desktop clients need to sign in once to establish a Webapp session.
 
 Kanidm and local-password sessions are distinct authentication principals: daily Kanidm sessions use the Kanidm subject UUID, while the break-glass principal is `basic:kelchm`. They are not separate Hermes tenants; conversations, projects, memory, credentials, and dashboard preferences belong to this single instance. Browser-controller authorization remains scoped to the principal that registered a controller session.
 
@@ -88,14 +90,16 @@ ssh kelchm@hermes.home.kelch.io 'sudo install -d -o 1000 -g 1000 -m 0750 /srv/ca
 
 ### Deploy Hermes configuration
 
-For a Hermes-only change, save the deployed `compose.yaml` and `managed/config.yaml`, then stage both files from the merged commit with their existing owners and modes. With the pinned image present on the guest, run this from `/opt/hermes`:
+For a Hermes-only change, save the deployed `compose.yaml` and `managed/config.yaml` together in a backup directory under `/opt/hermes`, outside the bind-mounted `managed/` directory. Stage both files from the merged commit with their existing owners and modes. With the pinned image present on the guest, run this from `/opt/hermes`:
 
 ```sh
 sudo docker compose config --quiet
 sudo docker compose up -d --no-deps --no-build --pull never --force-recreate hermes
 ```
 
-Check HTTPS at `/api/status`, the loopback Webapp and API listeners, both sign-in providers, and an authenticated model turn. For a backend cutover, verify the Kanidm callback and a fresh Webapp chat. To roll back, restore both saved files and use the same Hermes-only command.
+During startup, HTTPS `/api/status` can return `503 gateway_not_ready`. Wait for HTTP 200 with `auth_required: true` and the `basic` and `self-hosted` providers. Confirm the Webapp and API are listening on `127.0.0.1:9119` and `127.0.0.1:8642`, then check an authenticated model turn. For a backend cutover, verify the Kanidm callback and a fresh Webapp chat.
+
+Roll back if Hermes logs `Webapp unavailable:` or starts without the `127.0.0.1:9119` listener. Restore both saved files before running the same Hermes-only command, so exactly one service claims port 9119. Keep `/srv/hermes` in place during rollback.
 
 ### Recreate only Caddy from its running image
 
