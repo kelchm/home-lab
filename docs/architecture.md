@@ -341,6 +341,19 @@ The other identity decades stay unallocated here. The PVE hosts trunk VLAN 21 to
 
 DHCP and IPv6 are disabled on this network. Its VMs are single-homed VLAN-local endpoints and therefore sit outside the cross-VLAN system identity rule. VLAN 19 has its own UniFi zone: it can reach the gateway and Internet for coordination, and reaches Internal only through per-source allow rules whose generated reverse rules accept only established and related traffic. UniFi evaluates the BGP-routed `10.32.130.0/24` and `10.32.140.0/24` paths through the Internal transition for this custom source zone, so an allow toward a VIP must name that exact prefix or address. The Tailscale router VMs `.101/.102` were destroyed on 2026-10-28; their two UniFi forward policies and generated returns were removed on 2026-10-29 under #1069. Main cannot reach `.103` or `.104` directly; manage each through its hosting PVE node's guest agent (`sudo qm guest exec 103 -- hostname` on `pve-sbx-1` was verified October 27, and `sudo qm guest exec 104 -- netbird status` on `pve-sbx-2` on November 8). The two routing peers `.103` and `.104` are the only routed remote path, using NetBird, Matt's selected replacement for Tailscale; #625 qualified it and closed by owner decision, leaving the remaining checks to normal use. Separate UniFi policies permit only TCP 443 to `10.32.140.1` (household services) and `10.32.130.1` (admin HTTPS). NetBird advertises those two `/32` resources, whose HTTPS policies retain the Main-network posture exclusion, plus the existing gateway resolver at `10.32.30.1/32`. See the [NetBird runbook](runbooks/netbird-remote-access.md) for the applied extension and Matt's accepted remote iPhone login and dashboard check.
 
+**Main VLAN (10):**
+
+```text
+10.32.10.1        gateway-main               Router interface
+10.32.10.5        athena                     Synology 10GbE Main interface (DHCP reservation + local DNS)
+10.32.10.10-.19   Macs                       .10 hyperion, .11 persephone
+10.32.10.20-.29   Fleet laptops              .20 talaria, .21 thinkpad, .22 motile
+10.32.10.30-.39   Handhelds / cyberdecks     .30 hackberry, .31 uconsole
+10.32.10.100-.254 DHCP                       Dynamic scope
+```
+
+Main uses decade blocks below its `.100–.254` DHCP pool for reserved client classes (`<host>.home.kelch.io` local DNS records live on each UniFi client record); see [`network/unifi/README.md`](../network/unifi/README.md#dns-and-fixed-ip-assignments) for applied reservation state and the `Hyperion` Network List.
+
 ## LB Pool Allocation
 
 LB pools are **not** VLAN inhabitants — they're routed prefixes. Cilium IPAM hands out IPs from a pool; Cilium BGP advertises each allocated VIP as a /32 to UniFi with the speakers' node IPs as next-hops. A pool's main job is firewall scoping: each pool maps to a policy class.
