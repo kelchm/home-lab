@@ -11,7 +11,7 @@ spec:
   chart:
     spec:
       chart: victoria-metrics-k8s-stack
-      version: 0.99.1
+      version: 0.100.0
       sourceRef:
         kind: HelmRepository
         name: victoriametrics
@@ -73,12 +73,13 @@ spec:
       enabled: true
       podAnnotations:
         resource.opentelemetry.io/service.name: prometheus-node-exporter
-      # Restate the chart's two filesystem-exclude defaults and disable cpufreq:
-      # on GB10 DGX Sparks the cpufreq collector never returns and stalls every
-      # scrape (sparks/monitoring/README.md).
-      extraArgs:
+      # Chart 6.x renders defaultArgs and extraArgs together. Keep the existing
+      # filesystem exclusions here so each flag is passed once.
+      defaultArgs:
         - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|var/lib/docker/.+|var/lib/kubelet/.+)($|/)
         - --collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|erofs|sysfs|tracefs)$
+      # The GB10 cpufreq collector stalls the whole scrape.
+      extraArgs:
         - --no-collector.cpufreq
       # `instance` is the node name. This list replaces the chart's default
       # endpoint, so its mountpoint drop rule is restated.
@@ -157,9 +158,30 @@ spec:
       enabled: true
       annotations:
         grafana_folder: Platforms/Kubernetes
-      # This cluster has Linux nodes and uses VictoriaMetrics. The sync job
-      # prunes these unused dashboard ConfigMaps without changing collectors.
       dashboards:
+        # Chart 0.100.0 disables these dashboards by default. Keep the
+        # dashboards already provisioned for this cluster.
+        apiserver:
+          enabled: true
+        k8s-resources-cluster:
+          enabled: true
+        k8s-resources-namespace:
+          enabled: true
+        k8s-resources-node:
+          enabled: true
+        k8s-resources-nodes-overview:
+          enabled: true
+        k8s-resources-pod:
+          enabled: true
+        k8s-resources-workload:
+          enabled: true
+        k8s-resources-workloads-namespace:
+          enabled: true
+        node-cluster-rsrc-use:
+          enabled: true
+        persistentvolumesusage:
+          enabled: true
+        # The sync job prunes these unused dashboard ConfigMaps.
         k8s-resources-windows-cluster:
           enabled: false
         k8s-resources-windows-namespace:
