@@ -38,3 +38,11 @@ Before any Talos upgrade or node reboot, load and follow the repository's `talos
 Apply configuration with `task talos:apply-node IP=<node-ip>`. It regenerates `talos/clusterconfig/` from the current sources, shows the dry-run diff against the node, and asks before applying. It does not check cluster health; run preflight before the apply. On Talos 1.14.4, `auto` uses `no-reboot`, so the dry-run summary does not detect whether a change needs a reboot. Confirm from upstream documentation or source whether the change applies without a reboot, and verify the resulting state; any necessary reboot follows the rollout procedure.
 
 Operate on one node at a time. Do not continue until etcd has quorum, every Kubernetes node is Ready, every in-use Longhorn volume is attached and healthy with none degraded or faulted, and every Longhorn instance-manager is Running and Ready with its `longhorn-system/storage-network` attachment on `lhnet1`.
+
+## Local Docker and Colima
+
+Use the default `colima` (or active local Docker) context for general `home-lab` tests and drills instead of creating ad-hoc one-off `colima start --profile ...` VMs or piggybacking on `colima-tf-build`.
+
+If a disposable Colima profile is genuinely required, tear it down with `colima delete -p <profile> --data`. Running `colima delete` without `--data` leaves the Lima `datadisk` orphaned under `~/.colima/_lima/_disks/`.
+
+`colima-tf-build` (`DOCKER_CONTEXT=colima-tf-build`) is reserved for heavy TensorFold `linux/arm64` builds. Keep it bounded: remove ad-hoc experimental tags and stopped containers when done, configure `docker.builder.gc` with an explicit `maxUsedSpace` policy in `~/.colima/tf-build/colima.yaml` so BuildKit cache stays capped, and run `colima ssh -p tf-build -- sudo fstrim -v /mnt/lima-colima-tf-build` after pruning because the Lima ext4 data volume mounts without `discard`.
