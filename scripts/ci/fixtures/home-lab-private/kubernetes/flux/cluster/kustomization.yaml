@@ -1,0 +1,6 @@
+---
+# Empty fixture used by CI (flate and flux build --recursive) to resolve the
+# private GitRepository source without network access or private credentials.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: []
