@@ -22,7 +22,10 @@ spec:
           app:
             image:
               repository: ghcr.io/kelchm/lemon-manuals-mcp
-              tag: sha-b491391@sha256:184fff0b96ff51ea7e1a8b0dd7985d572a8e241e45b60b2e6d4bf6a3a6505b35
+              # lemon-manuals-mcp publishes latest on every push to main.
+              # Renovate tracks that tag and proposes digest updates. The node
+              # pulls by digest, so Spegel cannot serve a stale latest.
+              tag: latest@sha256:042b034e4b4e89a0ce75ee831a9b603138acc61172931408d79a7a8466fbd89c
             env:
               PORT: "8787"
               LEMON_BASE_URL: http://lemon-website.lemon-manuals.svc.cluster.local:8080
