@@ -29,8 +29,8 @@ spec:
     terminationGracePeriodSeconds: 60
 
     image:
-      repository: fluent/fluent-bit
-      tag: 5.2.1@sha256:8db4e4fc1009fd6dabac7e6a3366ad006ca0c3a140ea938db79044d52964943d
+      repository: ghcr.io/kelchm/home-lab/fluent-bit
+      tag: 5.2.1@sha256:5ca4294a6e5c2ba69b6cc3a28ea9ec02dc8a06ac82c285a338ac7195e846c7d1
 
     existingConfigMap: fluent-bit-events-config
     # The chart checksums only its own ConfigMap.
