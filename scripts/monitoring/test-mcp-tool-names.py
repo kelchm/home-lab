@@ -235,9 +235,9 @@ def hermes_check(path: Path, groups: dict[str, list[str]]) -> dict:
     assert len(set(names)) == len(names), "Hermes sanitized names collide"
     assert all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", n) for n in names)
     # The managed Hermes connection uses a longer name than the operator clients.
-    hn_names = [convert("mcphub_hacker_news", n) for n in groups.get("hacker-news", [])]
-    assert len(set(hn_names)) == len(hn_names)
-    return {"source_sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "qualified": len(names), "managed_hacker_news": len(hn_names), "scope": "source naming functions, not running Hermes acceptance"}
+    research_names = [convert("mcphub_research", n) for n in groups.get("research", [])]
+    assert len(set(research_names)) == len(research_names)
+    return {"source_sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "qualified": len(names), "managed_research": len(research_names), "scope": "source naming functions, not running Hermes acceptance"}
 
 
 def main() -> None:
@@ -256,7 +256,7 @@ def main() -> None:
         return
     if not args.grok:
         parser.error("Grok must be installed or supplied with --grok")
-    rows = [{"connection": "homelab-read", "backend": "grafana", "tool": "query_prometheus"}, {"connection": "homelab-read", "backend": "kubernetes", "tool": "pods_list"}, {"connection": "hacker-news", "backend": "hackernews", "tool": "hn_get_stories"}]
+    rows = [{"connection": "homelab-read", "backend": "grafana", "tool": "query_prometheus"}, {"connection": "homelab-read", "backend": "kubernetes", "tool": "pods_list"}, {"connection": "research", "backend": "hackernews", "tool": "hn_get_stories"}, {"connection": "research", "backend": "x-search", "tool": "x_search"}, {"connection": "research", "backend": "x-search", "tool": "x_read_thread"}]
     if args.catalog:
         data = json.loads(args.catalog.read_text())
         rows = data["catalog"] if isinstance(data, dict) else data

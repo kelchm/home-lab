@@ -108,7 +108,7 @@ kubectl -n ai delete job grafana-mcp-manual-probe
 
 ### X Search rollout check
 
-`x-search-mcp` starts Ready (`/healthz` returns 200) and lists `x-search-x_search` and `x-search-x_read_thread` through MCPHub before OAuth credentials exist. After Flux reconciles `x-search-mcp` and `mcphub`, run the interactive device login (`kubectl exec -it -n ai deploy/x-search-mcp -- x-search-mcp login`), confirm `kubectl exec -n ai deploy/x-search-mcp -- x-search-mcp status` reports valid credentials, and verify a live `x-search-x_search` call through `https://mcphub.home.kelch.io/mcp/x-search` with an authorized principal.
+`x-search-mcp` starts Ready (`/healthz` returns 200) and lists `x-search-x_search` and `x-search-x_read_thread` through MCPHub before OAuth credentials exist. After Flux reconciles `x-search-mcp` and `mcphub`, run the interactive device login (`kubectl exec -it -n ai deploy/x-search-mcp -- x-search-mcp login`), confirm `kubectl exec -n ai deploy/x-search-mcp -- x-search-mcp status` reports valid credentials, and verify a live `x-search-x_search` call through `https://mcphub.home.kelch.io/mcp/research` with an authorized principal.
 
 ## Alerts and memory monitoring
 

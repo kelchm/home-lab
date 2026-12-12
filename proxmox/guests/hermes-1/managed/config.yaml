@@ -11,8 +11,8 @@ agent:
   execution_guidance: true
 
 mcp_servers:
-  mcphub_hacker_news:
-    url: https://mcphub.home.kelch.io/mcp/hacker-news
+  mcphub_research:
+    url: https://mcphub.home.kelch.io/mcp/research
     headers:
       Authorization: "Bearer ${MCPHUB_HERMES_PERSONAL_TOKEN}"
     enabled: true
