@@ -127,6 +127,14 @@ Stopping the containers while the target is still on `main` does not hold: doco-
 
 `down` removes the three containers and the project network. Leave out `--rmi` and `-v`, and prune nothing: the share, `users.json` and `acme.json` are bind mounts and stay as they are, and the other projects on Athena are untouched.
 
+## Gateway image upgrades
+
+Rehearse each POSIX storage upgrade on a private, writable Btrfs snapshot of the share on Athena. Verify that the snapshot retains the live UID, modes and DSM ACLs. Run the old and candidate images one at a time with the production container restrictions and `posix --sidecar`, separate IAM credentials, and a temporary endpoint. Verify ordinary and multipart objects, their checksums and metadata in both directions. If testing versioned deletion, enable it for a disposable bucket on the copy. Restore a selected backup from the candidate with [CloudNativePG's alongside restore](../../docs/runbooks/cnpg-backup-restore.md#1-alongside-the-running-database). Give the restore a separate ObjectStore and set `cnpg.io/skipWalArchiving: enabled` on the disposable Cluster.
+
+On 2026-12-12 UTC, VersityGW 1.12.0 read an object and a five-part 40,000,000-byte upload from 1.11.0. It replaced metadata and the checksum on a self-copy, wrote a second five-part upload, and created a delete marker on the disposable versioned bucket. Returning the snapshot to 1.11.0 preserved the bytes, ETags and sidecar metadata, and 1.11.0 could list and remove the new delete marker and read both object versions. The candidate also restored Bambuddy backup `20261211T084000` from the snapshot with the production sidecar settings. The clone matched the source system identifier, public table count and two historical 1,000-row fingerprint samples, and `pg_amcheck` passed. [Qualification #1754](https://github.com/kelchm/home-lab/issues/1754)
+
+For a compatible image rollback, revert the gateway image pin through a PR and let doco-cd reconcile. Keep the live object and sidecar trees together so the old gateway can read objects written since the upgrade. Check the old container is healthy, the TLS route returns its expected unsigned 403, and the database clusters continue archiving. For acceptance of the new image, take a fresh base backup through the live endpoint and restore that backup to a disposable Cluster before closing the rollout.
+
 ## Check on it
 
 ```sh
