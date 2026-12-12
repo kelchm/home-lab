@@ -87,6 +87,24 @@
       minimumGroupSize: 2,
     },
     {
+      description: "Fluent Bit 64K image source: review upstream release updates",
+      matchManagers: ["custom.regex"],
+      matchFileNames: ["kubernetes/apps/observability/fluent-bit/image/upstream.env"],
+      automerge: false,
+    },
+    {
+      // scripts/logging/validate-config.py asserts both HelmReleases run the
+      // exact same image reference (tag and digest).
+      description: "Fluent Bit HelmReleases: update daemonset and events images together",
+      matchManagers: ["flux"],
+      matchDatasources: ["docker"],
+      matchFileNames: ["kubernetes/apps/observability/fluent-bit/app/helmrelease*.yaml"],
+      matchUpdateTypes: ["major", "minor", "patch", "digest"],
+      groupName: "Fluent Bit image",
+      minimumGroupSize: 2,
+      automerge: false,
+    },
+    {
       // The routing peers install NetBird from apt, which Debian's automatic
       // updates skip. The PR records the version; the script applies it.
       description: "NetBird routing peers: merging stages the version for the upgrade script",
@@ -398,6 +416,16 @@
         "# renovate: datasource=go depName=(?<depName>github\\.com/caddy-dns/cloudflare)\\nARG CLOUDFLARE_VERSION=(?<currentValue>v\\d+\\.\\d+\\.\\d+)\\n",
       ],
       datasourceTemplate: "go",
+    },
+    {
+      description: "Track the Fluent Bit 64K image upstream source by immutable commit",
+      customType: "regex",
+      managerFilePatterns: ["/^kubernetes/apps/observability/fluent-bit/image/upstream\\.env$/"],
+      matchStrings: [
+        "# renovate: fluent-bit-source=(?<depName>fluent/fluent-bit)\\nFLUENT_BIT_VERSION=(?<currentValue>v\\d+\\.\\d+\\.\\d+)\\nFLUENT_BIT_COMMIT=(?<currentDigest>[a-f0-9]{40})\\n",
+      ],
+      datasourceTemplate: "github-tags",
+      versioningTemplate: "semver",
     },
     {
       description: "Track inline workflow images",
