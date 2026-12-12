@@ -5,7 +5,7 @@
 set -euo pipefail
 
 # renovate: datasource=github-releases depName=netbirdio/netbird
-NETBIRD_ROUTER_VERSION=v0.85.0
+NETBIRD_ROUTER_VERSION=v0.85.1
 version=${NETBIRD_ROUTER_VERSION#v}
 
 # PVE node, VMID and NetBird peer name of each routing peer.
