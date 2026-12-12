@@ -36,23 +36,16 @@ fi
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
-# Inspect each per-arch root digest so we can assert the exact platform
-# manifest digests appear in the merged multi-arch index.
+# Inspect each per-arch root digest and preflight the merged multi-arch index
+# via --dry-run before publishing or mutating any tag.
 docker buildx imagetools inspect --raw "$image@$amd64_digest" > "$scratch/amd64.json"
 docker buildx imagetools inspect --raw "$image@$arm64_digest" > "$scratch/arm64.json"
-
-docker buildx imagetools create \
-    --tag "$image:$release" \
-    --tag "$image:$immutable_tag" \
+docker buildx imagetools create --dry-run \
     "$image@$amd64_digest" \
-    "$image@$arm64_digest"
+    "$image@$arm64_digest" > "$scratch/dry-run.json"
 
-docker buildx imagetools inspect --raw "$image:$release" > "$scratch/index.json"
-docker buildx imagetools inspect --raw "$image:$immutable_tag" > "$scratch/immutable.json"
-cmp "$scratch/index.json" "$scratch/immutable.json"
-index_digest="sha256:$(sha256sum "$scratch/index.json" | cut -d ' ' -f 1)"
-
-python3 - "$scratch/amd64.json" "$scratch/arm64.json" "$scratch/index.json" "$amd64_digest" "$arm64_digest" <<'PY'
+verify_index() {
+    python3 - "$scratch/amd64.json" "$scratch/arm64.json" "$1" "$amd64_digest" "$arm64_digest" <<'PY'
 import json, sys
 
 def platform_digest(raw_path, root_digest, arch):
@@ -81,6 +74,27 @@ got = {
 assert got.get("amd64") == want_amd64, f"amd64 digest mismatch: {got.get('amd64')} != {want_amd64}"
 assert got.get("arm64") == want_arm64, f"arm64 digest mismatch: {got.get('arm64')} != {want_arm64}"
 PY
+}
+
+# Validate dry-run composition first, then publish the immutable build tag,
+# verify it on the registry, and only then advance the public release tag.
+verify_index "$scratch/dry-run.json"
+
+docker buildx imagetools create \
+    --tag "$image:$immutable_tag" \
+    "$image@$amd64_digest" \
+    "$image@$arm64_digest"
+
+docker buildx imagetools inspect --raw "$image:$immutable_tag" > "$scratch/immutable.json"
+verify_index "$scratch/immutable.json"
+index_digest="sha256:$(sha256sum "$scratch/immutable.json" | cut -d ' ' -f 1)"
+
+docker buildx imagetools create \
+    --tag "$image:$release" \
+    "$image@$index_digest"
+
+docker buildx imagetools inspect --raw "$image:$release" > "$scratch/index.json"
+cmp "$scratch/immutable.json" "$scratch/index.json"
 
 echo "Published multi-arch index: ${image}:${release}@${index_digest}"
 if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then

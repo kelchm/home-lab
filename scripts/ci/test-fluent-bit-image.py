@@ -44,9 +44,20 @@ class FluentBitInputsTests(unittest.TestCase):
         (directory / "version.txt").write_text(version + "\nGit commit: \n")
         (directory / "build-flags.txt").write_text(f" Build Flags = {flags}\n")
         if markers is None:
-            markers = {m: 1 for m in MOD.REQUIRED_MARKERS}
+            markers = {
+                "fb-qualify-plain-probe": 1,
+                "fb-qualify-json-probe": 1,
+                "fb-qualify-unifi-probe": 1,
+                "fb-qualify-cef-probe": 1,
+                "fb-qualify-talos-probe": 1,
+                "cef.device_product": 1,
+            }
         if streams is None:
-            streams = {"s1": 1, "s2": 1, "s3": 1}
+            streams = {
+                "service.name,k8s.namespace.name,k8s.pod.name,k8s.container.name,k8s.node.name": 1,
+                "service.name,cef.device_product,cef.device_event_class_id": 1,
+                "service.name,k8s.node.name": 1,
+            }
         (directory / "sink-stats.json").write_text(json.dumps({"total_posts": 3, "markers": markers, "streams": streams}))
 
     def test_verify_artifact_passes_clean_report_and_rejects_regressions(self):
@@ -57,6 +68,11 @@ class FluentBitInputsTests(unittest.TestCase):
             inv = MOD.verify_artifact(expect, report, "arm64")
             self.assertEqual(inv["arch"], "arm64")
             self.assertFalse(inv["jemalloc_enabled"])
+
+            # Prefix-matching version (v5.2.10 for v5.2.1) must fail loudly.
+            self._write_report(report, version="Fluent Bit v5.2.10")
+            with self.assertRaisesRegex(ValueError, "version mismatch"):
+                MOD.verify_artifact(expect, report, "arm64")
 
             # Forbidden jemalloc flag must fail loudly (breaks 64K arm64 kernels).
             self._write_report(
@@ -82,6 +98,11 @@ class FluentBitInputsTests(unittest.TestCase):
             # Missing smoke marker must fail loudly.
             self._write_report(report, markers={"fb-qualify-plain-probe": 1})
             with self.assertRaisesRegex(ValueError, "missing OTLP smoke markers"):
+                MOD.verify_artifact(expect, report, "arm64")
+
+            # Wrong stream headers (even with 3 distinct keys) must fail loudly.
+            self._write_report(report, streams={"s1": 1, "s2": 1, "s3": 1})
+            with self.assertRaisesRegex(ValueError, "missing OTLP stream pipelines"):
                 MOD.verify_artifact(expect, report, "arm64")
 
 

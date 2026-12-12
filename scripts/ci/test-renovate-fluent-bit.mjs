@@ -89,39 +89,42 @@ for (const updateType of ['patch', 'minor', 'major']) {
   });
 }
 
-test('fluent-bit and fluent-bit-events HelmReleases group image updates together', async () => {
-  const hrFiles = [
-    'kubernetes/apps/observability/fluent-bit/app/helmrelease.yaml',
-    'kubernetes/apps/observability/fluent-bit/app/helmrelease-events.yaml',
-  ];
-  const files = {};
-  for (const packageFile of hrFiles) {
-    const content = readFileSync(packageFile, 'utf8');
-    const result = await extractPackageFile('flux', content, packageFile, config.flux);
-    assert.ok(result, `flux manager did not extract ${packageFile}`);
-    for (const dep of result.deps) {
-      normalizeDepNames(dep);
-      dep.updates = [];
+for (const updateType of ['patch', 'digest']) {
+  test(`fluent-bit and fluent-bit-events HelmReleases group ${updateType} image updates together`, async () => {
+    const hrFiles = [
+      'kubernetes/apps/observability/fluent-bit/app/helmrelease.yaml',
+      'kubernetes/apps/observability/fluent-bit/app/helmrelease-events.yaml',
+    ];
+    const files = {};
+    for (const packageFile of hrFiles) {
+      const content = readFileSync(packageFile, 'utf8');
+      const result = await extractPackageFile('flux', content, packageFile, config.flux);
+      assert.ok(result, `flux manager did not extract ${packageFile}`);
+      for (const dep of result.deps) {
+        normalizeDepNames(dep);
+        dep.updates = [];
+      }
+      (files.flux ??= []).push({ ...result, packageFile });
     }
-    (files.flux ??= []).push({ ...result, packageFile });
-  }
-  const images = deps(files).filter((dep) => dep.datasource === 'docker');
-  assert.equal(images.length, 2);
-  for (const dep of images) {
-    const parts = dep.currentValue.split('.').map(Number);
-    parts[2]++;
-    const newValue = parts.join('.');
-    dep.updates = [{
-      updateType: 'patch',
-      newValue,
-      newVersion: newValue,
-      newDigest: `sha256:${'e'.repeat(64)}`,
-      newMajor: parts[0],
-      newMinor: parts[1],
-    }];
-  }
-  const { branches } = await branchifyUpgrades(config, files);
-  assert.equal(branches.length, 1, 'both Fluent Bit HelmReleases must land in one branch');
-  assert.equal(branches[0].upgrades.length, 2);
-  assert.equal(branches[0].minimumGroupSize, 2);
-});
+    const images = deps(files).filter((dep) => dep.datasource === 'docker');
+    assert.equal(images.length, 2);
+    for (const dep of images) {
+      const parts = dep.currentValue.split('.').map(Number);
+      if (updateType !== 'digest') parts[2]++;
+      const newValue = parts.join('.');
+      dep.updates = [{
+        updateType,
+        newValue,
+        newVersion: newValue,
+        newDigest: `sha256:${'e'.repeat(64)}`,
+        newMajor: parts[0],
+        newMinor: parts[1],
+      }];
+    }
+    const { branches } = await branchifyUpgrades(config, files);
+    assert.equal(branches.length, 1, 'both Fluent Bit HelmReleases must land in one branch');
+    assert.equal(branches[0].upgrades.length, 2);
+    assert.equal(branches[0].minimumGroupSize, 2);
+    assert.ok(branches[0].upgrades.every((u) => u.automerge === false));
+  });
+}

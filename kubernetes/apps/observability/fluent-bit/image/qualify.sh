@@ -101,10 +101,12 @@ cat > "$scratch/logs/qualify-pod_observability_app-0123456789abcdef.log" <<'LOG'
 2026-12-11T20:10:01.000000000Z stdout F {"level":"warn","msg":"fb-qualify-json-probe","extra":null,"code":42}
 LOG
 
+rm -f "$report/sink-stats.json" "$report/sink-stats.json.tmp"
 python3 -u - "$sink_port" "$report/sink-stats.json" <<'PY' > "$report/sink.log" 2>&1 &
-import http.server, json, pathlib, sys
+import http.server, json, os, pathlib, sys, threading
 port = int(sys.argv[1])
 out = pathlib.Path(sys.argv[2])
+lock = threading.Lock()
 stats = {"total_posts": 0, "total_bytes": 0, "streams": {}, "markers": {}}
 MARKERS = [
     b"fb-qualify-plain-probe",
@@ -120,24 +122,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(n)
+        if self.path != "/insert/opentelemetry/v1/logs":
+            self.send_response(404)
+            self.end_headers()
+            return
         sf = self.headers.get("VL-Stream-Fields", "")
-        stats["total_posts"] += 1
-        stats["total_bytes"] += n
-        stats["streams"][sf] = stats["streams"].get(sf, 0) + 1
-        for m in MARKERS:
-            if m in body:
-                k = m.decode()
-                stats["markers"][k] = stats["markers"].get(k, 0) + 1
-        out.write_text(json.dumps(stats, indent=2, sort_keys=True) + "\n")
+        with lock:
+            stats["total_posts"] += 1
+            stats["total_bytes"] += n
+            stats["streams"][sf] = stats["streams"].get(sf, 0) + 1
+            for m in MARKERS:
+                if m in body:
+                    k = m.decode()
+                    stats["markers"][k] = stats["markers"].get(k, 0) + 1
+            tmp = out.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(stats, indent=2, sort_keys=True) + "\n")
+            os.replace(tmp, out)
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(b"{}")
     def do_GET(self):
+        with lock:
+            payload = json.dumps(stats, sort_keys=True).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(json.dumps(stats, sort_keys=True).encode())
+        self.wfile.write(payload)
 http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 PY
 sink_pid=$!

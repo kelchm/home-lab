@@ -7,6 +7,7 @@ import re
 import subprocess
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[2]
 IMAGE_DIR = Path("kubernetes/apps/observability/fluent-bit/image")
 UPSTREAM_ENV = IMAGE_DIR / "upstream.env"
 # Only source/build inputs trigger automatic publication or invalidate promotion.
@@ -50,6 +51,11 @@ REQUIRED_MARKERS = {
     "fb-qualify-talos-probe",
     "cef.device_product",
 }
+REQUIRED_STREAMS = {
+    "service.name,k8s.namespace.name,k8s.pod.name,k8s.container.name,k8s.node.name",
+    "service.name,cef.device_product,cef.device_event_class_id",
+    "service.name,k8s.node.name",
+}
 
 
 def relevant(path, publish=False):
@@ -60,7 +66,7 @@ def relevant(path, publish=False):
 def changed(base, head, publish=False):
     # --no-renames includes both old and new paths for a rename across scope.
     result = subprocess.run(
-        ["git", "diff", "--no-renames", "--name-only", "-z", base, head, "--"],
+        ["git", "-C", str(ROOT), "diff", "--no-renames", "--name-only", "-z", base, head, "--"],
         check=True,
         capture_output=True,
     )
@@ -95,9 +101,10 @@ def verify_artifact(expect, report, arch):
             f"image platform mismatch: got {inspect_data.get('Os')}/{inspect_data.get('Architecture')}, expected linux/{arch}"
         )
 
-    version_text = (report / "version.txt").read_text()
-    if f"Fluent Bit {expect['version']}" not in version_text:
-        raise ValueError(f"version mismatch: expected Fluent Bit {expect['version']}, got {version_text.strip()!r}")
+    version_lines = [line.strip() for line in (report / "version.txt").read_text().splitlines()]
+    want_version = f"Fluent Bit {expect['version']}"
+    if want_version not in version_lines:
+        raise ValueError(f"version mismatch: expected exact line {want_version!r}, got {version_lines!r}")
 
     flags = parse_build_flags((report / "build-flags.txt").read_text())
     forbidden = sorted(flags & FORBIDDEN_BUILD_FLAGS)
@@ -112,8 +119,10 @@ def verify_artifact(expect, report, arch):
     missing_markers = sorted(REQUIRED_MARKERS - seen_markers)
     if missing_markers:
         raise ValueError(f"missing OTLP smoke markers: {', '.join(missing_markers)}")
-    if len(stats.get("streams", {})) < 3:
-        raise ValueError(f"expected all 3 OTLP stream pipelines (kube, unifi, talos), got {stats.get('streams', {})}")
+    seen_streams = set(stats.get("streams", {}).keys())
+    missing_streams = sorted(REQUIRED_STREAMS - seen_streams)
+    if missing_streams:
+        raise ValueError(f"missing OTLP stream pipelines: {', '.join(missing_streams)}")
 
     return {
         "arch": arch,
@@ -151,7 +160,7 @@ def main():
             selected = True
         print(str(selected).lower())
     else:
-        expect = expected(UPSTREAM_ENV.read_text())
+        expect = expected((ROOT / UPSTREAM_ENV).read_text())
         if args.command == "expected":
             print("\n".join(f"{key}={value}" for key, value in expect.items()))
         else:
