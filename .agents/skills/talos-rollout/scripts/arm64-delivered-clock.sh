@@ -31,7 +31,7 @@ readonly NODE_IP="$RESOLVED_NODE_IP"
 export KUBECONFIG="${KUBECONFIG:-$ROOT_DIR/kubeconfig}"
 export TALOSCONFIG="${TALOSCONFIG:-$ROOT_DIR/talos/clusterconfig/talosconfig}"
 
-for bin in jq kubectl talosctl yq; do
+for bin in jq kubectl python3 talosctl yq; do
     command -v "$bin" >/dev/null 2>&1 || { echo "missing required tool: $bin" >&2; exit 1; }
 done
 
@@ -42,6 +42,7 @@ readonly SAMPLE_INTERVAL="${CLOCK_SAMPLE_INTERVAL_SECS:-1}"
 readonly POD_WAIT_SECS="${CLOCK_POD_WAIT_SECS:-45}"
 readonly SPIN_SECS="${CLOCK_SPIN_SECS:-20}"
 readonly ACTIVE_DEADLINE_SECS="${CLOCK_ACTIVE_DEADLINE_SECS:-45}"
+readonly READ_TIMEOUT_SECS="${CLOCK_READ_TIMEOUT_SECS:-10}"
 readonly CPUFREQ_ROOT='/sys/devices/system/cpu/cpufreq'
 
 node_arch="$(kubectl get node "$NODE_NAME" -o jsonpath='{.status.nodeInfo.architecture}')"
@@ -49,20 +50,6 @@ if [[ "$node_arch" != arm64 ]]; then
     printf '  %s is %s; skipping arm64 delivered-clock gate\n' "$NODE_NAME" "${node_arch:-unknown}"
     exit 0
 fi
-
-read_sysfs() {
-    local val
-    val="$(talosctl -n "$NODE_IP" read "$1" 2>/dev/null | tr -d '[:space:]')" || return 1
-    [[ -n "$val" ]] || return 1
-    printf '%s\n' "$val"
-}
-
-read_sysfs_line() {
-    local val
-    val="$(talosctl -n "$NODE_IP" read "$1" 2>/dev/null | tr '\r\n' '  ' | xargs)" || return 1
-    [[ -n "$val" ]] || return 1
-    printf '%s\n' "$val"
-}
 
 is_uint() {
     [[ "$1" =~ ^[0-9]+$ ]]
@@ -72,11 +59,56 @@ is_pos_int() {
     [[ "$1" =~ ^[1-9][0-9]*$ ]]
 }
 
+if ! is_pos_int "$READ_TIMEOUT_SECS"; then
+    echo "invalid CLOCK_READ_TIMEOUT_SECS (must be positive integer): $READ_TIMEOUT_SECS" >&2
+    exit 1
+fi
+
+# Bound each talosctl RPC: on GB10 arm64 AMU, `talosctl read` against
+# cpuinfo_avg_freq intermittently hangs indefinitely (both idle and under load)
+# while retries return immediately. Using python3 avoids GNU/BSD timeout drift
+# and kills timed-out children cleanly without leaving orphan processes.
+run_with_timeout() {
+    local secs="$1"
+    shift
+    python3 -c '
+import os, signal, subprocess, sys
+timeout = float(sys.argv[1])
+proc = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+    sys.exit(proc.wait(timeout=timeout))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait()
+    sys.exit(124)
+' "$secs" "$@"
+}
+
+read_sysfs() {
+    local raw val
+    raw="$(run_with_timeout "$READ_TIMEOUT_SECS" talosctl -n "$NODE_IP" read "$1" 2>/dev/null)" || return 1
+    val="$(printf '%s' "$raw" | tr -d '[:space:]')"
+    [[ -n "$val" ]] || return 1
+    printf '%s\n' "$val"
+}
+
+read_sysfs_line() {
+    local raw val
+    raw="$(run_with_timeout "$READ_TIMEOUT_SECS" talosctl -n "$NODE_IP" read "$1" 2>/dev/null)" || return 1
+    val="$(printf '%s' "$raw" | tr '\r\n' '  ' | xargs)"
+    [[ -n "$val" ]] || return 1
+    printf '%s\n' "$val"
+}
+
 # List cpufreq policy directories sorted numerically by policy index.
+ls_out="$(run_with_timeout "$READ_TIMEOUT_SECS" talosctl -n "$NODE_IP" ls "$CPUFREQ_ROOT" 2>/dev/null || true)"
 declare -a policies=()
 while IFS= read -r p; do
     [[ -n "$p" ]] && policies+=("$p")
-done < <(talosctl -n "$NODE_IP" ls "$CPUFREQ_ROOT" 2>/dev/null \
+done < <(printf '%s\n' "$ls_out" \
     | awk '{ if ($NF ~ /^policy[0-9]+$/) print $NF }' \
     | sort -u -t y -k2,2n)
 
@@ -131,9 +163,11 @@ fi
 best_fast_avg_khz() {
     local best=0 best_policy='none' p v
     for p in "${fast_policies[@]}"; do
-        # On arm64 AMU, cpuinfo_avg_freq returns EAGAIN on deeply idle CPUs;
-        # treat empty/failed reads as unavailable samples so we preserve boosted
-        # readings from other fast policies and still launch the load probe.
+        # On GB10 arm64 AMU, cpuinfo_avg_freq exists only on the highest-tier
+        # policies (NotFound on the 2.8 GHz policies), can return EAGAIN on
+        # deeply idle CPUs, and intermittently hangs talosctl read both idle
+        # and under load. Treat empty/failed/timed-out reads as unavailable
+        # samples, and stop as soon as any fast policy clears min_khz.
         v="$(read_sysfs "${CPUFREQ_ROOT}/${p}/cpuinfo_avg_freq" || true)"
         [[ -n "$v" ]] || continue
         if ! is_uint "$v"; then
@@ -143,6 +177,9 @@ best_fast_avg_khz() {
         if (( v > best )); then
             best="$v"
             best_policy="$p"
+        fi
+        if (( best >= min_khz )); then
+            break
         fi
     done
     printf '%s %s\n' "$best" "$best_policy"

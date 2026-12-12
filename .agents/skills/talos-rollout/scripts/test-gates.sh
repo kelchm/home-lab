@@ -395,18 +395,27 @@ d="$CLOCK_TEST_DIR"
 [[ "$1" == -n ]] && shift 2
 case "$1" in
     ls)
-        printf 'NODE          NAME\n10.32.30.14   .\n10.32.30.14   policy0\n10.32.30.14   policy10\n10.32.30.14   policy19\n' ;;
+        if [[ -e "$d/two-fast" ]]; then
+            printf 'NODE          NAME\n10.32.30.14   .\n10.32.30.14   policy0\n10.32.30.14   policy18\n10.32.30.14   policy19\n'
+        else
+            printf 'NODE          NAME\n10.32.30.14   .\n10.32.30.14   policy0\n10.32.30.14   policy10\n10.32.30.14   policy19\n'
+        fi ;;
     read)
         path="$2"
         case "$path" in
             */policy0/scaling_driver) cat "$d/driver" ;;
             */policy0/cpuinfo_max_freq|*/policy10/cpuinfo_max_freq)
                 if [[ -e "$d/homogeneous" ]]; then printf '3900000\n'; else printf '2808000\n'; fi ;;
-            */policy19/cpuinfo_max_freq) printf '3900000\n' ;;
+            */policy18/cpuinfo_max_freq|*/policy19/cpuinfo_max_freq) printf '3900000\n' ;;
             */policy0/affected_cpus) printf '0 1 2 3\n' ;;
             */policy10/affected_cpus) printf '10 11\n' ;;
+            */policy18/affected_cpus) printf '18\n' ;;
             */policy19/affected_cpus) printf '18 19\n' ;;
             */cpuinfo_avg_freq)
+                printf '%s\n' "$path" >> "$d/avg-reads.log"
+                if [[ -e "$d/hang-all-avg" ]] || { [[ -e "$d/hang-policy18" ]] && [[ "$path" == */policy18/* ]]; } || { [[ -e "$d/hang-policy19" ]] && [[ "$path" == */policy19/* ]]; }; then
+                    sleep 30
+                fi
                 if [[ -e "$d/probe-running" ]]; then
                     [[ ! -e "$d/avg-loaded-eagain" ]] || exit 1
                     cat "$d/avg-loaded"
@@ -414,7 +423,7 @@ case "$1" in
                     [[ ! -e "$d/avg-idle-eagain" ]] || exit 1
                     cat "$d/avg-idle"
                 fi ;;
-            */policy19/scaling_cur_freq) printf '3900000\n' ;;
+            */policy18/scaling_cur_freq|*/policy19/scaling_cur_freq) printf '3900000\n' ;;
             *) echo "unexpected clock talosctl read: $path" >&2; exit 1 ;;
         esac ;;
     *) echo "unexpected clock talosctl call: $*" >&2; exit 1 ;;
@@ -424,7 +433,8 @@ chmod +x "$TEST_DIR/clock-bin/"*
 
 run_clock() {
     local rc=0
-    rm -f "$TEST_DIR/clock-state/created-pod.json" "$TEST_DIR/clock-state/probe-running" "$TEST_DIR/clock-state/probe-deleted"
+    rm -f "$TEST_DIR/clock-state/created-pod.json" "$TEST_DIR/clock-state/probe-running" \
+        "$TEST_DIR/clock-state/probe-deleted" "$TEST_DIR/clock-state/avg-reads.log"
     CLOCK_TEST_DIR="$TEST_DIR/clock-state" \
         TALOS_CONFIG_FILE="$TEST_DIR/talconfig-multi-cp.yaml" \
         KUBECONFIG="$TEST_DIR/kubeconfig" TALOSCONFIG="$TEST_DIR/talosconfig" \
@@ -455,11 +465,37 @@ run_clock spark-1 || { cat "$TEST_DIR/out" >&2; fail 'already-boosted arm64 node
 [[ ! -e "$TEST_DIR/clock-state/created-pod.json" ]] || fail 'probe pod created when node was already boosted'
 expect_out 'no probe load needed'
 
-# Reject zero CLOCK_MIN_KHZ and out-of-range CLOCK_MIN_PCT.
+# Reject zero CLOCK_MIN_KHZ, out-of-range CLOCK_MIN_PCT, and invalid CLOCK_READ_TIMEOUT_SECS.
 ! CLOCK_MIN_KHZ=0 run_clock spark-1 || fail 'CLOCK_MIN_KHZ=0 passed'
 expect_out 'invalid CLOCK_MIN_KHZ'
 ! CLOCK_MIN_PCT=0 run_clock spark-1 || fail 'CLOCK_MIN_PCT=0 passed'
 expect_out 'invalid CLOCK_MIN_PCT'
+! CLOCK_READ_TIMEOUT_SECS=0 run_clock spark-1 || fail 'CLOCK_READ_TIMEOUT_SECS=0 passed'
+expect_out 'invalid CLOCK_READ_TIMEOUT_SECS'
+! CLOCK_READ_TIMEOUT_SECS=abc run_clock spark-1 || fail 'non-numeric CLOCK_READ_TIMEOUT_SECS passed'
+expect_out 'invalid CLOCK_READ_TIMEOUT_SECS'
+
+# Hung cpuinfo_avg_freq on one fast policy times out cleanly and falls through to the next fast policy.
+touch "$TEST_DIR/clock-state/two-fast" "$TEST_DIR/clock-state/hang-policy18"
+printf '3850000\n' > "$TEST_DIR/clock-state/avg-idle"
+CLOCK_READ_TIMEOUT_SECS=1 run_clock spark-1 || { cat "$TEST_DIR/out" >&2; fail 'hung policy18 did not fall through to policy19'; }
+expect_out 'delivered 3850000 kHz on policy19'
+rm -f "$TEST_DIR/clock-state/hang-policy18"
+
+# Early exit stops reading remaining fast policies once one clears min_khz.
+touch "$TEST_DIR/clock-state/hang-policy19"
+CLOCK_READ_TIMEOUT_SECS=1 run_clock spark-1 || { cat "$TEST_DIR/out" >&2; fail 'early exit did not short-circuit before hanging policy19'; }
+expect_out 'delivered 3850000 kHz on policy18'
+[[ "$(wc -l < "$TEST_DIR/clock-state/avg-reads.log" | tr -d ' ')" == '1' ]] \
+    || fail "expected 1 cpuinfo_avg_freq read on early exit, got $(cat "$TEST_DIR/clock-state/avg-reads.log")"
+rm -f "$TEST_DIR/clock-state/hang-policy19" "$TEST_DIR/clock-state/two-fast"
+
+# All fast policies hanging times out cleanly under load, fails clearly, and deletes the probe pod.
+touch "$TEST_DIR/clock-state/hang-all-avg"
+! CLOCK_READ_TIMEOUT_SECS=1 CLOCK_SAMPLES=1 run_clock spark-1 || fail 'all-hanging cpuinfo_avg_freq passed'
+rm -f "$TEST_DIR/clock-state/hang-all-avg"
+[[ -e "$TEST_DIR/clock-state/probe-deleted" ]] || fail 'probe pod was not deleted after timeout failure'
+expect_out 'no readable cpuinfo_avg_freq sample'
 
 # Idle under schedutil spawns restricted probe pod reusing cached cni-ready-untaint image, passes under load, and cleans up.
 printf '1200000\n' > "$TEST_DIR/clock-state/avg-idle"
