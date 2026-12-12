@@ -19,3 +19,4 @@ resources:
   - ./open-meteo-mcp/ks.yaml
   - ./pcbparts-mcp/ks.yaml
   - ./scrobl/ks.yaml
+  - ./x-search-mcp/ks.yaml

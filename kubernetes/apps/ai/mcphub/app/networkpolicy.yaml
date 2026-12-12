@@ -93,3 +93,11 @@ spec:
         - ports:
             - port: "8080"
               protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ai
+            app.kubernetes.io/name: x-search-mcp
+      toPorts:
+        - ports:
+            - port: "8000"
+              protocol: TCP
