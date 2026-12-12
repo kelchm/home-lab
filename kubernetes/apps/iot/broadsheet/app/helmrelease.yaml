@@ -32,7 +32,7 @@ spec:
               # Broadsheet publishes latest on every push to its main branch.
               # Renovate updates the digest, which is what the node pulls, so
               # Spegel cannot serve a stale latest.
-              tag: latest@sha256:80e48c962b8da9418e7b6bf06914d57ae54c138242cf085d1d4182effc05e963
+              tag: latest@sha256:ce2b026e933953ccd2102db22c0860edfcf1b18ef2d4f873b346086683d279a9
             env:
               TZ: America/New_York
               BROADSHEET_PORT: &port 8080
