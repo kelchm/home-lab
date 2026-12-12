@@ -1,0 +1,46 @@
+---
+# Default-deny shape: only MCPHub in the ai namespace reaches the x-search-mcp
+# HTTP transport. Outbound DNS and HTTPS are restricted to the exact xAI/Grok
+# endpoints used for X Subscription OAuth, x_search, and billing status.
+# IPv6 is disabled cluster-wide; add equivalent IPv6 policy before enabling it.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: x-search-mcp
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: x-search-mcp
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ai
+            app.kubernetes.io/name: mcphub
+      toPorts:
+        - ports:
+            - port: "8000"
+              protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchName: auth.x.ai
+              - matchName: api.x.ai
+              - matchName: cli-chat-proxy.grok.com
+    - toFQDNs:
+        - matchName: auth.x.ai
+        - matchName: api.x.ai
+        - matchName: cli-chat-proxy.grok.com
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
