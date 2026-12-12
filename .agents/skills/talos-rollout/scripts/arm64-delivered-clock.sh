@@ -31,7 +31,7 @@ readonly NODE_IP="$RESOLVED_NODE_IP"
 export KUBECONFIG="${KUBECONFIG:-$ROOT_DIR/kubeconfig}"
 export TALOSCONFIG="${TALOSCONFIG:-$ROOT_DIR/talos/clusterconfig/talosconfig}"
 
-for bin in jq kubectl python3 talosctl yq; do
+for bin in jq kubectl talosctl yq; do
     command -v "$bin" >/dev/null 2>&1 || { echo "missing required tool: $bin" >&2; exit 1; }
 done
 
@@ -50,6 +50,8 @@ if [[ "$node_arch" != arm64 ]]; then
     printf '  %s is %s; skipping arm64 delivered-clock gate\n' "$NODE_NAME" "${node_arch:-unknown}"
     exit 0
 fi
+
+command -v python3 >/dev/null 2>&1 || { echo "missing required tool: python3" >&2; exit 1; }
 
 is_uint() {
     [[ "$1" =~ ^[0-9]+$ ]]
@@ -73,17 +75,34 @@ run_with_timeout() {
     shift
     python3 -c '
 import os, signal, subprocess, sys
+
 timeout = float(sys.argv[1])
-proc = subprocess.Popen(sys.argv[2:], start_new_session=True)
-try:
-    sys.exit(proc.wait(timeout=timeout))
-except subprocess.TimeoutExpired:
+proc = subprocess.Popen(sys.argv[2:], stdout=subprocess.PIPE, start_new_session=True)
+
+def kill_group():
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
+
+def on_signal(signum, _frame):
+    kill_group()
     proc.wait()
+    sys.exit(128 + signum)
+
+for sig in (signal.SIGTERM, signal.SIGINT):
+    signal.signal(sig, on_signal)
+
+try:
+    stdout, _ = proc.communicate(timeout=timeout)
+except subprocess.TimeoutExpired:
+    kill_group()
+    proc.communicate()
     sys.exit(124)
+
+sys.stdout.buffer.write(stdout)
+sys.stdout.buffer.flush()
+sys.exit(proc.returncode)
 ' "$secs" "$@"
 }
 

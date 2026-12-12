@@ -413,6 +413,10 @@ case "$1" in
             */policy19/affected_cpus) printf '18 19\n' ;;
             */cpuinfo_avg_freq)
                 printf '%s\n' "$path" >> "$d/avg-reads.log"
+                if [[ -e "$d/hang-wrapper-policy18" ]] && [[ "$path" == */policy18/* ]]; then
+                    sleep 30 &
+                    exit 0
+                fi
                 if [[ -e "$d/hang-all-avg" ]] || { [[ -e "$d/hang-policy18" ]] && [[ "$path" == */policy18/* ]]; } || { [[ -e "$d/hang-policy19" ]] && [[ "$path" == */policy19/* ]]; }; then
                     sleep 30
                 fi
@@ -481,6 +485,12 @@ printf '3850000\n' > "$TEST_DIR/clock-state/avg-idle"
 CLOCK_READ_TIMEOUT_SECS=1 run_clock spark-1 || { cat "$TEST_DIR/out" >&2; fail 'hung policy18 did not fall through to policy19'; }
 expect_out 'delivered 3850000 kHz on policy19'
 rm -f "$TEST_DIR/clock-state/hang-policy18"
+
+# Wrapper exiting while a backgrounded child keeps stdout open still times out and falls through.
+touch "$TEST_DIR/clock-state/hang-wrapper-policy18"
+CLOCK_READ_TIMEOUT_SECS=1 run_clock spark-1 || { cat "$TEST_DIR/out" >&2; fail 'detached stdout child on policy18 hung or failed'; }
+expect_out 'delivered 3850000 kHz on policy19'
+rm -f "$TEST_DIR/clock-state/hang-wrapper-policy18"
 
 # Early exit stops reading remaining fast policies once one clears min_khz.
 touch "$TEST_DIR/clock-state/hang-policy19"
