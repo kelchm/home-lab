@@ -6,9 +6,9 @@ set -euo pipefail
 
 psql -v ON_ERROR_STOP=1 \
   --username "${POSTGRES_USER:-postgres}" \
-  --dbname "${POSTGRES_DB:-music_mirror}" \
-  -v loader_pw="$MIRROR_LOADER_PASSWORD" \
-  -v ro_pw="$RITORNEL_RO_PASSWORD" <<'SQL'
+  --dbname "${POSTGRES_DB:-music_mirror}" <<'SQL'
+\getenv loader_pw MIRROR_LOADER_PASSWORD
+\getenv ro_pw RITORNEL_RO_PASSWORD
 CREATE ROLE mirror_loader LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'loader_pw';
 CREATE ROLE ritornel_ro LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'ro_pw';
 ALTER ROLE ritornel_ro SET default_transaction_read_only = on;
@@ -28,5 +28,5 @@ CREATE EXTENSION IF NOT EXISTS btree_gin;
 ALTER DEFAULT PRIVILEGES FOR ROLE mirror_loader
   GRANT SELECT ON TABLES TO ritornel_ro;
 ALTER DEFAULT PRIVILEGES FOR ROLE mirror_loader
-  GRANT USAGE, SELECT ON SEQUENCES TO ritornel_ro;
+  GRANT SELECT ON SEQUENCES TO ritornel_ro;
 SQL
