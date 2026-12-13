@@ -1,0 +1,58 @@
+# Music Metadata Mirror (`music-mirror`)
+
+**Status:** Prepared in Git ([#1842](https://github.com/kelchm/home-lab/issues/1842)); not yet provisioned live on `pve-sbx-3`, Athena, or UniFi. Merging this directory changes no host.
+
+Self-hosted, LAN-only PostgreSQL 18 mirror holding public CC0 music metadata dumps (MusicBrainz core `mbdump`, Discogs monthly XML dumps + exact-link crosswalk, and optional later music-filtered Wikidata/Wikipedia extracts) to back Ritornel's lab experiments without public API rate limits or workstation clutter.
+
+## Target VM specification
+
+| Setting | Planned value |
+|---|---|
+| VMID | `310` (lab range `300–399`; avoids `300`/`301` which retain historical archives on `backups-pve-sbx`) |
+| Node | `pve-sbx-3` (pinned; idle SN770 NVMe) |
+| Guest OS | Debian 13 (`debian-13-cloud-template`, VMID `9000`) |
+| Compute | 4 vCPU (`host` or `x86-64-v2-AES`), 20 GiB RAM |
+| OS disk (`scsi0`) | `24 GiB` `local-lvm` (VirtIO SCSI single, `discard=on`, `ssd=1`) |
+| Data disk (`scsi1`) | `320 GiB` `local-lvm` (VirtIO SCSI single, `discard=on`, `ssd=1`, **`backup=0`**) mounted at `/srv/music-mirror` |
+| Workloads NIC (`net0`) | `vmbr0`, VLAN 21, static `10.32.21.33/24` (System 3 member 3), default gateway `10.32.21.1` |
+| Storage NIC (`net1`) | `vmbr0`, VLAN 25, static `10.32.25.33/24`, no gateway (`never-default`), L2-only to Athena `10.32.25.5` |
+| Hostname / DNS | `music-mirror.home.kelch.io` → `10.32.21.33` (UniFi local A record); `music-mirror-storage.home.kelch.io` → `10.32.25.33` |
+| Backup posture | Excluded from `daily-backups` (or `scsi0` only in local Athena `daily-backups`, `scsi1` always `backup=0`), no `persistent` tag, **never** in Kopia/B2 |
+| Postgres image | `docker.io/library/postgres:18.7-trixie` pinned by digest; Renovate holds major upgrades |
+
+`pve-sbx` SN770 storage qualification remains open in [#1507](https://github.com/kelchm/home-lab/issues/1507). Because every byte in PostgreSQL is reproducible from archived CC0 dumps on Athena, this mirror carries no irreplaceable state. Run the routine `pve-sbx-3` SMART, kernel AER, and `lvs` thin-pool checks from [`proxmox/README.md`](../../README.md#routine-checks) before and after the first bulk load and record the evidence in `#1507` and `#1842`.
+
+## Repository boundary
+
+- **`home-lab` (this directory):** VM definition, Docker Compose, `postgresql.conf`, `pg_hba.conf`, role/extension bootstrap (`init/01-roles.sh`), Renovate guard, and operational procedures.
+- **`ritornel`:** Trimmed MusicBrainz `mbdump` DDL (headerless `COPY` keeping upstream column order and asserting `SCHEMA_SEQUENCE = 31`), compiled Discogs XML streaming loader, `medium_sig` duration-vector + crosswalk SQL, and query latency benchmarks.
+
+## Provisioning procedure
+
+1. **Create the Athena dump archive share (outside Kopia):** In DSM on Athena (`10.32.20.5`), create shared folder `music-metadata-dumps` on `/volume1` (do **not** mount it in [`synology/offsite-backup/compose.yaml`](../../../synology/offsite-backup/compose.yaml)). Add an NFSv4.1 export rule admitting only `10.32.25.33` (Read/Write while archiving dumps, or switch to Read-Only once a snapshot is pinned).
+2. **Pre-provision checks on `pve-sbx-3`:** Run the routine cluster, SMART, AER, and `lvs` thin-pool checks from [`proxmox/README.md`](../../README.md#routine-checks). Confirm `pve-sbx-3` has zero NVMe/AER errors and ~794 GiB free on `local-lvm`.
+3. **Exclude VMID `310` from `daily-backups` before first boot:** Add `310` to `daily-backups`'s `exclude` list (or keep `scsi0` backed up locally and rely on `scsi1`'s `backup=0`—never back up the `320 GiB` data disk). Tag the VM `lab` and omit `persistent` so `PVEPersistentGuestNotBackedUp` stays silent.
+4. **Clone and configure VM `310` on `pve-sbx-3`:** Clone template `9000` onto `pve-sbx-3` with 4 vCPU, 20 GiB RAM, `scsi0` `24 GiB`, `scsi1` `320 GiB` (`backup=0`, `discard=on`, `ssd=1`), `net0` VLAN 21 `10.32.21.33/24`, `net1` VLAN 25 `10.32.25.33/24` (no default route), `agent=1`, and serial console. Format `scsi1` as ext4 or xfs and mount it at `/srv/music-mirror` with `discard` / periodic `fstrim`. Mount Athena's `10.32.25.5:/volume1/music-metadata-dumps` via hard NFSv4.1 at `/mnt/music-metadata-dumps`.
+5. **Add UniFi local DNS:** Add static A record `music-mirror.home.kelch.io` → `10.32.21.33` (and `music-mirror-storage.home.kelch.io` → `10.32.25.33`) in UniFi local DNS.
+6. **Guest firewall and TLS:** Install Docker Engine + Compose plugin and `nftables` (or `ufw`). Allow SSH (TCP 22) from Main admin devices and TCP 5432 **only** from Hyperion (`10.32.10.244/32`) on `net0`; deny inbound connections on `net1` (VLAN 25). Generate a TLS keypair under `/srv/music-mirror/tls/{server.crt,server.key}` owned by UID/GID `999:999` (`0600` on `server.key`) with SAN `DNS:music-mirror.home.kelch.io,IP:10.32.21.33`.
+7. **Credentials and deploy:** Create `/srv/music-mirror/.env` (`0600`, root-owned; save authoritative values in 1Password) with `POSTGRES_PASSWORD`, `MIRROR_LOADER_PASSWORD`, and `RITORNEL_RO_PASSWORD`. Stage this directory at `/opt/music-mirror`, create `/srv/music-mirror/{pgdata,staging,metrics}`, and start PostgreSQL:
+
+```sh
+cd /opt/music-mirror
+sudo docker compose config --quiet
+sudo docker compose up -d
+```
+
+8. **Verify access boundaries and backup hygiene:**
+   - From Hyperion (`10.32.10.244`): confirm `psql "host=music-mirror.home.kelch.io port=5432 dbname=music_mirror user=ritornel_ro sslmode=require"` connects, verifies TLS 1.3, and rejects writes (`CREATE TABLE` fails with read-only transaction error).
+   - Confirm `mirror_loader` and `postgres` logins from Hyperion are rejected by `pg_hba.conf`, and that `ss -tlnp` shows port `5432` bound only to `10.32.21.33` and `127.0.0.1` (never `10.32.25.33`).
+   - Confirm after the next 05:00 `daily-backups` run that `PVEBackupStale` remains green on `pve-sbx-3` and zero data-disk bytes were written to `backups-pve-sbx`.
+
+## Loading, refreshing, and dress-rehearsal metrics
+
+Run full Step 0a (`mbdump`) and Step 0b (Discogs XML) loads **detached on the VM** (not streamed over Hyperion's Wi-Fi). Rebuild **one source at a time** so peak disk stays around ~180–195 GB on the 320 GiB data disk:
+
+1. Download verified compressed dumps once (respecting Discogs rate limits; resume on failure) and archive them under `/mnt/music-metadata-dumps/<YYYY-MM>/` on Athena (~21 GB total: ~7.8 GB `mbdump` + ~12.7 GB Discogs XML).
+2. Load each table in a single transaction with `wal_level = minimal` already active (`BEGIN; CREATE TABLE <source>_next.<table> (...); COPY ... WITH (FREEZE); COMMIT;`) using `mirror_loader` on `127.0.0.1:5432` with per-session `SET maintenance_work_mem = '2GB'` (or `'4GB'`).
+3. Build indexes, run `ANALYZE`, verify row counts and sample lookups, grant `USAGE` on `<source>_next` to `ritornel_ro`, and swap schemas atomically with a short `lock_timeout`. Rebuild the `crosswalk` schema against the swapped tables, drop `<source>_old`, then repeat for the second source.
+4. Record dress-rehearsal metrics under `/srv/music-mirror/metrics/` and `#1842`: download/parse/`COPY`/index timings, per-table/index disk sizes (`pg_total_relation_size`) and peak disk during swap, peak and steady-state RAM, cold and warm p50/p95 query latency (1-, 4-, 10-, and 12-track lookups), and pre/post `pve-sbx-3` SMART/AER/`lvs` results.
