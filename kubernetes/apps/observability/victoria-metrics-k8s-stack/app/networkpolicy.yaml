@@ -123,6 +123,16 @@ spec:
             # dawarich-db postgres metrics
             - port: "9187"
               protocol: TCP
+    # MCPHub database metrics.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ai
+            cnpg.io/cluster: mcphub-db
+      toPorts:
+        - ports:
+            # mcphub-db postgres metrics
+            - port: "9187"
+              protocol: TCP
     # Unpackerr metrics.
     - toEndpoints:
         - matchLabels:

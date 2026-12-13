@@ -1,6 +1,6 @@
-# MCPHub pilot
+# MCPHub
 
-MCPHub is the file-backed MCP gateway. MetaMCP and MarkItDown have been removed. Clients must use their explicitly authorized MCPHub groups; former MetaMCP endpoints are no longer available.
+MCPHub is the MCP gateway. MetaMCP and MarkItDown have been removed. Clients connect to explicitly scoped MCPHub capability groups using either Kanidm-backed OAuth 2.1 (for interactive operator clients such as T3 Code, Claude Code, Codex, and Claude Desktop) or static scoped bearer keys (for headless workloads such as Hermes, Flatrate, and the Grafana functional probe); former MetaMCP endpoints are no longer available.
 
 ## Authorization model
 
@@ -65,18 +65,25 @@ python3 scripts/monitoring/test-mcp-tool-names.py \
 
 It covers nested names, single and multiple backend prefixes, punctuation, leading underscores, Grok's 256/257-character boundary, and local client discovery. Grok's doctor does not reject duplicate advertised names, so the harness separately checks projection collisions, including distinct backend/tool pairs that would become the same hyphenated name. `--catalog /private/path/catalog.json` checks a current private catalog with `{connection, backend, tool}` records; only counts are printed. `--hermes-schema /path/to/tools/mcp_tool_schema.py` additionally checks the pinned Hermes naming functions. Catalog and fixture files stay outside the repository. For subsequent name changes, require complete authorized live catalogs and recheck Claude, Codex and running Hermes discovery after refreshing cached registrations.
 
+## OAuth 2.1 and Kanidm sign-in
+
+Interactive clients can connect directly to any group URL (`https://mcphub.home.kelch.io/mcp/<group>`) without static bearer tokens. MCPHub serves RFC 9728 protected-resource metadata (`/.well-known/oauth-protected-resource`), RFC 8414 authorization-server metadata (`/.well-known/oauth-authorization-server`), and RFC 7591 dynamic client registration (`/oauth/register`) on `gateway-admin`, backed by Kanidm OIDC through Better Auth (`/api/auth/better/callback/kanidm`) and a two-instance CloudNativePG database (`mcphub-db`).
+
+Kanidm's `KanidmOAuth2Client` (`mcphub`) restricts sign-in to the `ops-admins` group (`openid`, `profile`, `email`). Access tokens live for 1 hour and rotate against 30-day sliding refresh tokens (`refreshTokenLifetime: 2592000`), and idle dynamically registered clients without live tokens are reaped after 30 days (`clientTtl: 2592000`). Static `bearerKeys` continue to coexist in parallel (`validateBearerAuth` checks static keys before OAuth tokens) so headless workloads and existing `operator-*` keys remain unaffected.
+
 ## Management
 
-The SOPS-encrypted settings Secret is the only source of truth. It includes an admin record with an unshared random password hash solely to prevent MCPHub's file-mode bootstrap from trying to write a default user into the read-only mount. Each in-cluster server is owned by that inert admin so MCPHub's SSRF guard admits the explicitly configured Kubernetes Service endpoint; do not remove the owners or disable the guard globally. The dashboard, management API, OAuth server, Better Auth, and discovery are unavailable externally, and read-only mode rejects accidental mutations from inside the cluster.
+The SOPS-encrypted settings Secret remains the declarative source of truth for `mcpServers`, `groups`, and `systemConfig.toolPolicies`: `MCPHUB_SETTINGS_SYNC=prune` reconciles them from `/tmp/mcp_settings.json` into `mcphub-db` on every startup while PostgreSQL holds mutable OAuth clients, refresh tokens, approvals, and Better Auth sessions. Each in-cluster server is owned by the inert `admin` record so MCPHub's SSRF guard admits the explicitly configured Kubernetes Service endpoint, and carries `visibility: "public"` so Kanidm-authenticated `ops-admins` users (created as non-admin Better Auth accounts) can discover and invoke its tools. Do not remove the owners or disable the guard globally. `HTTPRoute` exposes only MCP transports, OAuth 2.1 authorization-server/discovery endpoints (`/oauth/authorize`, `/oauth/token`, `/oauth/register`, `/oauth/userinfo`, `/.well-known/oauth-*`), `/login`, `/api/auth/better`, `/api/better-auth/user`, `/config`, `/public-config`, and `/assets`; the dashboard root (`/`), local password login (`/api/auth/login`), upstream OAuth relay/callback routes, management API, and OpenAPI routes are not exposed externally, and `READONLY=true` rejects management API mutations from inside the cluster.
 
-The settings file is mounted read-only inside the writable `/tmp` volume. MCPHub writes bearer-key last-used timestamps next to it, and those timestamps reset when the pod is replaced. The settings file uses a `subPath` mount, so Secret updates take effect when Reloader replaces the pod.
+Note that `MCPHUB_SETTINGS_SYNC` reconciles `mcpServers`, `groups`, and `systemConfig.toolPolicies` (MCPHub 1.3.15+); after initial database seeding, `bearerKeys` and the remaining `systemConfig` fields live in PostgreSQL. On the first migration from file mode to `mcphub-db`, MCPHub's migrator generates fresh UUIDs for `groups` and `bearer_keys` while settings sync writes the pre-migration `systemConfig.toolPolicies` array verbatim. Because MCPHub's tool-policy evaluator filters allow rules by `keyId` and allows requests when no allow rule matches, the probe key temporarily loses its single-tool restriction until `system_config."toolPolicies"` is remapped to the live `homelab-read` group ID and probe key ID right after cutover and `secret.sops.yaml` is updated with those same live UUIDs so subsequent restarts keep the policy intact (see the [reliability runbook](../../../../docs/runbooks/ai-mcp-reliability-and-containment.md#mcphub-database-and-oauth-cutover)).
 
-- Onboard a workload by adding a uniquely named system key with `accessType: groups` and the minimum `allowedGroups` set.
-- Rotate without a flag day by adding a replacement key, updating the client, and removing the old key in a later change.
-- Revoke a client by disabling or removing only its key. Confirm Reloader replaced the pod and the old key receives HTTP 401. If the original pod is still running, restart the Deployment and repeat the check.
-- Copy each `operator-*` key into a 1Password item named `MCPHub - <key name>` so clients can be configured on devices without this repository. The Secret stays authoritative; update or delete the item in the same change that rotates or revokes the key. Give a new or portable device its own key rather than reusing another client's.
-- Do not use `accessType: all` for a deployed workload; it is reserved from this configuration.
-- Do not configure upstream headers, OAuth, or `passthroughHeaders`. Client credentials terminate at MCPHub.
+The settings file is mounted read-only inside the writable `/tmp` volume using a `subPath` mount, so Secret updates take effect when Reloader replaces the pod.
+
+- Add or modify backends, groups, and `systemConfig.toolPolicies` in `secret.sops.yaml`; `MCPHUB_SETTINGS_SYNC=prune` reconciles them into `mcphub-db` when Reloader restarts the pod.
+- Manage static headless workload keys (`hermes-*`, `flatrate-discord`, `grafana-mcp-functional-probe`) in `mcphub-db` once database mode is active, and update `secret.sops.yaml` in tandem so a fresh database bootstrap stays consistent. Confirm revoked keys receive HTTP 401 after restarting `deploy/mcphub` to clear cached settings.
+- Interactive clients (T3 Code, Claude Code, Codex, Claude Desktop) authenticate with Kanidm OAuth instead of static `operator-*` keys; keep any remaining `operator-*` keys mirrored in 1Password (`MCPHub - <key name>`) until retired.
+- Do not use `accessType: all` for a deployed headless workload; it is reserved from this configuration.
+- Do not configure upstream headers, upstream OAuth, or `passthroughHeaders`. Client credentials terminate at MCPHub.
 
 MCPHub 1.2.2 retries any disconnected backend in the background, including one that fails its first connect, with jittered exponential backoff from 5–10 seconds up to 150–300 seconds and no retry limit; a successful connection resets it. `lemon` also sets `enableKeepAlive`, so MCPHub health-checks it every 60 seconds and notices an outage without waiting for a failed request. The other backends have no health check, so an outage is detected when a request fails or the connection closes.
 
@@ -101,4 +108,4 @@ PCBParts sets `DATASHEET_LINK_BASE=https://pcbparts.dev`. Clients following `htt
 
 The explicit base replaces the host alias, fixed Service IP, and port-80 mapping introduced in [#1266](https://github.com/kelchm/home-lab/pull/1266). PCBParts 0.10.9's `direct` mode omits PDFs from catalog lookups, so the upstream resolver supplies those links.
 
-Authentication events identify the bearer-key principal in container logs, and MCP transport logs identify the selected group. MCPHub has no persistent activity store in file mode. `activityLog.storeToolPayload: false` remains set as defense in depth if database mode is evaluated later.
+Authentication events identify the bearer-key principal or OAuth client in container logs, and MCP transport logs identify the selected group. `activityLog.storeToolPayload: false` stays set in PostgreSQL mode so tool inputs and outputs are not persisted in activity records.
