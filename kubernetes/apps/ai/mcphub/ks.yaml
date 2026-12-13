@@ -1,10 +1,63 @@
 ---
+# Readiness-gated prerequisites for MCPHub's database-backed OAuth mode.
+# Keeps the running Recreate Deployment untouched until both mcphub-db (and its
+# mcphub-db-app Secret) and the Kanidm OAuth2 client (and its
+# mcphub-kanidm-oauth2-credentials Secret) are ready.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: mcphub-deps
+spec:
+  dependsOn:
+    - name: longhorn
+      namespace: longhorn-system
+    - name: cnpg-operator
+      namespace: cnpg-system
+    - name: kaniop
+      namespace: identity
+  healthChecks:
+    - apiVersion: postgresql.cnpg.io/v1
+      kind: Cluster
+      name: mcphub-db
+      namespace: ai
+    - apiVersion: kaniop.rs/v1beta1
+      kind: KanidmOAuth2Client
+      name: mcphub
+      namespace: ai
+  healthCheckExprs:
+    - apiVersion: postgresql.cnpg.io/v1
+      kind: Cluster
+      current: >-
+        has(status.conditions) &&
+        status.conditions.exists(e, e.type == 'Ready' && e.status == 'True' && has(e.observedGeneration) && e.observedGeneration == metadata.generation) &&
+        has(status.readyInstances) &&
+        status.readyInstances == spec.instances
+    - apiVersion: kaniop.rs/v1beta1
+      kind: KanidmOAuth2Client
+      current: >-
+        has(status.conditions) &&
+        status.conditions.exists(e, e.type == 'SecretInitialized' && e.status == 'True' && has(e.observedGeneration) && e.observedGeneration == metadata.generation) &&
+        status.conditions.exists(e, e.type == 'RedirectUrlUpdated' && e.status == 'True' && has(e.observedGeneration) && e.observedGeneration == metadata.generation) &&
+        status.conditions.exists(e, e.type == 'ScopeMapUpdated' && e.status == 'True' && has(e.observedGeneration) && e.observedGeneration == metadata.generation)
+  interval: 1h
+  path: ./kubernetes/apps/ai/mcphub/deps
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+    namespace: flux-system
+  targetNamespace: ai
+  timeout: 10m
+---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
   name: mcphub
 spec:
   dependsOn:
+    - name: mcphub-deps
+    - name: traefik
+      namespace: network
     - name: digikey-mcp
     - name: flux-operator-mcp
     - name: grafana-mcp

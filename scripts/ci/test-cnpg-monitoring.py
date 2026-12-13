@@ -18,8 +18,13 @@ def yaml_json(path, expression="."):
 
 
 checks = 0
-for namespace, app in [("iot", "visionect"), ("printing", "bambuddy"), ("personal", "dawarich")]:
-    directory = ROOT / "kubernetes/apps" / namespace / app / "app"
+for namespace, app, subdir in [
+    ("iot", "visionect", "app"),
+    ("printing", "bambuddy", "app"),
+    ("personal", "dawarich", "app"),
+    ("ai", "mcphub", "deps"),
+]:
+    directory = ROOT / "kubernetes/apps" / namespace / app / subdir
     cluster = yaml_json(directory / "cluster.yaml")
     database = cluster["metadata"]["name"]
     rules = yaml_json(directory / "alerts.yaml", '.spec.groups[].rules')

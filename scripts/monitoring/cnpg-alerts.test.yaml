@@ -1,6 +1,7 @@
 rule_files:
   - visionect.yaml
   - bambuddy.yaml
+  - mcphub.yaml
   - backups.yaml
 evaluation_interval: 1m
 tests:
@@ -10,6 +11,8 @@ tests:
       - series: cnpg_collector_up{cluster="k8s-prod",namespace="iot",pod="visionect-db-2",exported_cluster="visionect-db"}
         values: 1x10 stale
       - series: cnpg_collector_up{cluster="k8s-prod",namespace="printing",pod="bambuddy-db-2",exported_cluster="bambuddy-db"}
+        values: 1x30
+      - series: cnpg_collector_up{cluster="k8s-prod",namespace="ai",pod="mcphub-db-1",exported_cluster="mcphub-db"}
         values: 1x30
     alert_rule_test:
       - eval_time: 13m
@@ -39,6 +42,8 @@ tests:
         values: 1x30
       - series: cnpg_collector_up{cluster="k8s-prod",namespace="printing",pod="bambuddy-db-2",exported_cluster="bambuddy-db"}
         values: 1x10 stale
+      - series: cnpg_collector_up{cluster="k8s-prod",namespace="ai",pod="mcphub-db-1",exported_cluster="mcphub-db"}
+        values: 1x30
     alert_rule_test:
       - eval_time: 5m
         alertname: CNPGClusterOffline
@@ -67,6 +72,8 @@ tests:
         values: 1x30
       - series: cnpg_collector_up{cluster="k8s-prod",namespace="printing",pod="bambuddy-db-2",exported_cluster="bambuddy-db"}
         values: 1x10 0x20
+      - series: cnpg_collector_up{cluster="k8s-prod",namespace="ai",pod="mcphub-db-1",exported_cluster="mcphub-db"}
+        values: 1x30
     alert_rule_test:
       - eval_time: 14m
         alertname: CNPGClusterOffline
@@ -427,3 +434,55 @@ tests:
       - eval_time: 17m
         alertname: CNPGStreamingStandbyMissing
         exp_alerts: []
+
+  - name: MCPHub database without Barman does not trigger CNPGBackupMetricsMissing, and alerts on offline or missing standby
+    interval: 1m
+    input_series:
+      - series: cnpg_collector_up{cluster="k8s-prod",namespace="iot",pod="visionect-db-2",exported_cluster="visionect-db"}
+        values: 1x45
+      - series: cnpg_ha_streaming_replicas{cluster="k8s-prod",namespace="iot",pod="visionect-db-2"}
+        values: 1x45
+      - series: barman_cloud_cloudnative_pg_io_last_available_backup_timestamp{cluster="k8s-prod",namespace="iot",pod="visionect-db-2"}
+        values: 1000x45
+      - series: cnpg_collector_up{cluster="k8s-prod",namespace="printing",pod="bambuddy-db-2",exported_cluster="bambuddy-db"}
+        values: 1x45
+      - series: cnpg_ha_streaming_replicas{cluster="k8s-prod",namespace="printing",pod="bambuddy-db-2"}
+        values: 1x45
+      - series: barman_cloud_cloudnative_pg_io_last_available_backup_timestamp{cluster="k8s-prod",namespace="printing",pod="bambuddy-db-2"}
+        values: 1000x45
+      - series: cnpg_collector_up{cluster="k8s-prod",namespace="ai",pod="mcphub-db-1",exported_cluster="mcphub-db"}
+        values: 1x35 0x10
+      - series: cnpg_ha_streaming_replicas{cluster="k8s-prod",namespace="ai",pod="mcphub-db-1"}
+        values: 1x10 0x25 0x10
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: CNPGBackupMetricsMissing
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: CNPGStreamingStandbyMissing
+        exp_alerts:
+          - exp_labels:
+              cluster: k8s-prod
+              severity: warning
+              namespace: ai
+              cnpg_cluster: mcphub-db
+            exp_annotations:
+              summary: Database ai/mcphub-db has no confirmed streaming standby
+              description: A database instance is reporting up without confirmation of a streaming standby for 10 minutes. Check replication and exporter health before maintenance; another database failure could interrupt the application or lose unreceived transactions.
+              runbook_url: https://github.com/kelchm/home-lab/blob/main/docs/runbooks/cnpg-backup-restore.md#streaming-standby-is-missing
+      - eval_time: 41m
+        alertname: CNPGClusterOffline
+        exp_alerts:
+          - exp_labels:
+              cluster: k8s-prod
+              severity: critical
+              namespace: ai
+              cnpg_cluster: mcphub-db
+            exp_annotations:
+              summary: CNPG Cluster has no running instances!
+              description: |-
+                CloudNativePG Cluster "ai/mcphub-db" has no ready instances.
+
+                Having an offline cluster means your applications will not be able to access the database, leading to
+                potential service disruption and/or data loss.
+              runbook_url: https://github.com/cloudnative-pg/charts/blob/main/charts/cluster/docs/runbooks/CNPGClusterOffline.md

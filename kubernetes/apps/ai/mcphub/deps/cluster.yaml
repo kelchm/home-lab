@@ -1,0 +1,40 @@
+---
+# Dedicated PostgreSQL backing store for MCPHub OAuth server state (dynamic
+# clients, rotating refresh tokens, approvals) and Better Auth Kanidm sessions.
+# Backends and groups remain declaratively synced from Git/SOPS on startup via
+# MCPHUB_SETTINGS_SYNC=prune, so Barman S3 WAL archiving is omitted for now;
+# Longhorn's default nightly backup still covers the PVCs.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: mcphub-db
+spec:
+  instances: 2
+  primaryUpdateMethod: switchover
+  affinity:
+    podAntiAffinityType: required
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie
+  storage:
+    size: 5Gi
+    storageClass: longhorn
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  monitoring:
+    customQueriesConfigMap:
+      - name: mcphub-db-monitoring
+        key: queries
+    enablePodMonitor: true
+  postgresql:
+    parameters:
+      max_slot_wal_keep_size: 1GB
+    # Apps use IPv4 only; reject IPv6 client connections.
+    pg_hba:
+      - host all all ::/0 reject
+  bootstrap:
+    initdb:
+      database: mcphub
+      owner: mcphub
