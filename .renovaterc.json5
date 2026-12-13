@@ -246,6 +246,15 @@
       enabled: false,
     },
     {
+      // A PostgreSQL major upgrade requires a reload/migration, not an image bump.
+      description: "Music mirror PostgreSQL: offer minor releases only",
+      matchFileNames: ["proxmox/guests/music-mirror/compose.yaml"],
+      matchDatasources: ["docker"],
+      matchPackageNames: ["docker.io/library/postgres", "postgres"],
+      matchUpdateTypes: ["major"],
+      enabled: false,
+    },
+    {
       // PostGIS tags carry both versions, as in 17.11-3.6.4-system-trixie.
       // Docker versioning would treat 3.6.4-system-trixie as a fixed suffix
       // and never offer a PostGIS update. Map PostgreSQL to major.minor so its

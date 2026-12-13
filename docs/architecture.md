@@ -286,7 +286,8 @@ API VIP is managed by the Talos `vipController` (GARP-based at the machine-confi
 10.32.25.21-.23    pve-sbx-{1,2,3}-storage   System 2 host NICs
 10.32.25.24-.29    (reserved, pve-sbx expansion)
 10.32.25.31-.32    spark-{1,2}-storage       System 3 workload hosts (10GbE tagged leg)
-10.32.25.33-.39    (reserved, workload-host expansion)
+10.32.25.33        music-mirror-storage      (reserved, #1842) System 3 storage-attached guest
+10.32.25.34-.39    (reserved, workload-host expansion)
 10.32.25.41-.43    k8s-sbx-{1,2,3}-storage  System 4 node NICs (reserved)
 10.32.25.128-.143  k8s-prod storage-pod range (/28; longhorn-im-prod-{1,2,3} float here)
 10.32.25.144-.159  (reserved, second-cluster storage-pod range)
@@ -320,7 +321,8 @@ Talos nodes do NOT have IPs on Infra Mgmt. Talos has no classic management plane
 10.32.21.1         gateway-workloads        Router interface
 10.32.21.2-.10     (reserved, network/service anchors)
 10.32.21.31-.32    spark-{1,2}              System 3 workload hosts (10GbE, native VLAN)
-10.32.21.33-.39    (reserved, workload-host expansion)
+10.32.21.33        music-mirror             (reserved, #1842) System 3 storage-attached guest
+10.32.21.34-.39    (reserved, workload-host expansion)
 10.32.21.100-.149  fixed guests             Static platform/application guests; .100 hermes-1
 10.32.21.150-.199  DHCP reservations        Long-lived reservations
 10.32.21.200-.239  DHCP                     Dynamic scope
