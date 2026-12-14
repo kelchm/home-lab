@@ -2,7 +2,7 @@
 
 **Status:** Live on `pve-sbx-3` (2026-12-13/14, [#1842](https://github.com/kelchm/home-lab/issues/1842)); Step 0a (`mbdump`), Step 0b (Discogs 19.7M releases), and `crosswalk` loaded and verified from Hyperion over TLS 1.3 `verify-full`. Remaining acceptance item: confirm the first 05:00 `daily-backups` task log excludes `scsi1` (`backup=0`).
 
-Self-hosted, LAN-only PostgreSQL 18 mirror holding public CC0 music metadata dumps (MusicBrainz core `mbdump`, Discogs monthly XML dumps + exact-link crosswalk, and optional later music-filtered Wikidata/Wikipedia extracts) to back Ritornel's lab experiments without public API rate limits or workstation clutter.
+Self-hosted, LAN-only PostgreSQL 18 mirror holding public music metadata dumps—CC0 MusicBrainz core `mbdump`, CC0 Discogs monthly XML dumps + exact-link crosswalk, optional lab-only CC BY-NC-SA 3.0 `mbdump-derived` tag/metadata tables, and optional later music-filtered Wikidata/Wikipedia extracts—to back Ritornel's lab experiments without public API rate limits or workstation clutter.
 
 ## Applied VM specification
 
@@ -23,7 +23,7 @@ Self-hosted, LAN-only PostgreSQL 18 mirror holding public CC0 music metadata dum
 | Postgres image | `docker.io/library/postgres:18.7-trixie` pinned by digest; Renovate holds major upgrades |
 | Guest loader toolchain | Debian `postgresql-client` (`psql 17.12`), `lbzip2`, `pbzip2`, `bzip2`, `pigz`, `zstd`, `jq`, `python3`, `sysstat`, `tmux`, `build-essential`, `pkg-config`, `git`, and `rustup` (`rustc`/`cargo 1.100.1` under `/home/kelchm/.cargo/bin`) |
 
-`pve-sbx` SN770 storage qualification remains open in [#1507](https://github.com/kelchm/home-lab/issues/1507). Because every byte in PostgreSQL is reproducible from archived CC0 dumps on Athena, this mirror carries no irreplaceable state. Run the routine `pve-sbx-3` SMART, kernel AER, and `lvs` thin-pool checks from [`proxmox/README.md`](../../README.md#routine-checks) before and after the first bulk load and record the evidence in `#1507` and `#1842`.
+`pve-sbx` SN770 storage qualification remains open in [#1507](https://github.com/kelchm/home-lab/issues/1507). Because core `mb`, `discogs`, and `crosswalk` table data are reproducible from the archived CC0 dumps on Athena (with the five optional lab-only `mbdump-derived` tables re-fetchable from MusicBrainz, and roles/passwords rebuilt from `init/01-roles.sh` and 1Password), this mirror carries no irreplaceable state. Run the routine `pve-sbx-3` SMART, kernel AER, and `lvs` thin-pool checks from [`proxmox/README.md`](../../README.md#routine-checks) before and after the first bulk load and record the evidence in `#1507` and `#1842`.
 
 ## Repository boundary
 
@@ -65,7 +65,7 @@ Run full Step 0a (`mbdump`) and Step 0b (Discogs XML) loads **detached on the VM
 
 ## Dress-rehearsal verification (2026-12-13/14)
 
-Verified against pinned December 2026 snapshots archived on Athena (`/volume1/music-metadata-dumps/2026-12/`, SHA-256 verified): MusicBrainz `mbdump.tar.bz2` (`20261210-162346`, `7.4 GiB`, Schema Sequence 31) and Discogs `20261201` (`labels` `88 MiB`, `artists` `481 MiB`, `masters` `610 MiB`, `releases` `11 GiB`). Core `mb`, `discogs`, and `crosswalk` tables are CC0; the lab loader also downloaded `mbdump-derived.tar.bz2` (`512 MB`, CC BY-NC-SA 3.0) into `/srv/music-mirror/staging/dumps/` for five lab-only tag/`release_group_meta` tables that remain separate from any commercial CC0-only build.
+Verified against pinned December 2026 CC0 snapshots archived on Athena (`/volume1/music-metadata-dumps/2026-12/`, SHA-256 verified): MusicBrainz `mbdump.tar.bz2` (`20261210-162346`, `7.4 GiB`, Schema Sequence 31) and Discogs `20261201` (`labels` `88 MiB`, `artists` `481 MiB`, `masters` `610 MiB`, `releases` `11 GiB`). Core `mb`, `discogs`, and `crosswalk` tables are CC0; for lab-only genre/tag experiments, the loader also fetched MusicBrainz `mbdump-derived.tar.bz2` (`20261210-162346`, `512 MB`, CC BY-NC-SA 3.0, SHA-256 verified against the same MusicBrainz `SHA256SUMS` file) into `/srv/music-mirror/staging/dumps/` (on `scsi1`, `backup=0`, not archived on Athena; re-fetchable from MusicBrainz on rebuild) for five tag/`release_group_meta` tables kept separate from any commercial CC0-only build.
 
 ### Footprint and load timings
 
@@ -73,7 +73,7 @@ Verified against pinned December 2026 snapshots archived on Athena (`/volume1/mu
 |---|---:|---:|---:|---:|---|
 | `mb` (40 tables + `medium_sig`) | 12.2 min | 42.55 GB | 42.55 GB | 6.82 GB | `59.6M` tracks, `41.4M` recordings, `6.56M` `medium_sig` discs, `6.0M` releases (`32 GiB`) |
 | `discogs` (all editions) | 20.8 min | 91.58 GB | 87.98 GB | 10.89 GB | `19.66M` releases, `182.7M` tracks, `164.3M` normalized credits (`42 GiB`) |
-| `crosswalk` | 5.7 min | 91.70 GB | 89.17 GB | 7.86 GB | `5.38M` release links (`43.7%` of MB releases), `1.32M` artist links (`74.2%` of Discogs credits), `1.10M` RG links, `794k` label links (`1020 MiB`) |
+| `crosswalk` | 5.7 min | 91.70 GB | 89.17 GB | 7.86 GB | `5.38M` release link rows covering `2.63M / 6.01M` distinct MB releases (`43.7%`), `1.32M` artist link rows resolving `122.0M / 164.3M` Discogs credit rows (`74.2%`), `1.10M` RG links, `794k` label links (`1020 MiB`) |
 
 Final PostgreSQL database size is `81.01 GB` decimal (`84 GiB` used / `237 GiB` free on the `320 GiB` XFS disk, `26%`), with `5.8 GiB` steady-state RAM used / `13 GiB` available (`0 B` swap). From Hyperion (`10.32.10.10`), `ritornel_ro` connected over `TLSv1.3` (`TLS_AES_256_GCM_SHA384`, `sslmode=verify-full`) and queried `mb`, `discogs`, and `crosswalk` cleanly while writes, `lo_from_bytea()`, non-TLS logins, and LAN `mirror_loader` logins were rejected.
 
