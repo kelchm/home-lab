@@ -82,7 +82,7 @@ Aggregation ports 7 and 8:
 
 The original Spark commissioning phase did not create Workloads firewall rules. The PVE commissioning session added the three applied containment rules documented below on 2026-08-27, and the Hermes commissioning session added the narrow MetaMCP exception on 2026-08-28; the rest of the topology matrix remains deferred. See the [DGX Spark bring-up runbook](../../docs/runbooks/dgx-spark-bringup.md) for the full host configuration, physical port map, test record, and remaining gates.
 
-UniFi local DNS also contains a Host (A) record for `hermes.home.kelch.io` at `10.32.21.100`. It was added on 2026-08-27 and verified through the gateway resolvers on the Default, Main, Workloads, and K8s Prod networks.
+UniFi local DNS also contains Host (A) records for `hermes.home.kelch.io` at `10.32.21.100` (added on 2026-08-27 and verified through the gateway resolvers on the Default, Main, Workloads, and K8s Prod networks), plus `music-mirror.home.kelch.io` at `10.32.21.33` and `music-mirror-storage.home.kelch.io` at `10.32.25.33` (added on 2026-12-13 under [#1842](https://github.com/kelchm/home-lab/issues/1842), verified from Main).
 
 ## Workloads containment applied state
 
