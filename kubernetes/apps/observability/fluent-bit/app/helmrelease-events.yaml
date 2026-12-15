@@ -30,7 +30,7 @@ spec:
 
     image:
       repository: ghcr.io/kelchm/home-lab/fluent-bit
-      tag: 5.2.1@sha256:5ca4294a6e5c2ba69b6cc3a28ea9ec02dc8a06ac82c285a338ac7195e846c7d1
+      tag: 5.2.2@sha256:c2bbc18523860e236045c54182e6ac5e3b6ee32542e7ab926751da8ca891ea1d
 
     existingConfigMap: fluent-bit-events-config
     # The chart checksums only its own ConfigMap.
