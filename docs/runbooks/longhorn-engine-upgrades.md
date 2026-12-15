@@ -31,6 +31,20 @@ Before each workload, rerun the [gates](#gates-before-each-engine-change). Recor
 
 Detached claims (Scrobl and the two retained TRMNL PostgreSQL 18 claims) upgrade without attachment. Follow [Detached Scrobl](#detached-scrobl) for Scrobl's schedule and ticket checks. If a step fails, stop. Leave the volume detached or the workload scaled down rather than forcing it, preserve the JSON and logs, and follow [Stop and recovery](#stop-and-recovery).
 
+Owner-specific detach handles used on 2026-12-15:
+
+- **VMSingle and VMAlertmanager:** suspend the `victoria-metrics-k8s-stack` HelmRelease, set `spec.paused: true` on both CRs, scale the Deployment or StatefulSet directly, then remove `paused` and resume. The VMAlertmanager StatefulSet uses `OnDelete`, so wait for pod readiness instead of `rollout status`.
+- **CNPG:** scale the application to 0 first, then suspend the app's Kustomization and HelmRelease and annotate the Cluster `cnpg.io/hibernation=on`. Upgrade both instance volumes and the app's claims. Set the annotation to `off`, wait for the same primary and timeline with `ContinuousArchiving=True`, remove the annotation, then restore the app.
+- **Kanidm:** suspend the `kanidm` Kustomization and the `kaniop` HelmRelease, scale the `kaniop` operator to 0, then scale `kanidm-default` to 0. Upgrade all three claims, scale back to 3, and require replication success before restoring the operator and resuming Flux.
+
+### Verified outcome (2026-12-15)
+
+All 42 volumes moved to engine 1.13.1 between 19:28 and 20:16 UTC through planned detaches: the DigiKey canary, the three detached claims, 17 application workloads, observability, the three CNPG stacks and Kanidm. No live replacement, force-detach, drain, switchover or claim deletion was used. Each application was down for about 40–90 s. Each CNPG database was hibernated for about 1 minute, with about 2–3 minutes of application downtime. Identity was down for about 90 s. Every claim kept its UID; CNPG kept its primaries and timelines with streaming and archiving resumed; Kanidm reported incremental replication success.
+
+Final state: 39 attached/healthy and 3 detached volumes, with requested/current engines, 78 running replicas and 39 running engines all at 1.13.1. The 1.12.2 EngineImage has reference count zero. Longhorn retired the three 1.12.2 instance-managers itself once they were empty, leaving three 1.13.1 IMs that pass the storage-interface check and six `/28` allocations. Flux is fully Ready with nothing suspended. Automatic engine upgrades remain zero.
+
+The DigiKey canary recovery point, backup `backup-1fe48ed44bab4b49`, is retained outside recurring-job retention. Kernel logs showed two iSCSI teardown messages after clean unmounts, and no production I/O errors: a workqueue `check_flush_dependency` warning in `__iscsi_unbind_session` on k8s-prod-3, and a `device offline error` sector-0 probe read on k8s-prod-1. The restart churn also raised etcd's fragmentation warning (in use about 43% of about 245 MiB; defragment separately).
+
 ## Longhorn 1.12.2 engine consolidation (completed 2026-11-12)
 
 Procedure for moving existing V1/blockdev volumes to the default engine of the already-installed manager. The owner approved consolidation on 2026-11-11 in [#1282](https://github.com/kelchm/home-lab/issues/1282). This window targets `docker.io/longhornio/longhorn-engine:v1.12.2`; it does not upgrade the manager, chart, Talos, or Kubernetes.
