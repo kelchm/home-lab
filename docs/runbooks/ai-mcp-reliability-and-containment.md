@@ -11,12 +11,13 @@ MetaMCP and MarkItDown were retired in September 2026. MCPHub is the remaining g
 | Source | Allowed destination | Ports | Reason |
 | --- | --- | --- | --- |
 | All AI workloads | CoreDNS pods | UDP/TCP 53 | Cluster DNS |
-| MCPHub | Eight exact MCP pod identities | Each backend's MCP port | Tool aggregation |
+| MCPHub | Nine exact MCP pod identities | Each backend's MCP port | Tool aggregation |
 | Grafana MCP | Grafana pods in `observability` | TCP 3000 | Read-only Grafana API |
 | LEMON manuals MCP | `lemon-website` pods in `lemon-manuals` | TCP 8080 | Self-hosted manual page retrieval |
 | Kubernetes/Flux MCP | Cilium `kube-apiserver` entity | API server ports | Read-only cluster APIs |
 | Grafana functional probe | Admin Traefik pods in `network` | TCP 8443 (Service 443) | HTTPS gateway, scoped bearer auth, tool call and session cleanup |
 | Weather, news, and parts MCPs | Public IPv4 only | TCP 80/443 | Untrusted web/API fetches |
+| X Search MCP | `auth.x.ai`, `api.x.ai`, `cli-chat-proxy.grok.com` (FQDN) | TCP 443 | X Subscription OAuth, xAI Responses API (`x_search`), and billing status |
 
 The public-egress rule explicitly excludes pod/Service space, all RFC 1918
 space, loopback, link-local, CGNAT, benchmarking, documentation, multicast, and
@@ -104,6 +105,10 @@ Remove a manual probe Job after reviewing it:
 ```sh
 kubectl -n ai delete job grafana-mcp-manual-probe
 ```
+
+### X Search rollout check
+
+`x-search-mcp` starts Ready (`/healthz` returns 200) and lists `x-search-x_search` and `x-search-x_read_thread` through MCPHub before OAuth credentials exist. After Flux reconciles `x-search-mcp` and `mcphub`, run the interactive device login (`kubectl exec -it -n ai deploy/x-search-mcp -- x-search-mcp login`), confirm `kubectl exec -n ai deploy/x-search-mcp -- x-search-mcp status` reports valid credentials, and verify a live `x-search-x_search` call through `https://mcphub.home.kelch.io/mcp/research` with an authorized principal.
 
 ## Alerts and memory monitoring
 

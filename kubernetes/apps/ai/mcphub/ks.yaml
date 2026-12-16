@@ -13,6 +13,7 @@ spec:
     - name: lemon-manuals-mcp
     - name: open-meteo-mcp
     - name: pcbparts-mcp
+    - name: x-search-mcp
   healthChecks:
     - apiVersion: helm.toolkit.fluxcd.io/v2
       kind: HelmRelease

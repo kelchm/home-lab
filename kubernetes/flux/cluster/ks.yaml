@@ -68,7 +68,9 @@ spec:
                 kind: HelmRelease
                 name: grafana
             - # Longhorn doesn't support downgrades, and with upgradeVersionCheck off its managers
-              # don't refuse one: retry a failed upgrade, never roll back into an older manager
+              # don't refuse one: retry a failed upgrade, never roll back into an older manager.
+              # Its CRDs are chart templates, so failure cleanup could delete new CRDs, the global
+              # manager and CSI RBAC beneath upgraded managers; 20m outlasts the manager barrier.
               patch: |-
                 apiVersion: helm.toolkit.fluxcd.io/v2
                 kind: HelmRelease
@@ -76,6 +78,8 @@ spec:
                   name: longhorn
                 spec:
                   upgrade:
+                    cleanupOnFail: false
+                    timeout: 20m
                     strategy:
                       name: RetryOnFailure
                     remediation: null

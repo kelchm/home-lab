@@ -1,0 +1,36 @@
+---
+name: music-mirror
+
+services:
+  postgres:
+    image: docker.io/library/postgres:18.7-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    container_name: music-mirror-postgres
+    restart: unless-stopped
+    network_mode: host
+    shm_size: 2gb
+    stop_grace_period: 120s
+    env_file:
+      - path: /srv/music-mirror/.env
+        required: true
+    environment:
+      TZ: America/New_York
+      POSTGRES_DB: music_mirror
+      POSTGRES_INITDB_ARGS: "--data-checksums --locale-provider=builtin --builtin-locale=C.UTF-8"
+    volumes:
+      - /srv/music-mirror/pgdata:/var/lib/postgresql
+      - ./postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ./init:/docker-entrypoint-initdb.d:ro
+      - /srv/music-mirror/tls:/etc/postgresql/tls:ro
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U postgres -d music_mirror"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
