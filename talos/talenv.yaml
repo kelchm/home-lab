@@ -2,3 +2,8 @@
 talosVersion: v1.14.8
 # renovate: datasource=docker depName=ghcr.io/siderolabs/kubelet
 kubernetesVersion: v1.36.8
+# Manual pin for DGX Spark arm64 64K workers (kindlingai/talos-dgx-kernel).
+# Always update both keys together and verify the digest matches the tag via
+# `crane digest ghcr.io/kindlingai/talos-dgx-kernel/installer:<sparkTalosVersion>`.
+sparkTalosVersion: v1.14.8-dgx1022.13-open-64k
+sparkTalosDigest: sha256:ca9d977fc69195e60770323894d53ec5b0898f2e3bb83b3b8a0701892ec6ae6d

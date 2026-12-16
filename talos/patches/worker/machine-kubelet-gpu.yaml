@@ -1,0 +1,8 @@
+# Reserve GPU workers for workloads that explicitly tolerate nvidia.com/gpu.
+# Appends to the global Cilium/Multus startup taints in global/machine-kubelet.yaml.
+machine:
+  kubelet:
+    extraConfig:
+      registerWithTaints:
+        - key: nvidia.com/gpu
+          effect: NoSchedule

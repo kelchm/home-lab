@@ -1,0 +1,13 @@
+# Dedicated XFS user volume for staged Hugging Face model weights and
+# TensorFold persistent caches. Talos auto-mounts at /var/mnt/spark-data
+# (partition label u-spark-data) and preserves it across OS upgrades.
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: spark-data
+provisioning:
+  diskSelector:
+    match: system_disk
+  minSize: 100GiB
+  grow: true
+filesystem:
+  type: xfs

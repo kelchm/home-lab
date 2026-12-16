@@ -84,6 +84,46 @@ nodes:
           ip: "10.32.30.8"
     patches:
       - "@./patches/k8s-prod-3/network-extras.yaml"
+  - hostname: "spark-1"
+    ipAddress: "10.32.30.14"
+    installDiskSelector:
+      serial: "S8C2NG0Y736521"
+    machineSpec:
+      secureboot: false
+    talosImageURL: ghcr.io/kindlingai/talos-dgx-kernel/installer
+    controlPlane: false
+    nodeLabels:
+      nvidia.com/gpu.present: "true"
+    kernelModules:
+      - name: nvidia
+      - name: nvidia_uvm
+      - name: rdma_ucm
+    networkInterfaces:
+      - interface: enP7s7
+        dhcp: false
+        mtu: 9000
+        vlans:
+          - vlanId: 30
+            mtu: 1500
+            addresses:
+              - "10.32.30.14/24"
+            routes:
+              - gateway: "10.32.30.1"
+                network: 0.0.0.0/0
+          - vlanId: 25
+            mtu: 1500
+            addresses:
+              - "10.32.25.14/24"
+      - interface: enp1s0f0np0
+        dhcp: false
+        mtu: 9000
+        addresses:
+          - "198.19.240.11/24"
+      - interface: enP2p1s0f0np0
+        dhcp: false
+        mtu: 9000
+        addresses:
+          - "198.19.241.11/24"
 
 # Global patches
 patches:
@@ -102,4 +142,14 @@ controlPlane:
     - "@./patches/controller/terminated-pod-gc.yaml"
     - "@./patches/controller/volume-ephemeral.yaml"
     - "@./patches/controller/user-volume-longhorn.yaml"
+
+# Worker patches (DGX Spark GPU nodes)
+worker:
+  patches:
+    - "@./patches/worker/install-image.yaml"
+    - "@./patches/worker/machine-kubelet-gpu.yaml"
+    - "@./patches/worker/machine-sysctls-fabric.yaml"
+    - "@./patches/worker/volume-ephemeral.yaml"
+    - "@./patches/worker/user-volume-spark-data.yaml"
+    - "@./patches/worker/watchdog.yaml"
 
