@@ -108,7 +108,7 @@ spec:
               node_uname_info{cluster="k8s-prod", job="node-exporter", machine="aarch64", instance=~"spark-.*"}
             )
             unless on (cluster, instance, job)
-            node_thermal_zone_temp{cluster="k8s-prod", job="node-exporter"}
+            node_thermal_zone_temp{cluster="k8s-prod", job="node-exporter", type="acpitz"}
           for: 15m
           labels:
             severity: warning

@@ -44,6 +44,8 @@ tests:
         values: 1x20
       - series: node_uname_info{cluster="k8s-prod",instance="k8s-prod-1",job="node-exporter",nodename="k8s-prod-1",platform="k8s",machine="x86_64"}
         values: 1x20
+      - series: node_thermal_zone_temp{cluster="k8s-prod",instance="spark-1",job="node-exporter",zone="7",type="soc-thermal"}
+        values: 60x20
       - series: node_thermal_zone_temp{cluster="k8s-prod",instance="spark-2",job="node-exporter",zone="0",type="acpitz"}
         values: 62x20
     alert_rule_test:
@@ -121,7 +123,7 @@ tests:
               severity: warning
             exp_annotations:
               summary: The kernel killed a process for memory on streamer-basement-workbench
-              description: Find the killed process in kernel logs (`journalctl -k | grep -i "killed process"` on PVE/Pi, or VictoriaLogs `{service.name="kernel"}` on Talos Sparks), and check that it came back.
+              description: Find the killed process in kernel logs (`journalctl -k | grep -i "killed process"` on PVE/Pi/legacy DGX OS, or VictoriaLogs `{service.name="kernel"}` on Talos Sparks), and check that it came back.
           - exp_labels:
               instance: spark-1
               platform: spark
@@ -129,7 +131,7 @@ tests:
               severity: warning
             exp_annotations:
               summary: The kernel killed a process for memory on spark-1
-              description: Find the killed process in kernel logs (`journalctl -k | grep -i "killed process"` on PVE/Pi, or VictoriaLogs `{service.name="kernel"}` on Talos Sparks), and check that it came back.
+              description: Find the killed process in kernel logs (`journalctl -k | grep -i "killed process"` on PVE/Pi/legacy DGX OS, or VictoriaLogs `{service.name="kernel"}` on Talos Sparks), and check that it came back.
           - exp_labels:
               instance: spark-2
               platform: k8s
@@ -137,7 +139,7 @@ tests:
               severity: warning
             exp_annotations:
               summary: The kernel killed a process for memory on spark-2
-              description: Find the killed process in kernel logs (`journalctl -k | grep -i "killed process"` on PVE/Pi, or VictoriaLogs `{service.name="kernel"}` on Talos Sparks), and check that it came back.
+              description: Find the killed process in kernel logs (`journalctl -k | grep -i "killed process"` on PVE/Pi/legacy DGX OS, or VictoriaLogs `{service.name="kernel"}` on Talos Sparks), and check that it came back.
       - eval_time: 30m
         alertname: NodeOOMKillDetected
         exp_alerts: []

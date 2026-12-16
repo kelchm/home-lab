@@ -166,7 +166,7 @@ spec:
             severity: warning
           annotations:
             summary: The kernel killed a process for memory on {{ $labels.instance }}
-            description: Find the killed process in kernel logs (`journalctl -k | grep -i "killed process"` on PVE/Pi, or VictoriaLogs `{service.name="kernel"}` on Talos Sparks), and check that it came back.
+            description: Find the killed process in kernel logs (`journalctl -k | grep -i "killed process"` on PVE/Pi/legacy DGX OS, or VictoriaLogs `{service.name="kernel"}` on Talos Sparks), and check that it came back.
 
         # Headroom to each CPU's own limit: the critical temperature the PVE hosts report;
         # 95 C for the k8s-prod nodes' Ryzen, which reports none, read from the hotter of
