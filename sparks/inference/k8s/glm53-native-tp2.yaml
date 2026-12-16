@@ -22,7 +22,9 @@ data:
   # Verify /sys/class/net/<if>/device/infiniband per node (P2 rail first: enP2p1s0f0np0 -> mlx5_2, enp1s0f0np0 -> mlx5_0).
   TF_ROCE_HCA: "mlx5_2,mlx5_0"
   TF_ROCE_MAX_KB: "4096"
-  NCCL_SOCKET_IFNAME: "enP7s7,enP2p1s0f0np0,enp1s0f0np0"
+  # Leading '=' forces exact interface name matching so enP7s7.30 never
+  # prefix-matches VLAN 25 storage (enP7s7.25) or VLAN 242 SDR (enP7s7.242).
+  NCCL_SOCKET_IFNAME: "=enP7s7.30,enP2p1s0f0np0,enp1s0f0np0"
   # Injected by SparkRun's adapter on DGX OS and not defaulted by tensorfold-entrypoint.
   NCCL_IB_GID_INDEX: "3"
   NCCL_IB_DISABLE: "0"
