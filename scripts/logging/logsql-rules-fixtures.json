@@ -1101,8 +1101,8 @@
      "fields": {
       "service.name": "kernel",
       "service.namespace": "talos",
-      "k8s.node.name": "spark-2",
-      "host.name": "spark-2",
+      "k8s.node.name": "k8s-prod-spark-2",
+      "host.name": "k8s-prod-spark-2",
       "severity_number": 17,
       "_msg": "NVRM: nvAssertFailedNoLog: Assertion failed: NV_ERR_NO_MEMORY"
      },
@@ -1112,7 +1112,7 @@
    "expect": [
     {
      "labels": {
-      "instance": "spark-2"
+      "instance": "k8s-prod-spark-2"
      },
      "value": 1
     }
@@ -1184,7 +1184,7 @@
      "fields": {
       "service.name": "inference",
       "k8s.namespace.name": "inference",
-      "k8s.node.name": "spark-1",
+      "k8s.node.name": "k8s-prod-spark-1",
       "inference.model": "GLM-5.3-Flash",
       "event.name": "inference.disk_cache.verify_failed",
       "error.type": "HashMismatch",
@@ -1197,7 +1197,7 @@
    "expect": [
     {
      "labels": {
-      "instance": "spark-1",
+      "instance": "k8s-prod-spark-1",
       "model": "GLM-5.3-Flash"
      },
      "value": 1

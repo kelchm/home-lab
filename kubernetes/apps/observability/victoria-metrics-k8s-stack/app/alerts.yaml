@@ -105,7 +105,7 @@ spec:
         - alert: NodeBoardTemperatureSensorMissing
           expr: |
             group by (cluster, instance, job, nodename, platform) (
-              node_uname_info{cluster="k8s-prod", job="node-exporter", machine="aarch64", instance=~"spark-.*"}
+              node_uname_info{cluster="k8s-prod", job="node-exporter", machine="aarch64", instance=~"k8s-prod-spark-.*"}
             )
             unless on (cluster, instance, job)
             node_thermal_zone_temp{cluster="k8s-prod", job="node-exporter", type="acpitz"}

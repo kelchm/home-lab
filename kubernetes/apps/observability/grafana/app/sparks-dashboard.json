@@ -553,7 +553,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^spark-1/"
+              "options": "/^(k8s-prod-)?spark-1/"
             },
             "properties": [
               {
@@ -568,7 +568,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^spark-2/"
+              "options": "/^(k8s-prod-)?spark-2/"
             },
             "properties": [
               {
@@ -744,7 +744,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^spark-1/"
+              "options": "/^(k8s-prod-)?spark-1/"
             },
             "properties": [
               {
@@ -759,7 +759,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^spark-2/"
+              "options": "/^(k8s-prod-)?spark-2/"
             },
             "properties": [
               {
@@ -934,7 +934,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^spark-1/"
+              "options": "/^(k8s-prod-)?spark-1/"
             },
             "properties": [
               {
@@ -949,7 +949,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^spark-2/"
+              "options": "/^(k8s-prod-)?spark-2/"
             },
             "properties": [
               {
@@ -1177,7 +1177,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^spark-1/"
+              "options": "/^(k8s-prod-)?spark-1/"
             },
             "properties": [
               {
@@ -1192,7 +1192,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^spark-2/"
+              "options": "/^(k8s-prod-)?spark-2/"
             },
             "properties": [
               {
@@ -1373,7 +1373,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^spark-1/"
+              "options": "/^(k8s-prod-)?spark-1/"
             },
             "properties": [
               {
@@ -1388,7 +1388,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^spark-2/"
+              "options": "/^(k8s-prod-)?spark-2/"
             },
             "properties": [
               {
@@ -1499,7 +1499,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^spark-1/"
+              "options": "/^(k8s-prod-)?spark-1/"
             },
             "properties": [
               {
@@ -1514,7 +1514,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^spark-2/"
+              "options": "/^(k8s-prod-)?spark-2/"
             },
             "properties": [
               {
@@ -1669,7 +1669,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^spark-1/"
+              "options": "/^(k8s-prod-)?spark-1/"
             },
             "properties": [
               {
@@ -1684,7 +1684,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^spark-2/"
+              "options": "/^(k8s-prod-)?spark-2/"
             },
             "properties": [
               {
@@ -1861,7 +1861,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^spark-1/"
+              "options": "/^(k8s-prod-)?spark-1/"
             },
             "properties": [
               {
@@ -1876,7 +1876,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^spark-2/"
+              "options": "/^(k8s-prod-)?spark-2/"
             },
             "properties": [
               {
@@ -1950,7 +1950,7 @@
           "refId": "node"
         },
         "includeAll": true,
-        "allValue": "spark-.*",
+        "allValue": "(k8s-prod-)?spark-.*",
         "multi": true,
         "refresh": 2,
         "sort": 1,

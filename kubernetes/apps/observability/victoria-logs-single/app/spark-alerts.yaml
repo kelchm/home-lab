@@ -20,10 +20,10 @@ spec:
         # A warning because one or two isolated lines have been harmless on
         # other pairs. Repeats mean the engine is going down. Matches both
         # legacy DGX OS (`service.namespace:=spark`) and Talos Sparks in
-        # `k8s-prod` (`service.namespace:=talos k8s.node.name:~"^spark-"`).
+        # `k8s-prod` (`service.namespace:=talos k8s.node.name:~"^k8s-prod-spark-"`).
         - alert: NodeGPUMemoryExhausted
           expr: >-
-            _time:15m {service.name="kernel"} (service.namespace:=spark OR (service.namespace:=talos k8s.node.name:~"^spark-")) "NV_ERR_NO_MEMORY"
+            _time:15m {service.name="kernel"} (service.namespace:=spark OR (service.namespace:=talos k8s.node.name:~"^k8s-prod-spark-")) "NV_ERR_NO_MEMORY"
             | format "<host.name>" as instance
             | format if (instance:"") "<k8s.node.name>" as instance
             | stats by (instance) count() as failures
@@ -33,9 +33,9 @@ spec:
             summary: "{{ $labels.instance }} logged {{ $value }} GPU memory failures in 15 minutes"
             description: >-
               The kernel on {{ $labels.instance }} logged NV_ERR_NO_MEMORY. A
-              failed allocation latches the engine broken, so check /health
-              on spark-1. Restart the model if it reports a fault or the
-              failures repeat.
+              failed allocation latches the engine broken, so check /health on
+              k8s-prod-spark-1 (or spark-1 on legacy DGX OS). Restart the model
+              if it reports a fault or the failures repeat.
 
         # Native Zig TensorFold logs disk prompt-cache verification failures
         # (`--learn-conversations` with `TF_IMPRINT_VERIFY=1`) either through
