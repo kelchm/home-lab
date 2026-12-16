@@ -38,9 +38,24 @@ function expect_failure() {
     echo "ok: ${name} rejected (${diagnostic})"
 }
 
+function expect_success() {
+    local name="$1"
+    if ! "${SCRIPT_DIR}/validate-talos.sh" "${TEST_DIR}/talos" > "${TEST_DIR}/output.log" 2>&1; then
+        echo "FAIL: ${name} unexpectedly failed" >&2
+        cat "${TEST_DIR}/output.log" >&2
+        return 1
+    fi
+}
+
+function reset_x86_fixture() {
+    reset_fixture
+    yq -i '.nodes |= map(select(.controlPlane == true)) | del(.worker)' "${TEST_DIR}/talos/talconfig.yaml"
+    yq -i 'del(.sparkTalosVersion) | del(.sparkTalosDigest)' "${TEST_DIR}/talos/talenv.yaml"
+}
+
 reset_fixture
 # First prove that unusable SOPS defaults do not affect rendering.
-"${SCRIPT_DIR}/validate-talos.sh" "${TEST_DIR}/talos" > "${TEST_DIR}/output.log" 2>&1
+expect_success 'SOPS default inputs ignored'
 echo "ok: SOPS default inputs ignored"
 
 printf 'machine: [\n' > "${TEST_DIR}/talos/patches/global/machine-files.yaml"
@@ -50,23 +65,23 @@ reset_fixture
 yq -i '.filesystem.invalidField = true' "${TEST_DIR}/talos/patches/controller/user-volume-longhorn.yaml"
 expect_failure 'unknown UserVolumeConfig field' 'invalidField'
 
-reset_fixture
+reset_x86_fixture
 talos_version="$(yq --exit-status '.talosVersion' "${TEST_DIR}/talos/talenv.yaml")"
 talos_minor="${talos_version%.*}"
 yq -i ".machine.install.image = \"ghcr.io/kindlingai/talos-dgx-kernel/installer:${talos_minor}.5-dgx1022.11-open-64k\"" \
     "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
-"${SCRIPT_DIR}/validate-talos.sh" "${TEST_DIR}/talos" > "${TEST_DIR}/output.log" 2>&1
+expect_success 'Kindling DGX installer tag within the same Talos minor'
 echo 'ok: Kindling DGX installer tag within the same Talos minor accepted'
 
-reset_fixture
+reset_x86_fixture
 yq -i '.nodes += [{
-    "hostname": "spark-1",
-    "ipAddress": "10.32.30.14",
+    "hostname": "spark-test-1",
+    "ipAddress": "10.32.30.214",
     "installDisk": "/dev/nvme0n1",
     "controlPlane": false,
     "patches": ["machine:\n  install:\n    image: ghcr.io/kindlingai/talos-dgx-kernel/installer:'"${talos_minor}"'.5-dgx1022.11-open-64k"]
 }]' "${TEST_DIR}/talos/talconfig.yaml"
-spark_image="$("${SCRIPT_DIR}/../talos/node-install-image.sh" 10.32.30.14 "${TEST_DIR}/talos")"
+spark_image="$("${SCRIPT_DIR}/../talos/node-install-image.sh" 10.32.30.214 "${TEST_DIR}/talos")"
 if [[ "${spark_image}" != "ghcr.io/kindlingai/talos-dgx-kernel/installer:${talos_minor}.5-dgx1022.11-open-64k" ]]; then
     echo "FAIL: node-install-image.sh returned unexpected Spark image: ${spark_image}" >&2
     exit 1
@@ -78,10 +93,71 @@ if [[ "${x86_image}" != "factory.talos.dev/installer/"*":${talos_version}" ]]; t
 fi
 echo 'ok: node-install-image.sh resolves patched Kindling image for workers and Factory image for x86'
 
-reset_fixture
+reset_x86_fixture
 yq -i '.machine.install.image = "ghcr.io/kindlingai/talos-dgx-kernel/installer:v1.13.1-dgx1022.12-open-64k"' \
     "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
 expect_failure 'Kindling minor version drift' '.machine.install.image version v1.13.1-dgx1022.12-open-64k does not match talenv.yaml'
+
+reset_x86_fixture
+yq -i ".machine.install.image = \"ghcr.io/kindlingai/talos-dgx-kernel/installer:${talos_minor}.8-dgx1022.13-standard-4k\"" \
+    "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
+expect_failure 'Kindling wrong variant tag' ".machine.install.image version ${talos_minor}.8-dgx1022.13-standard-4k does not match talenv.yaml"
+
+reset_x86_fixture
+fake_digest="sha256:$(printf 'a%.0s' {1..64})"
+yq -i ".machine.install.image = \"ghcr.io/kindlingai/talos-dgx-kernel/installer:${talos_minor}.8-dgx1022.13-open-64k@${fake_digest}\"" \
+    "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
+expect_failure 'Kindling combined tag+digest' 'cannot combine both a tag and a digest'
+
+reset_x86_fixture
+yq -i ".machine.install.image = \"factory.talos.dev/installer:${talos_version}@${fake_digest}\"" \
+    "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
+expect_failure 'Factory combined tag+digest' 'cannot combine both a tag and a digest'
+
+reset_x86_fixture
+yq -i ".sparkTalosVersion = \"${talos_minor}.8-dgx1022.13-open-64k\" | .sparkTalosDigest = \"${fake_digest}\"" \
+    "${TEST_DIR}/talos/talenv.yaml"
+yq -i '.nodes += [{
+    "hostname": "spark-test-1",
+    "ipAddress": "10.32.30.214",
+    "installDisk": "/dev/nvme0n1",
+    "controlPlane": false,
+    "patches": ["machine:\n  install:\n    image: ghcr.io/kindlingai/talos-dgx-kernel/installer@${sparkTalosDigest}"]
+}]' "${TEST_DIR}/talos/talconfig.yaml"
+expect_success 'digest-only Kindling installer with matching talenv metadata'
+spark_digest_image="$("${SCRIPT_DIR}/../talos/node-install-image.sh" 10.32.30.214 "${TEST_DIR}/talos")"
+if [[ "${spark_digest_image}" != "ghcr.io/kindlingai/talos-dgx-kernel/installer@${fake_digest}" ]]; then
+    echo "FAIL: node-install-image.sh returned unexpected digest-only Spark image: ${spark_digest_image}" >&2
+    exit 1
+fi
+echo 'ok: digest-only Kindling installer accepted with matching sparkTalosVersion and sparkTalosDigest'
+
+reset_x86_fixture
+yq -i ".machine.install.image = \"ghcr.io/kindlingai/talos-dgx-kernel/installer@${fake_digest}\"" \
+    "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
+expect_failure 'Kindling digest without talenv metadata' 'requires sparkTalosVersion and sparkTalosDigest in talenv.yaml'
+
+reset_x86_fixture
+yq -i ".sparkTalosVersion = \"v1.13.1-dgx1022.12-open-64k\" | .sparkTalosDigest = \"${fake_digest}\"" \
+    "${TEST_DIR}/talos/talenv.yaml"
+yq -i ".machine.install.image = \"ghcr.io/kindlingai/talos-dgx-kernel/installer@${fake_digest}\"" \
+    "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
+expect_failure 'Kindling digest with drifted sparkTalosVersion minor' 'sparkTalosVersion (v1.13.1-dgx1022.12-open-64k) does not match talenv.yaml minor'
+
+reset_x86_fixture
+yq -i ".sparkTalosVersion = \"${talos_minor}.8-dgx1022.13-standard-4k\" | .sparkTalosDigest = \"${fake_digest}\"" \
+    "${TEST_DIR}/talos/talenv.yaml"
+yq -i ".machine.install.image = \"ghcr.io/kindlingai/talos-dgx-kernel/installer@${fake_digest}\"" \
+    "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
+expect_failure 'Kindling digest with wrong sparkTalosVersion variant' "sparkTalosVersion (${talos_minor}.8-dgx1022.13-standard-4k) does not match talenv.yaml minor"
+
+reset_x86_fixture
+other_digest="sha256:$(printf 'b%.0s' {1..64})"
+yq -i ".sparkTalosVersion = \"${talos_minor}.8-dgx1022.13-open-64k\" | .sparkTalosDigest = \"${other_digest}\"" \
+    "${TEST_DIR}/talos/talenv.yaml"
+yq -i ".machine.install.image = \"ghcr.io/kindlingai/talos-dgx-kernel/installer@${fake_digest}\"" \
+    "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
+expect_failure 'Kindling digest mismatch with sparkTalosDigest' 'does not match talenv.yaml sparkTalosDigest'
 
 reset_fixture
 yq -i ".machine.install.image = \"factory.talos.dev/installer:${talos_version}-rc.0\"" \
