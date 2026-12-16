@@ -99,6 +99,25 @@ spec:
               Node-exporter is still reporting {{ $labels.nodename }}, but its
               CPU Tctl hwmon sensor has been absent for 15 minutes.
 
+        # arm64 GB10 GPU workers expose board thermal zones via acpitz instead
+        # of k10temp Tctl; alert if node_thermal_zone_temp disappears so
+        # NodeBoardTemperatureCritical cannot go silently dark.
+        - alert: NodeBoardTemperatureSensorMissing
+          expr: |
+            group by (cluster, instance, job, nodename, platform) (
+              node_uname_info{cluster="k8s-prod", job="node-exporter", machine="aarch64", instance=~"spark-.*"}
+            )
+            unless on (cluster, instance, job)
+            node_thermal_zone_temp{cluster="k8s-prod", job="node-exporter"}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Board temperature sensor is missing on {{ $labels.nodename }}
+            description: >-
+              Node-exporter is still reporting {{ $labels.nodename }}, but its
+              ACPI thermal zone temperature metrics have been absent for 15 minutes.
+
         - alert: NodeNVMeTemperatureSensorMissing
           expr: |
             group by (cluster, instance, job, nodename, platform) (
