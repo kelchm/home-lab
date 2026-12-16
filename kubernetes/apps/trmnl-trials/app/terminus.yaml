@@ -20,7 +20,7 @@ spec:
           app:
             image:
               repository: ghcr.io/usetrmnl/terminus
-              tag: latest@sha256:bbfbadc174cf9009828e6b5d6938b29fab074402779b74a7b1099eccea79f718
+              tag: latest@sha256:cf643cff09118a2540f4244a46d2bd21cb2428ed9b157bd28377561625dae55b
             env:
               TZ: America/New_York
               HANAMI_PORT: '2300'
@@ -125,7 +125,7 @@ spec:
           worker:
             image:
               repository: ghcr.io/usetrmnl/terminus
-              tag: latest@sha256:bbfbadc174cf9009828e6b5d6938b29fab074402779b74a7b1099eccea79f718
+              tag: latest@sha256:cf643cff09118a2540f4244a46d2bd21cb2428ed9b157bd28377561625dae55b
             env:
               HANAMI_PORT: '2300'
               API_URI: https://terminus.home.kelch.io
