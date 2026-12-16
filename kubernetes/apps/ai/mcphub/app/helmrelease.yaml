@@ -26,7 +26,7 @@ spec:
           app:
             image:
               repository: docker.io/samanhappy/mcphub
-              tag: 1.3.6@sha256:6544ae05d04e949de232679c1433438c5f760597a22c93c189e5991e6da01dd4
+              tag: 1.3.13@sha256:0b9de42462eba08810499f4e3f249c71c61662c161d6bf0d768fa075b5f60c4c
             env:
               NODE_ENV: production
               PORT: "3000"

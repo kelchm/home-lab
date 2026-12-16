@@ -83,7 +83,7 @@ services:
 
   vmagent:
     <<: *service
-    image: docker.io/victoriametrics/vmagent:v1.157.0@sha256:cd0b125ac86821cbd6a020fc048908b2fc138d2ac121485c621a40ee63c93070
+    image: docker.io/victoriametrics/vmagent:v1.158.0@sha256:3eeb7e7607687d926a2d70379575e0e087715a61a1d779c5e808ab7ca87c69d3
     command:
       - -httpListenAddr=127.0.0.1:8429
       - -promscrape.config=/etc/vmagent/scrape.yaml
@@ -104,7 +104,7 @@ services:
   # logs/fluent-bit.yaml and inference-logs/inference.yaml.
   fluent-bit:
     <<: *service
-    image: docker.io/fluent/fluent-bit:5.2.1@sha256:8db4e4fc1009fd6dabac7e6a3366ad006ca0c3a140ea938db79044d52964943d
+    image: docker.io/fluent/fluent-bit:5.2.2@sha256:eea52a2acac36efb36a1c19b14adce3b739ac2fe75aaa1a2cb6947a314db4caa
     # Root without capabilities, to read the root-owned journal and token.
     user: "0:0"
     command: ["-c", "/fluent-bit/etc/inference.yaml"]

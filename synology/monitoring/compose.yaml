@@ -52,7 +52,7 @@ services:
 
   vmagent:
     <<: [*service, *after-publish]
-    image: docker.io/victoriametrics/vmagent:v1.157.0@sha256:cd0b125ac86821cbd6a020fc048908b2fc138d2ac121485c621a40ee63c93070
+    image: docker.io/victoriametrics/vmagent:v1.158.0@sha256:3eeb7e7607687d926a2d70379575e0e087715a61a1d779c5e808ab7ca87c69d3
     command:
       - -httpListenAddr=127.0.0.1:8429
       - -promscrape.config=/config/scrape.yaml
@@ -72,7 +72,7 @@ services:
   # whole because publish replaces its files, which a bind of one file would not follow.
   fluent-bit:
     <<: [*service, *after-publish]
-    image: docker.io/fluent/fluent-bit:5.2.1@sha256:8db4e4fc1009fd6dabac7e6a3366ad006ca0c3a140ea938db79044d52964943d
+    image: docker.io/fluent/fluent-bit:5.2.2@sha256:eea52a2acac36efb36a1c19b14adce3b739ac2fe75aaa1a2cb6947a314db4caa
     # Root without capabilities reads the root-only token as its owner, and the journal as
     # its owner or through DSM's log group.
     user: "0:19"
@@ -88,7 +88,7 @@ services:
     stop_grace_period: 40s
 
   publish:
-    image: docker.io/library/busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+    image: docker.io/library/busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
     command: ["install", "-m", "0644", "/source/scrape.yaml", "/source/snmp.yml", "/source/fluent-bit.yaml", "/source/host.lua", "/config/"]
     labels:
       cd.doco.deployment.one_shot: "true"

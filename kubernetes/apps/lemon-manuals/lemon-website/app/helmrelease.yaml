@@ -22,7 +22,7 @@ spec:
             image:
               # renovate: datasource=docker depName=docker.io/library/alpine
               repository: docker.io/library/alpine
-              tag: 3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+              tag: 3.25.1@sha256:d9cf96350ec9866cddd85dd2e5aabdde338cd3171de5cac73f2d3f02f3eb21e6
             # sha256 gate: the executed binary must match the hash pinned
             # here in git (verified identical to the qB-checked torrent
             # copy), so a swapped file on the NAS fails closed instead of

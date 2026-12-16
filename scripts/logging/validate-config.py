@@ -8,7 +8,7 @@ import subprocess
 root = Path(__file__).resolve().parents[2]
 app = root / 'kubernetes/apps/observability/fluent-bit/app'
 values = json.loads(subprocess.check_output(['yq', '-o=json', '.spec.values', str(app / 'helmrelease.yaml')]))
-assert values['image']['repository'] == 'fluent/fluent-bit'
+assert values['image']['repository'] == 'ghcr.io/kelchm/home-lab/fluent-bit'
 assert re.fullmatch(r'[0-9.]+@sha256:[a-f0-9]{64}', values['image']['tag'])
 assert values['existingConfigMap'] == 'fluent-bit-config'
 security = values['securityContext']

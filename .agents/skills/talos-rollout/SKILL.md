@@ -68,7 +68,7 @@ Then, in order:
 
 ## Roll one node
 
-Use the inventory in `talos/talconfig.yaml` (control-plane/storage nodes `k8s-prod-1`–`k8s-prod-3` at `10.32.30.11`–`10.32.30.13`, plus any enrolled worker nodes). Non-control-plane workers do not run etcd or Longhorn instance-managers; `verify-node.sh` skips the per-node instance-manager wait for workers while still gating on Talos API version (matched to the node's rendered `.machine.install.image`), Kubernetes Ready, Multus CNI config, arm64 delivered CPU clock (`scripts/arm64-delivered-clock.sh`, which checks `cppc_cpufreq` and AMU `cpuinfo_avg_freq` under load because `scaling_cur_freq` still reads full boost if ACPI CPPC Enable is unset), cluster-wide Longhorn health, and Cilium policy enforcement.
+Use the inventory in `talos/talconfig.yaml` (control-plane/storage nodes `k8s-prod-1`–`k8s-prod-3` at `10.32.30.11`–`10.32.30.13`, plus any enrolled worker nodes). Non-control-plane workers do not run etcd or Longhorn instance-managers; `verify-node.sh` skips the per-node instance-manager wait for workers while still gating on Talos API version (matched to the node's rendered `.machine.install.image`), Kubernetes Ready, Multus CNI config, cluster-wide Longhorn health, and Cilium policy enforcement.
 
 For the selected node:
 

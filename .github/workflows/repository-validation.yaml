@@ -314,7 +314,7 @@ jobs:
 
       - name: Install yq
         if: needs.pre-job.outputs.kanidm_compatibility_changed == 'true'
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           install_args: "aqua:mikefarah/yq"
 
@@ -343,7 +343,7 @@ jobs:
 
       - name: Install Kubernetes validation tools
         if: needs.pre-job.outputs.kubernetes_changed == 'true'
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           install_args: "aqua:fluxcd/flux2 aqua:yannh/kubeconform aqua:mikefarah/yq aqua:prometheus/prometheus aqua:prometheus/alertmanager"
 
@@ -456,7 +456,7 @@ jobs:
 
       - name: Install Talos validation tools
         if: needs.pre-job.outputs.talos_changed == 'true'
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           install_args: "aqua:budimanjojo/talhelper aqua:siderolabs/talos aqua:mikefarah/yq aqua:jqlang/jq"
 
@@ -481,7 +481,7 @@ jobs:
 
       - name: Install bootstrap validation tools
         if: needs.pre-job.outputs.bootstrap_changed == 'true'
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           install_args: "aqua:helm/helm aqua:helmfile/helmfile aqua:yannh/kubeconform"
 
@@ -519,7 +519,7 @@ jobs:
 
       - name: Install SOPS validation tools
         if: needs.pre-job.outputs.sops_changed == 'true'
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           install_args: "aqua:getsops/sops aqua:mikefarah/yq aqua:FiloSottile/age"
 
@@ -554,7 +554,7 @@ jobs:
 
       - name: Install yq, ShellCheck, SOPS and age
         if: needs.pre-job.outputs.synology_changed == 'true'
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           install_args: "aqua:mikefarah/yq aqua:koalaman/shellcheck aqua:getsops/sops aqua:FiloSottile/age"
 
@@ -598,7 +598,7 @@ jobs:
 
       - name: Install host monitoring validation tools
         if: needs.pre-job.outputs.hosts_changed == 'true'
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           install_args: "aqua:mikefarah/yq aqua:prometheus/prometheus"
 
@@ -631,7 +631,7 @@ jobs:
 
       - name: Install ShellCheck, Task, yq and age
         if: needs.pre-job.outputs.scripts_changed == 'true'
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           install_args: "aqua:koalaman/shellcheck aqua:go-task/task aqua:mikefarah/yq aqua:FiloSottile/age"
 
@@ -702,9 +702,9 @@ jobs:
 
       - name: Install uv
         if: needs.pre-job.outputs.skills_changed == 'true'
-        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"
+          version: "0.13.15"
           enable-cache: false
 
       - name: Validate Agent Skills
@@ -776,7 +776,7 @@ jobs:
 
       - name: Install lychee
         if: needs.pre-job.outputs.docs_changed == 'true'
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           install_args: "aqua:lycheeverse/lychee"
 
@@ -805,9 +805,9 @@ jobs:
 
       - name: Install uv
         if: needs.pre-job.outputs.sparkrun_changed == 'true'
-        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"
+          version: "0.13.15"
           enable-cache: false
 
       # The API access test loads its policy into network namespaces with the real nft.
@@ -847,7 +847,7 @@ jobs:
           persist-credentials: false
 
       - name: Install workflow validation tools
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           install_args: "aqua:rhysd/actionlint aqua:koalaman/shellcheck"
 
@@ -862,6 +862,7 @@ jobs:
             -c "renovate-config-validator --no-global .renovaterc.json5 &&
             node scripts/ci/test-renovate-workflow-images.mjs &&
             node scripts/ci/test-renovate-caddy.mjs &&
+            node scripts/ci/test-renovate-fluent-bit.mjs &&
             node scripts/ci/test-renovate-cni.mjs &&
             node scripts/ci/test-renovate-oci-charts.mjs"
 

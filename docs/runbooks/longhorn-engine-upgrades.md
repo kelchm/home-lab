@@ -1,6 +1,61 @@
-# Longhorn V1 engine consolidation
+# Longhorn V1 engine upgrades
 
-Procedure for moving existing V1/blockdev volumes to the default engine of the already-installed manager. The owner approved consolidation on 2026-11-11 in [#1282](https://github.com/kelchm/home-lab/issues/1282). This window targets `docker.io/longhornio/longhorn-engine:v1.12.2`; it does not upgrade the manager, chart, Talos, or Kubernetes. [Longhorn 1.13](https://github.com/kelchm/home-lab/pull/686) remains held on its separate release and manager-transition conditions.
+Procedures for moving existing V1/blockdev volumes to the default engine of the already-installed manager, tracked in [#1282](https://github.com/kelchm/home-lab/issues/1282). The [1.13.1 manager transition](#1131-manager-transition-2026-12-15) left every volume on engine 1.12.2; [offline 1.13.1 engine upgrades](#offline-1131-engine-upgrades) is the current procedure. The 1.12.2 consolidation below is the completed historical window and remains the reference for the shared gates, canary recovery evidence, Scrobl's owned maintenance attachment and recovery.
+
+## 1.13.1 manager transition (2026-12-15)
+
+The [Longhorn-only Helm failure guard](https://github.com/kelchm/home-lab/pull/1863) went live first: `cleanupOnFail: false`, `timeout: 20m`, `RetryOnFailure` without remediation. [#686](https://github.com/kelchm/home-lab/pull/686) merged at 19:08:02 UTC in the owner-approved window. The old managers exited at about 19:09:15 and the new managers were Running at 19:09:29. Two upgrade leaders exited once because the admission webhook was not yet serving. The third completed the resource migration at 19:09:51, and Helm recorded release v18 `UpgradeSucceeded` at about 19:10. The three 1.13.1 instance-managers were Running by 19:11:15. Manager logs were clean from 19:11:30.
+
+Accepted state:
+
+- `current-longhorn-version=v1.13.1`; 28 Longhorn CRDs Established.
+- The global-manager Lease renews; its three pods use the manager service account and stay off the storage network.
+- The CSI attacher, provisioner (v6.4.1), resizer and snapshotter run as `longhorn-csi-service-account`; the node plugin keeps the manager account. The only sidecar permission denial is the snapshotter disabling VolumeGroupSnapshot, because the chart grants `groupsnapshot.storage.k8s.io` to the manager role rather than the CSI role; this cluster has no VolumeSnapshotClass or group-snapshot use.
+- Six instance-managers: three 1.12.2 IMs still host all existing engines and replicas unchanged, and three idle 1.13.1 IMs. Every manager and IM passed the [storage-interface check](longhorn-storage-network-cutover.md#prove-each-replacement-has-the-filter). The `/28` holds nine allocations: retired manager addresses were reused and the old IMs kept theirs.
+- Recurring jobs kept retain 7/4 and gained `retentionPolicy: count-based`. Automatic engine upgrades stayed at zero. Snapshots, engines and replicas were otherwise identical to the pre-merge baseline.
+
+Measured interruption: one-second fsync writers on fresh scratch volumes on each node logged no failed writes, with a maximum gap of 2 s between entries, and all 34 consumer pods kept their identities and restart counts. CNPG streaming and WAL archiving continued, with no PostgreSQL errors. Kanidm stayed Available. Post-upgrade, scratch PVCs on each node passed provisioning, attach, a 64 MiB checksum write, online expansion to 2 GiB, a Longhorn snapshot and a clean detach. A fresh NFS backup restored on another node with a matching checksum. All scratch volumes and the scratch backup were removed.
+
+One observation: 22 ms after a scratch volume's capacity change on k8s-prod-3, the kernel logged a single `critical medium error` reading the last 4 KiB; the ext4 online resize then succeeded and the data verified. Watch for it on production expansions.
+
+## Offline 1.13.1 engine upgrades
+
+Planned detaches are the default. Live replacement keeps the open [replacement-timeout bug](https://github.com/longhorn/longhorn/issues/14520) risk and needs a separate explicit choice. Each window is approved separately and names its volumes and the accepted downtime. Start with the DigiKey canary. Group the remaining claims by owning workload. Use HA databases' planned role changes and identity's one-replica-at-a-time handling only when the owner approves that availability plan. The engine motivation is the V1 [trim/unmap fix](https://github.com/longhorn/longhorn-engine/commit/8119cd0c). Mounts use no `discard` and no filesystem-trim recurring job exists, so exposure is limited to manual trims; Photon and Lemon (regenerable) currently carry removed, unpurged snapshots.
+
+Before each workload, rerun the [gates](#gates-before-each-engine-change). Record the claim UID, volume, pod UIDs and restart counts, replicas, HelmRelease revision and an application check. Require a Completed backup from the last 24 hours, or for the canary, the restored-copy evidence below. Keep `concurrent-automatic-engine-upgrade-per-node-limit=0`.
+
+1. Detach through the owner, preserving the claim. For a Flux HelmRelease Deployment or plain StatefulSet: `flux suspend hr <release> -n <ns>`, then `kubectl -n <ns> scale <kind>/<name> --replicas=0`. Operator-owned workloads (Kanidm, VMSingle, VMAlertmanager, CNPG) scale through their custom resource or CNPG hibernation, because the operator reverts a direct scale. CNPG instance scale-down can delete a standby's PVC. Every StatefulSet here retains claims when scaled. Never delete a PVC, force-detach or drain a node.
+2. Wait for the pods to be gone and the Longhorn volume `detached`, with its attachment-ticket map empty or equal to its recorded baseline.
+3. Open the frontend API forward and set `volume` and `lh_api` as in [Upgrade one volume](#upgrade-one-volume); that section's attached-state check and 1.12.2 body do not apply here. Confirm `engineUpgrade` is offered, then submit it once. Require `spec.image == status.currentImage ==` 1.13.1 and every Replica's image at 1.13.1 while detached.
+
+   ```sh
+   curl --noproxy '*' --connect-timeout 5 --max-time 30 --fail-with-body --silent --show-error \
+     -H 'Content-Type: application/json' \
+     --data '{"image":"docker.io/longhornio/longhorn-engine:v1.13.1"}' \
+     "$lh_api/volumes/$volume?action=engineUpgrade"
+   ```
+
+4. Scale back to the recorded replicas, then `flux resume hr <release> -n <ns>` (operator-owned workloads follow their handle below). Require the original claim UID, the volume attached/healthy, one running Engine at 1.13.1 in a 1.13.1 instance-manager, `numberOfReplicas` RW replicas, the application check, and no new kernel or application I/O errors. Release the next workload only after this converges.
+
+Detached claims (Scrobl and the two retained TRMNL PostgreSQL 18 claims) upgrade without attachment. Follow [Detached Scrobl](#detached-scrobl) for Scrobl's schedule and ticket checks. If a step fails, stop. Leave the volume detached or the workload scaled down rather than forcing it, preserve the JSON and logs, and follow [Stop and recovery](#stop-and-recovery).
+
+Owner-specific detach handles used on 2026-12-15:
+
+- **VMSingle and VMAlertmanager:** suspend the `victoria-metrics-k8s-stack` HelmRelease, set `spec.paused: true` on both CRs, scale the Deployment or StatefulSet directly, then remove `paused` and resume. The VMAlertmanager StatefulSet uses `OnDelete`, so wait for pod readiness instead of `rollout status`.
+- **CNPG:** scale the application to 0 first, then suspend the app's Kustomization and HelmRelease and annotate the Cluster `cnpg.io/hibernation=on`. Upgrade both instance volumes and the app's claims. Set the annotation to `off`, wait for the same primary and timeline with `ContinuousArchiving=True`, remove the annotation, then scale the app back and run `flux resume hr <app> -n <ns>` and `flux resume ks <app> -n <ns>`.
+- **Kanidm:** suspend the `kanidm` Kustomization and the `kaniop` HelmRelease, scale the `kaniop` operator to 0, then scale `kanidm-default` to 0. Upgrade all three claims, scale back to 3, and require replication success before restoring the operator and resuming Flux.
+
+### Verified outcome (2026-12-15)
+
+All 42 volumes moved to engine 1.13.1 between 19:28 and 20:16 UTC through planned detaches: the DigiKey canary, the three detached claims, 17 application workloads, observability, the three CNPG stacks and Kanidm. No live replacement, force-detach, drain, switchover or claim deletion was used. Each application was down for about 40–90 s. Each CNPG database was hibernated for about 1 minute, with about 2–3 minutes of application downtime. Identity was down for about 90 s. Every claim kept its UID; CNPG kept its primaries and timelines with streaming and archiving resumed; Kanidm reported incremental replication success.
+
+Final state: 39 attached/healthy and 3 detached volumes, with requested/current engines, 78 running replicas and 39 running engines all at 1.13.1. The 1.12.2 EngineImage has reference count zero. Longhorn retired the three 1.12.2 instance-managers itself once they were empty, leaving three 1.13.1 IMs that pass the storage-interface check and six `/28` allocations. Flux is fully Ready with nothing suspended. Automatic engine upgrades remain zero.
+
+The DigiKey canary recovery point, backup `backup-1fe48ed44bab4b49`, is retained outside recurring-job retention. Kernel logs showed two iSCSI teardown messages, each after its filesystem had cleanly unmounted: a workqueue `check_flush_dependency` warning in `__iscsi_unbind_session` on k8s-prod-3, and a `device offline error` on a sector-0 probe read of an already-unmounted device on k8s-prod-1. Neither affected application I/O; no other I/O, SCSI timeout or ext4 errors appeared. The restart churn also raised etcd's fragmentation warning (in use about 43% of about 245 MiB; defragment separately).
+
+## Longhorn 1.12.2 engine consolidation (completed 2026-11-12)
+
+Procedure for moving existing V1/blockdev volumes to the default engine of the already-installed manager. The owner approved consolidation on 2026-11-11 in [#1282](https://github.com/kelchm/home-lab/issues/1282). This window targets `docker.io/longhornio/longhorn-engine:v1.12.2`; it does not upgrade the manager, chart, Talos, or Kubernetes.
 
 ## Intended behavior and baseline
 

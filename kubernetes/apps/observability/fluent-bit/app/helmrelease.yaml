@@ -18,8 +18,8 @@ spec:
   interval: 1h
   values:
     image:
-      repository: fluent/fluent-bit
-      tag: 5.2.1@sha256:8db4e4fc1009fd6dabac7e6a3366ad006ca0c3a140ea938db79044d52964943d
+      repository: ghcr.io/kelchm/home-lab/fluent-bit
+      tag: 5.2.2@sha256:c2bbc18523860e236045c54182e6ac5e3b6ee32542e7ab926751da8ca891ea1d
 
     existingConfigMap: fluent-bit-config
     # The chart checksums only its own ConfigMap.

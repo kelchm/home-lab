@@ -1,7 +1,7 @@
 ---
 services:
   hermes:
-    image: nousresearch/hermes-agent:v0.23.6@sha256:0baca7f8fc79c3cac0b06d3537e8d2e98b5ee1283f2d7d73a763d42cabfa579b
+    image: nousresearch/hermes-agent:v1.0.4@sha256:d4d5a7ccb8970eb225a094b96e310c3ab72f7ce271d79e9c54e91b5e7bf2bd7b
     container_name: hermes
     restart: unless-stopped
     network_mode: host
@@ -13,10 +13,6 @@ services:
     environment:
       HERMES_UID: "1000"
       HERMES_GID: "1000"
-      HERMES_DASHBOARD: "1"
-      HERMES_DASHBOARD_HOST: 127.0.0.1
-      HERMES_DASHBOARD_PORT: "9119"
-      HERMES_DASHBOARD_PUBLIC_URL: https://hermes.home.kelch.io
       API_SERVER_HOST: 127.0.0.1
       HERMES_MANAGED_DIR: /etc/hermes-managed
     command: ["gateway", "run"]

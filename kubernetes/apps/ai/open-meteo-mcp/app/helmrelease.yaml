@@ -20,7 +20,7 @@ spec:
           app:
             image:
               repository: ghcr.io/cmer81/open-meteo-mcp
-              tag: "2.5.7@sha256:b237ce11864c45d37dff8eae9fd364b5dde72603400457265a671f50d70ebcb2"
+              tag: "2.5.8@sha256:1ce047e7d48a2e771902739b38708afd8aa25d05687254ea78261faefcba3b58"
             env:
               TRANSPORT: http
               PORT: "3000"

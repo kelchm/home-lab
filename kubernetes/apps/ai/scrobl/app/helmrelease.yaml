@@ -30,7 +30,7 @@ spec:
           app:
             image:
               repository: ghcr.io/kelchm/scrobl
-              tag: 0.3.0@sha256:c67fc7f09fed8a6480688c332225bd47af8673933a520e524ebf9578a75a4d17
+              tag: 0.3.2@sha256:7bba67d7b20b504fbd35b33971f113b963b5fd8b493628ef3104166151e354b8
             # Keep the image's /data working directory: SQLite temporary
             # files also need to land on this writable mount.
             args: ["sync", "--db", "/data/history.db", "--user", "kelchm"]

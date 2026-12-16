@@ -8,7 +8,7 @@ spec:
   chart:
     spec:
       chart: traefik
-      version: 43.1.0
+      version: 43.3.0
       sourceRef:
         kind: HelmRepository
         name: traefik
@@ -30,7 +30,7 @@ spec:
         traefik-oidc-auth:
           moduleName: github.com/sevensolutions/traefik-oidc-auth
           # renovate: datasource=github-releases depName=sevensolutions/traefik-oidc-auth
-          version: v0.24.0
+          version: v0.25.1
 
     podDisruptionBudget:
       enabled: true

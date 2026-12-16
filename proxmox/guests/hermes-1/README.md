@@ -1,6 +1,6 @@
 # Hermes Agent
 
-`hermes-1` is the first persistent application guest on `pve-sbx`. It runs the official Hermes Agent container with its web dashboard available to LAN clients over HTTPS. Caddy terminates TLS on the VM; neither the dashboard nor the OpenAI-compatible API depends on Kubernetes ingress.
+`hermes-1` is the first persistent application guest on `pve-sbx`. The Hermes Agent gateway serves its Webapp on loopback. Caddy terminates TLS on the VM and makes the Webapp available to LAN clients.
 
 This directory is the source for the application deployment and its operating record. The PVE VM was provisioned manually for this first workload; whether PVE guests should be declared in IaC is undecided ([#1511](https://github.com/kelchm/home-lab/issues/1511)).
 
@@ -10,10 +10,10 @@ This directory is the source for the application deployment and its operating re
 | Node | `pve-sbx-1` initially; migratable |
 | Address | `10.32.21.100/24` on VLAN 21 |
 | Guest | Debian 13 genericcloud, 2 vCPU, 4 GiB RAM, 32 GiB `local-lvm` |
-| Dashboard | `https://hermes.home.kelch.io` |
-| Dashboard backend | `http://127.0.0.1:9119` in the guest |
+| Webapp | `https://hermes.home.kelch.io` |
+| Webapp listener | `http://127.0.0.1:9119` in the guest |
 | API | `http://127.0.0.1:8642` in the guest; not exposed to the LAN |
-| MCPHub Hacker News | `https://mcphub.home.kelch.io/mcp/hacker-news` through the existing TCP 443 allow |
+| MCPHub Research | `https://mcphub.home.kelch.io/mcp/research` through the existing TCP 443 allow |
 | State | `/srv/hermes` in the guest, mounted at `/opt/data` in the container |
 | TLS state | `/srv/caddy`, with the DNS credential in root-only `/srv/caddy/.env` |
 | Backup | Included in cluster job `daily-backups` |
@@ -22,13 +22,13 @@ The VM uses the official Debian 13 genericcloud image with SHA-512 `184761b0dad0
 
 ## Configuration
 
-Hermes configuration has two owners. [`managed/config.yaml`](managed/config.yaml) is mounted read-only at `/etc/hermes-managed` and named by `HERMES_MANAGED_DIR`, which makes it Hermes's managed layer: its keys override the user file and cannot be changed from the dashboard, Telegram, or `hermes config set`. It holds what the deployment depends on: the model endpoint and its prompt guidance, the MCPHub connection, dashboard sign-in, and gateway streaming. Everything else is Hermes's own state in `/srv/hermes/config.yaml`, covered by VM backups and not kept in Git: the theme, reasoning level, Telegram DM topics, and the schema migrations Hermes applies on upgrade. The managed layer settles ownership; it is not a security boundary. Hermes loads `/srv/hermes/.env` over the container environment, so anything that can write that file, including the agent's terminal tool, can repoint `HERMES_MANAGED_DIR` and lift the pins. `hermes doctor` reports the resolved directory. MCPHub's principal authorization, not this file, keeps the Hacker News connection away from the `browser` group.
+Hermes configuration has two owners. [`managed/config.yaml`](managed/config.yaml) is mounted read-only at `/etc/hermes-managed` and named by `HERMES_MANAGED_DIR`, which makes it Hermes's managed layer: its keys override the user file and cannot be changed from the dashboard, Telegram, or `hermes config set`. It holds what the deployment depends on: the model endpoint and its prompt guidance, the MCPHub connection, the Webapp listener and sign-in, and gateway streaming. Everything else is Hermes's own state in `/srv/hermes/config.yaml`, covered by VM backups and not kept in Git: the theme, reasoning level, Telegram DM topics, and the schema migrations Hermes applies on upgrade. The managed layer settles ownership; it is not a security boundary. Hermes loads `/srv/hermes/.env` over the container environment, so anything that can write that file, including the agent's terminal tool, can repoint `HERMES_MANAGED_DIR` and lift the pins. `hermes doctor` reports the resolved directory. MCPHub's principal authorization, not this file, keeps the research connection away from the `browser` group.
 
 Hermes uses the Sparks' OpenAI-compatible endpoint on `spark-1:8888` under the fixed model name `spark`. The Sparks serve one model at a time and answer any requested name with it. Hermes reads the context window from the endpoint's `/v1/models`, which lists only the served model, and sends the configured reasoning level as-is for the server to map onto the model's own levels, with no output cap. Switching Spark profiles therefore needs no Hermes change. Hermes also picks some behaviour by model family, which `spark` doesn't name. The managed file switches on the two prompt blocks that every family the Sparks have served would get: `tool_use_enforcement` and `execution_guidance`. Two family choices are still lost: the edit-format hint in coding sessions, and the advice Hermes adds when a long reasoning phase loses its connection. With `spark` and default timeout settings, local streaming uses a 900-second stale threshold and the non-stream stale detector is disabled; separate request deadlines still apply. Recognized model names can select different stale thresholds. Scheduled jobs should leave their model unpinned so they follow this default. spark-1's firewall admits this guest on port 8888; see the [SparkRun README](../../../sparks/inference/sparkrun/README.md).
 
-MetaMCP is retired and has no client connection. The existing MCPHub Hacker News connection remains enabled; additional capability connections require explicit configuration. UniFi permits this guest alone to reach the shared admin gateway at `10.32.130.1` on TCP 443, ordered immediately above the broader Workloads-to-`admin-prod` deny.
+MetaMCP is retired and has no client connection. The existing MCPHub research connection remains enabled; additional capability connections require explicit configuration. UniFi permits this guest alone to reach the shared admin gateway at `10.32.130.1` on TCP 443, ordered immediately above the broader Workloads-to-`admin-prod` deny.
 
-The read-only Hacker News pilot is a separate untrusted MCP connection through MCPHub's `hacker-news` capability group. Its `hermes-personal` bearer token comes from the SOPS-encrypted `kubernetes/apps/ai/mcphub/app/secret.sops.yaml` source of truth and is copied only into `/srv/hermes/.env` as `MCPHUB_HERMES_PERSONAL_TOKEN`; the managed configuration contains only the environment reference. Hacker News content is hostile user-generated text, so this connection must remain isolated from the `browser` group and every write-capable MCP connection. The `hermes-personal` principal is not authorized for `browser`, and no additional firewall rule is needed for this endpoint.
+The read-only research connection is a separate untrusted MCP connection through MCPHub's `research` capability group (Hacker News and X Search). Its `hermes-personal` bearer token comes from the SOPS-encrypted `kubernetes/apps/ai/mcphub/app/secret.sops.yaml` source of truth and is copied only into `/srv/hermes/.env` as `MCPHUB_HERMES_PERSONAL_TOKEN`; the managed configuration contains only the environment reference. Hacker News and X content is hostile user-generated text, so this connection must remain isolated from the `browser` group and every write-capable MCP connection. The `hermes-personal` principal is not authorized for `browser`, and no additional firewall rule is needed for this endpoint.
 
 The Hermes runtime `.env` is intentionally not in Git. It contains the dashboard break-glass authentication values, API-server token, MCPHub workload token, and messaging-adapter credentials and allowlists. A root-readable recovery copy of the dashboard and API client credentials is stored at `/root/hermes-access.txt` inside the backed-up VM; the authoritative MCPHub key remains in the SOPS source above. The separate Cloudflare token used by Caddy is stored in `/srv/caddy/.env` at runtime and is therefore also captured by VM backups; do not add this infrastructure credential to the client-access file. Its authoritative copy belongs in 1Password under `hermes - kelch.io`.
 
@@ -42,9 +42,11 @@ The former `/srv/hermes/profiles/flatrate` state is preserved at `/srv/retired-h
 
 The Discord application and the MCPHub `flatrate-discord` principal were left intact for the standalone bot migration. Do not restore or start the Hermes profile while the replacement uses the same Discord application.
 
-## Dashboard access
+## Webapp access
 
-Hermes Desktop for macOS and compatible native clients connect to the canonical HTTPS dashboard through Hermes's server-mediated native PKCE flow, while Safari on iOS uses the same authenticated web UI. Kanidm therefore needs the dashboard's `/auth/callback` redirect rather than a native-client redirect URI. The dashboard offers Kanidm through a public PKCE client and retains the local password provider for break-glass access. UniFi local DNS resolves `hermes.home.kelch.io` directly to the VM at `10.32.21.100`.
+Hermes Desktop for macOS and compatible native clients connect to the canonical HTTPS Webapp through Hermes's server-mediated native PKCE flow. Safari on iOS uses the same authenticated web UI. The Kanidm client registers `https://hermes.home.kelch.io/auth/callback`. Hermes 1.0 reads the OAuth provider from `dashboard.oauth` and the local password provider from the existing `HERMES_DASHBOARD_BASIC_AUTH_*` values. The managed `webapp.public_url` makes the listener require sign-in behind Caddy. UniFi local DNS resolves `hermes.home.kelch.io` directly to the VM at `10.32.21.100`.
+
+After the Dashboard-to-Webapp cutover, existing browser and Hermes Desktop clients need to sign in once to establish a Webapp session.
 
 Kanidm and local-password sessions are distinct authentication principals: daily Kanidm sessions use the Kanidm subject UUID, while the break-glass principal is `basic:kelchm`. They are not separate Hermes tenants; conversations, projects, memory, credentials, and dashboard preferences belong to this single instance. Browser-controller authorization remains scoped to the principal that registered a controller session.
 
@@ -85,6 +87,19 @@ Stage this directory at `/opt/hermes` on the guest, keeping `managed/` root-owne
 ```sh
 ssh kelchm@hermes.home.kelch.io 'sudo install -d -o 1000 -g 1000 -m 0750 /srv/caddy/data /srv/caddy/config && sudo chown -R 1000:1000 /srv/caddy/data /srv/caddy/config && cd /opt/hermes && sudo docker compose pull hermes && sudo docker compose build --pull caddy && sudo docker compose up -d --force-recreate'
 ```
+
+### Deploy Hermes configuration
+
+For a Hermes-only change, save the deployed `compose.yaml` and `managed/config.yaml` together in a backup directory under `/opt/hermes`, outside the bind-mounted `managed/` directory. Stage both files from the merged commit with their existing owners and modes. With the pinned image present on the guest, run this from `/opt/hermes`:
+
+```sh
+sudo docker compose config --quiet
+sudo docker compose up -d --no-deps --no-build --pull never --force-recreate hermes
+```
+
+During startup, HTTPS `/api/status` can return `503 gateway_not_ready`. Wait for HTTP 200 with `auth_required: true` and the `basic` and `self-hosted` providers. Confirm the Webapp and API are listening on `127.0.0.1:9119` and `127.0.0.1:8642`, then check an authenticated model turn. For a backend cutover, verify the Kanidm callback and a fresh Webapp chat.
+
+Roll back if Hermes logs `Webapp unavailable:` or starts without the `127.0.0.1:9119` listener. Restore both saved files before running the same Hermes-only command, so exactly one service claims port 9119. Keep `/srv/hermes` in place during rollback.
 
 ### Recreate only Caddy from its running image
 
@@ -146,10 +161,10 @@ Validate Telegram configuration without printing the token or allowlist value:
 ssh kelchm@hermes.home.kelch.io 'set -e; test "$(grep -c "^TELEGRAM_BOT_TOKEN=" /srv/hermes/.env)" -eq 1; test "$(grep -c "^TELEGRAM_ALLOWED_USERS=" /srv/hermes/.env)" -eq 1; ! grep -Eq "^(TELEGRAM_ALLOW_ALL_USERS|GATEWAY_ALLOW_ALL_USERS)=" /srv/hermes/.env; stat -c "%a %U:%G" /srv/hermes/.env; cd /opt/hermes && sudo docker compose ps hermes'
 ```
 
-Validate the MCPHub runtime reference and HN discovery without printing any bearer-key fragment:
+Validate the MCPHub runtime reference and research discovery without printing any bearer-key fragment:
 
 ```sh
-ssh kelchm@hermes.home.kelch.io 'set -e; test "$(grep -c "^MCPHUB_HERMES_PERSONAL_TOKEN=" /srv/hermes/.env)" -eq 1; test "$(stat -c "%a" /srv/hermes/.env)" = 600; sudo docker exec --user hermes hermes /opt/hermes/.venv/bin/hermes mcp test mcphub_hacker_news 2>&1 | grep -E "Connected|Tools discovered"'
+ssh kelchm@hermes.home.kelch.io 'set -e; test "$(grep -c "^MCPHUB_HERMES_PERSONAL_TOKEN=" /srv/hermes/.env)" -eq 1; test "$(stat -c "%a" /srv/hermes/.env)" = 600; sudo docker exec --user hermes hermes /opt/hermes/.venv/bin/hermes mcp test mcphub_research 2>&1 | grep -E "Connected|Tools discovered"'
 ```
 
 Retrieve the dashboard username/password or API-server token only when configuring a client:

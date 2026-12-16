@@ -20,7 +20,7 @@ spec:
           app:
             image:
               repository: ghcr.io/usetrmnl/terminus
-              tag: latest@sha256:b767e0cbdeadd04dbcf444176fcd2ed4d48298b239c91b22e90c64fc944d4ab2
+              tag: latest@sha256:bbfbadc174cf9009828e6b5d6938b29fab074402779b74a7b1099eccea79f718
             env:
               TZ: America/New_York
               HANAMI_PORT: '2300'
@@ -83,7 +83,7 @@ spec:
           database:
             image:
               repository: docker.io/library/postgres
-              tag: 19.0-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+              tag: 19.0-alpine@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89
             env:
               PGDATA: /var/lib/postgresql/data/pgdata
             command: ["/bin/sh", "-ec"]
@@ -125,7 +125,7 @@ spec:
           worker:
             image:
               repository: ghcr.io/usetrmnl/terminus
-              tag: latest@sha256:b767e0cbdeadd04dbcf444176fcd2ed4d48298b239c91b22e90c64fc944d4ab2
+              tag: latest@sha256:bbfbadc174cf9009828e6b5d6938b29fab074402779b74a7b1099eccea79f718
             env:
               HANAMI_PORT: '2300'
               API_URI: https://terminus.home.kelch.io
@@ -151,7 +151,7 @@ spec:
             image:
               repository: docker.io/valkey/valkey
               # Minor-only aliases can point to RCs; retain full release precision.
-              tag: 9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
+              tag: 9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
             command:
             - valkey-server
             args:
