@@ -444,4 +444,17 @@ rc=0
 run_verify_version spark-1 "ghcr.io/kindlingai/talos-dgx-kernel/installer:v1.14.8-dgx1022.13-open-64k@${verify_digest}" "v1.14.8" || rc=$?
 [[ "$rc" -eq 1 ]] || { cat "$TEST_DIR/out" >&2; fail "verify-node.sh accepted combined tag+digest (rc=$rc)"; }
 expect_out 'cannot combine both a tag and a digest'
+
+# Unsupported digest-only non-Kindling image fails cleanly.
+rc=0
+run_verify_version spark-1 "factory.talos.dev/installer/abc@${verify_digest}" "v1.14.8" || rc=$?
+[[ "$rc" -eq 1 ]] || { cat "$TEST_DIR/out" >&2; fail "verify-node.sh accepted unsupported digest-only image (rc=$rc)"; }
+expect_out 'unsupported digest-only installer image'
+
+# Missing sparkTalosVersion / sparkTalosDigest in talenv.yaml fails cleanly.
+printf 'talosVersion: v1.14.8\n' > "$TEST_DIR/fake-repo/talos/talenv.yaml"
+rc=0
+run_verify_version spark-1 "ghcr.io/kindlingai/talos-dgx-kernel/installer@${verify_digest}" "v1.14.8" || rc=$?
+[[ "$rc" -eq 1 ]] || { cat "$TEST_DIR/out" >&2; fail "verify-node.sh accepted digest-only Kindling image without talenv metadata (rc=$rc)"; }
+expect_out 'requires sparkTalosVersion and sparkTalosDigest in talos/talenv.yaml'
 echo 'ok: verify-node.sh resolves digest-only Kindling versions via sparkTalosVersion and rejects mismatches'
