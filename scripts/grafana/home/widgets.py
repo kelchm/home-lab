@@ -456,7 +456,7 @@ W.table("wifi", "Wi-Fi radios", "ap_radio", "Radio", [
 # ================================================================== logs: the newest lines at warning level and above, each led by where it came from
 LEVEL = ('| format if (severity_number:range[13, 16]) "warning" as level | format if (severity_number:range[17, 20]) "error" as level'
          ' | format if (severity_number:range[21, 24]) "critical" as level')
-SPARK_LOGS = '(service.namespace:=spark OR (service.namespace:=talos k8s.node.name:~"^k8s-prod-spark-") OR k8s.namespace.name:=inference)'
+SPARK_LOGS = '(service.namespace:=spark OR (service.namespace:=talos k8s.node.name:~"^(k8s-prod-)?spark-") OR k8s.namespace.name:=inference)'
 FEEDS = {
     "k8s-prod": (f"k8s.cluster.name:=k8s-prod severity_number:>=13 {LEVEL}"
                  ' | format if (service.namespace:=talos) "<k8s.node.name> <service.name>: <_msg>" as _msg'
