@@ -154,14 +154,19 @@ spec:
             summary: NVMe on {{ $labels.instance }} is {{ printf "%.0f" $value }} C from its warning temperature
             description: 'The NVMe drive on {{ $labels.instance }} has been within 5 C of its own warning temperature for five minutes. Above it, the drive throttles and raises a SMART warning. Check airflow around the drive.'
 
-        # Pods are covered by Kubernetes; this catches the kernel killing a process on the host itself.
+        # Pods on general cluster nodes are covered by Kubernetes; this catches
+        # the kernel killing a process on standalone hosts and on Spark GPU
+        # workers where TensorFold's supervisor can outlive a killed engine.
         - alert: NodeOOMKillDetected
-          expr: increase(node_vmstat_oom_kill{job=~"(pve|spark|pi)-node"}[15m]) > 0
+          expr: |
+            increase(node_vmstat_oom_kill{job=~"(pve|spark|pi)-node"}[15m]) > 0
+            or
+            increase(node_vmstat_oom_kill{job="node-exporter", instance=~"spark-.*"}[15m]) > 0
           labels:
             severity: warning
           annotations:
             summary: The kernel killed a process for memory on {{ $labels.instance }}
-            description: Find the process with `journalctl -k | grep -i "killed process"` on the host, and check that it came back.
+            description: Find the killed process in kernel logs (`journalctl -k | grep -i "killed process"` on PVE/Pi/legacy DGX OS, or VictoriaLogs `{service.name="kernel"}` on Talos Sparks), and check that it came back.
 
         # Headroom to each CPU's own limit: the critical temperature the PVE hosts report;
         # 95 C for the k8s-prod nodes' Ryzen, which reports none, read from the hotter of

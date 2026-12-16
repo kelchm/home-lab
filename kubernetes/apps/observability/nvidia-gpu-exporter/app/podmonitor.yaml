@@ -1,7 +1,8 @@
 ---
-# Scrapes nvidia-gpu-exporter on every GPU worker at 2s intervals, stamping the
-# same job/instance/platform labels expected by NodeGPUThermalThrottling and the
-# Spark Grafana dashboards.
+# Scrapes nvidia-gpu-exporter on every GPU worker at 5s intervals (above the
+# exporter's 3s --collect.timeout to avoid scrape timeouts under GPU load),
+# stamping the same job/instance/platform labels expected by
+# NodeGPUThermalThrottling and the Spark Grafana dashboards.
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
@@ -12,8 +13,8 @@ spec:
       app.kubernetes.io/name: nvidia-gpu-exporter
   podMetricsEndpoints:
     - port: metrics
-      interval: 2s
-      scrapeTimeout: 2s
+      interval: 5s
+      scrapeTimeout: 4s
       relabelings:
         - targetLabel: job
           replacement: spark-gpu
