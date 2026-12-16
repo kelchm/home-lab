@@ -94,7 +94,7 @@ BOARD_CRITICAL = 104.8
 
 
 def board(p):
-    return f'max by (instance) (node_thermal_zone_temp{{platform="{p}",job=~"spark-node|node-exporter",instance=~"spark-.*"}})'
+    return f'max by (instance) (node_thermal_zone_temp{{platform="{p}",job=~"spark-node|node-exporter",instance=~"(k8s-prod-)?spark-.*"}})'
 
 
 def spark_gpu(p, metric):
@@ -195,9 +195,9 @@ W.tiles("k8s-state", "Cluster state · k8s-prod", [
     ("Volumes unhealthy", zero(f'sum(longhorn_volume_robustness{{state=~"degraded|faulted",{K}}})'), dict(thresholds=BROKEN))],
     desc="Two counts for scale, then five counts of things that are wrong. A tile lights up only when its count is above zero.")
 W.bars("k8s-capacity", "Capacity · k8s-prod", union(
-    ls(f'100 * sum(kube_pod_container_resource_requests{{resource="cpu",{K},node!~"spark-.*"}}) / sum(kube_node_status_allocatable{{resource="cpu",{K},node!~"spark-.*"}})', name="CPU promised"),
-    ls(f'100 * sum(kube_pod_container_resource_requests{{resource="memory",{K},node!~"spark-.*"}}) / sum(kube_node_status_allocatable{{resource="memory",{K},node!~"spark-.*"}})', name="Memory promised"),
-    ls(f'100 * sum(kube_pod_info{{{K},node!~"spark-.*"}}) / sum(kube_node_status_allocatable{{resource="pods",{K},node!~"spark-.*"}})', name="Pod slots taken"),
+    ls(f'100 * sum(kube_pod_container_resource_requests{{resource="cpu",{K},node!~"k8s-prod-spark-.*"}}) / sum(kube_node_status_allocatable{{resource="cpu",{K},node!~"k8s-prod-spark-.*"}})', name="CPU promised"),
+    ls(f'100 * sum(kube_pod_container_resource_requests{{resource="memory",{K},node!~"k8s-prod-spark-.*"}}) / sum(kube_node_status_allocatable{{resource="memory",{K},node!~"k8s-prod-spark-.*"}})', name="Memory promised"),
+    ls(f'100 * sum(kube_pod_info{{{K},node!~"k8s-prod-spark-.*"}}) / sum(kube_node_status_allocatable{{resource="pods",{K},node!~"k8s-prod-spark-.*"}})', name="Pod slots taken"),
     ls(f'100 * sum(longhorn_node_storage_usage_bytes{{{K}}}) / sum(longhorn_node_storage_capacity_bytes{{{K}}})', name="Longhorn disk used"),
     ls(f'100 * max(etcd_mvcc_db_total_size_in_bytes{{{K}}} / etcd_server_quota_backend_bytes{{{K}}})', name="etcd database")), "{{name}}",
     desc="What the cluster has promised or used, against what it has (CPU, memory, and pod slots exclude GPU workers so tainted 128 GiB unified-memory Sparks do not skew x86 capacity). Orange at 80%, red at 90%.")
@@ -456,7 +456,7 @@ W.table("wifi", "Wi-Fi radios", "ap_radio", "Radio", [
 # ================================================================== logs: the newest lines at warning level and above, each led by where it came from
 LEVEL = ('| format if (severity_number:range[13, 16]) "warning" as level | format if (severity_number:range[17, 20]) "error" as level'
          ' | format if (severity_number:range[21, 24]) "critical" as level')
-SPARK_LOGS = '(service.namespace:=spark OR (service.namespace:=talos k8s.node.name:~"^spark-") OR k8s.namespace.name:=inference)'
+SPARK_LOGS = '(service.namespace:=spark OR (service.namespace:=talos k8s.node.name:~"^k8s-prod-spark-") OR k8s.namespace.name:=inference)'
 FEEDS = {
     "k8s-prod": (f"k8s.cluster.name:=k8s-prod severity_number:>=13 {LEVEL}"
                  ' | format if (service.namespace:=talos) "<k8s.node.name> <service.name>: <_msg>" as _msg'

@@ -428,4 +428,4 @@ spec:
         # model weights and KV cache; NodeMemoryAvailableLow/Critical cover them.
         NodeMemoryHighUtilization:
           spec:
-            expr: (100 - ((node_memory_MemAvailable_bytes{job="node-exporter",instance!~"spark-.*"} / node_memory_MemTotal_bytes{job="node-exporter",instance!~"spark-.*"}) * 100)) > 90
+            expr: (100 - ((node_memory_MemAvailable_bytes{job="node-exporter",instance!~"k8s-prod-spark-.*"} / node_memory_MemTotal_bytes{job="node-exporter",instance!~"k8s-prod-spark-.*"}) * 100)) > 90

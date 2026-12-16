@@ -103,7 +103,7 @@ data:
   TF_IMPRINT_VERIFY: "0"
 ---
 # Manually applied LeaderWorkerSet for native Zig TensorFold GLM-5.3-Flash TP2
-# on spark-1 (rank 0) and spark-2 (rank 1). Kept outside kubernetes/apps/ so
+# on k8s-prod-spark-1 (rank 0) and k8s-prod-spark-2 (rank 1). Kept outside kubernetes/apps/ so
 # Flux never auto-restarts an active inference session.
 #
 # Uses the container's baked /usr/local/bin/tensorfold-entrypoint supervisor
@@ -152,7 +152,7 @@ spec:
         dnsPolicy: ClusterFirstWithHostNet
         terminationGracePeriodSeconds: 120
         nodeSelector:
-          kubernetes.io/hostname: spark-1
+          kubernetes.io/hostname: k8s-prod-spark-1
           nvidia.com/gpu.present: "true"
         tolerations:
           - key: nvidia.com/gpu
@@ -273,7 +273,7 @@ spec:
         dnsPolicy: ClusterFirstWithHostNet
         terminationGracePeriodSeconds: 120
         nodeSelector:
-          kubernetes.io/hostname: spark-2
+          kubernetes.io/hostname: k8s-prod-spark-2
           nvidia.com/gpu.present: "true"
         tolerations:
           - key: nvidia.com/gpu

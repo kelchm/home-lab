@@ -224,7 +224,7 @@ heading("k8s-head", "Kubernetes", 99, "k8s-prod", 57)
 state("k8s-state", "k8s-prod")
 stat("k8s-hero", [q(f'count(kube_pod_status_phase{{phase="Running",{K}}} == 1)', "pods running")], 72)
 # Exclude tainted 128 GiB GPU workers so unified-memory inference does not skew x86 cluster CPU/memory.
-K8S_GENERAL = ',instance!~"spark-.*"'
+K8S_GENERAL = ',instance!~"k8s-prod-spark-.*"'
 stat("k8s-now", [q(cpu("k8s", K8S_GENERAL), "CPU", "A"), q(mem("k8s", K8S_GENERAL), "memory", "B"), q(REQUESTS, "requests/min", "C")], 30, names=PCT)
 chart("k8s-chart", "Requests through Traefik · 24 h", [series(REQUESTS, "requests")], "short")
 # The probes run from a Pi but belong to what they reach, as on Home.
@@ -254,7 +254,7 @@ stat("spark-hero", [q("100 * max(nvidia_smi_utilization_gpu_ratio)", "GPU busy",
      names=[by_name("GPU busy", unit="percent"), by_name("drawing", unit="watt")])
 # Stacked, spark-1 dark under spark-2 light, each edged in black, so either one's share reads at a glance.
 chart("spark-chart", "GPU power, both Sparks · 24 h", [series("max by (instance) (nvidia_smi_power_draw_watts)", "{{instance}}")], "watt", fill=tint(LIGHT), width=1,
-      overrides=[by_name("spark-1", custom__fillOpacity=tint(DARK))], stacking={"mode": "normal", "group": "A"})
+      overrides=[by_name("k8s-prod-spark-1", custom__fillOpacity=tint(DARK)), by_name("spark-1", custom__fillOpacity=tint(DARK))], stacking={"mode": "normal", "group": "A"})
 # TensorFold reports only while it serves a model, so its numbers drop out rather than read zero while none is loaded.
 stat("spark-facts", [q("sum(tensorfold:requests_running)", "requests", "A"), q("sum(increase(tensorfold:generation_tokens_total[24h]))", "tokens, 24 h", "B"),
                      q("max(nvidia_smi_temperature_gpu)", "hottest GPU", "C")], 22, label=13,

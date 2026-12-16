@@ -84,7 +84,7 @@ nodes:
           ip: "10.32.30.8"
     patches:
       - "@./patches/k8s-prod-3/network-extras.yaml"
-  - hostname: "spark-1"
+  - hostname: "k8s-prod-spark-1"
     ipAddress: "10.32.30.14"
     installDiskSelector:
       serial: "S8C2NG0Y736521"
