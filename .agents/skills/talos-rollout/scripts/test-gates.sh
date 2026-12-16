@@ -323,7 +323,7 @@ printf '%s\n' "$*" > "$UPGRADE_TEST_DIR/preflight.log"
 STUB
 cat > "$TEST_DIR/fake-repo/scripts/talos/node-install-image.sh" <<'STUB'
 #!/usr/bin/env bash
-printf 'ghcr.io/example/installer:v1.14.7@sha256:0000\n'
+printf '%s\n' "${TEST_INSTALL_IMAGE:-ghcr.io/example/installer@sha256:0000000000000000000000000000000000000000000000000000000000000000}"
 STUB
 cat > "$TEST_DIR/fake-repo/.agents/skills/talos-rollout/scripts/with-node-client.sh" <<'STUB'
 #!/usr/bin/env bash
@@ -362,4 +362,11 @@ grep -qxF -- '--reboot-mode=powercycle' "$TEST_DIR/dispatch.log" || fail 'worker
     "$TEST_DIR/fake-repo/scripts/talos/upgrade-node.sh" spark-1 >"$TEST_DIR/out" 2>&1 \
     || fail 'worker upgrade succeeded without any control-plane node'
 expect_out 'no control-plane nodes defined'
-echo 'ok: upgrade-node.sh keeps self-endpoint for control planes and routes worker upgrades through control-plane endpoints'
+! UPGRADE_TEST_DIR="$TEST_DIR" TALOS_CONFIG_FILE="$TEST_DIR/talconfig-multi-cp.yaml" \
+    TEST_INSTALL_IMAGE="ghcr.io/example/installer:v1.14.8@sha256:0000000000000000000000000000000000000000000000000000000000000000" \
+    KUBECONFIG="$TEST_DIR/kubeconfig" TALOSCONFIG="$TEST_DIR/talosconfig" \
+    PATH="$upgrade_path" \
+    "$TEST_DIR/fake-repo/scripts/talos/upgrade-node.sh" spark-1 >"$TEST_DIR/out" 2>&1 \
+    || fail 'upgrade-node.sh accepted a combined tag+digest image'
+expect_out 'refusing combined tag+digest installer image'
+echo 'ok: upgrade-node.sh keeps self-endpoint for control planes, routes worker upgrades through control-plane endpoints, and rejects combined tag+digest images'

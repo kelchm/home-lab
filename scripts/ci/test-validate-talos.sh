@@ -84,6 +84,55 @@ yq -i '.machine.install.image = "ghcr.io/kindlingai/talos-dgx-kernel/installer:v
 expect_failure 'Kindling minor version drift' '.machine.install.image version v1.13.1-dgx1022.12-open-64k does not match talenv.yaml'
 
 reset_fixture
+fake_digest="sha256:$(printf 'a%.0s' {1..64})"
+yq -i ".machine.install.image = \"ghcr.io/kindlingai/talos-dgx-kernel/installer:${talos_minor}.8-dgx1022.13-open-64k@${fake_digest}\"" \
+    "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
+expect_failure 'Kindling combined tag+digest' 'cannot combine both a tag and a digest'
+
+reset_fixture
+yq -i ".machine.install.image = \"factory.talos.dev/installer:${talos_version}@${fake_digest}\"" \
+    "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
+expect_failure 'Factory combined tag+digest' 'cannot combine both a tag and a digest'
+
+reset_fixture
+yq -i ".sparkTalosVersion = \"${talos_minor}.8-dgx1022.13-open-64k\" | .sparkTalosDigest = \"${fake_digest}\"" \
+    "${TEST_DIR}/talos/talenv.yaml"
+yq -i '.nodes += [{
+    "hostname": "spark-1",
+    "ipAddress": "10.32.30.14",
+    "installDisk": "/dev/nvme0n1",
+    "controlPlane": false,
+    "patches": ["machine:\n  install:\n    image: ghcr.io/kindlingai/talos-dgx-kernel/installer@${sparkTalosDigest}"]
+}]' "${TEST_DIR}/talos/talconfig.yaml"
+"${SCRIPT_DIR}/validate-talos.sh" "${TEST_DIR}/talos" > "${TEST_DIR}/output.log" 2>&1
+spark_digest_image="$("${SCRIPT_DIR}/../talos/node-install-image.sh" 10.32.30.14 "${TEST_DIR}/talos")"
+if [[ "${spark_digest_image}" != "ghcr.io/kindlingai/talos-dgx-kernel/installer@${fake_digest}" ]]; then
+    echo "FAIL: node-install-image.sh returned unexpected digest-only Spark image: ${spark_digest_image}" >&2
+    exit 1
+fi
+echo 'ok: digest-only Kindling installer accepted with matching sparkTalosVersion and sparkTalosDigest'
+
+reset_fixture
+yq -i ".machine.install.image = \"ghcr.io/kindlingai/talos-dgx-kernel/installer@${fake_digest}\"" \
+    "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
+expect_failure 'Kindling digest without talenv metadata' 'requires sparkTalosVersion and sparkTalosDigest in talenv.yaml'
+
+reset_fixture
+yq -i ".sparkTalosVersion = \"v1.13.1-dgx1022.12-open-64k\" | .sparkTalosDigest = \"${fake_digest}\"" \
+    "${TEST_DIR}/talos/talenv.yaml"
+yq -i ".machine.install.image = \"ghcr.io/kindlingai/talos-dgx-kernel/installer@${fake_digest}\"" \
+    "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
+expect_failure 'Kindling digest with drifted sparkTalosVersion minor' 'sparkTalosVersion (v1.13.1-dgx1022.12-open-64k) does not match talenv.yaml minor'
+
+reset_fixture
+other_digest="sha256:$(printf 'b%.0s' {1..64})"
+yq -i ".sparkTalosVersion = \"${talos_minor}.8-dgx1022.13-open-64k\" | .sparkTalosDigest = \"${other_digest}\"" \
+    "${TEST_DIR}/talos/talenv.yaml"
+yq -i ".machine.install.image = \"ghcr.io/kindlingai/talos-dgx-kernel/installer@${fake_digest}\"" \
+    "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
+expect_failure 'Kindling digest mismatch with sparkTalosDigest' 'does not match talenv.yaml sparkTalosDigest'
+
+reset_fixture
 yq -i ".machine.install.image = \"factory.talos.dev/installer:${talos_version}-rc.0\"" \
     "${TEST_DIR}/talos/patches/global/machine-sysctls.yaml"
 expect_failure 'stock prerelease suffix' ".machine.install.image version ${talos_version}-rc.0 does not match talenv.yaml"

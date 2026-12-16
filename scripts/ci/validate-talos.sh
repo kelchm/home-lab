@@ -45,10 +45,48 @@ function check_image_version() {
 }
 
 function check_install_image_version() {
-    local config="$1" expected="$2" image repo tag expected_minor
+    local config="$1" expected="$2" image name_part last_seg repo tag digest expected_minor spark_ver spark_dig
     image="$(yq --exit-status 'select(has("machine")) | .machine.install.image' "${config}")"
-    image="${image%@*}"
-    if [[ "${image}" != *:* ]]; then
+
+    # Talos v1.14 strips the tag when storing a combined repo:tag@sha256:... ref
+    # in containerd, then fails looking up the original combined string during
+    # install/upgrade. Require either repo:tag or digest-only repo@sha256:... .
+    if [[ "${image}" == *@* ]]; then
+        name_part="${image%@*}"
+        digest="${image#*@}"
+        last_seg="${name_part##*/}"
+        if [[ "${last_seg}" == *:* ]]; then
+            echo "${config##*/}: .machine.install.image (${image}) cannot combine both a tag and a digest (Talos v1.14 containerd lookup fails); use digest-only repo@sha256:... or repo:tag" >&2
+            return 1
+        fi
+        expected_minor="${expected%.*}"
+        if [[ "${name_part}" == "ghcr.io/kindlingai/talos-dgx-kernel/installer" ]]; then
+            if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                echo "${config##*/}: .machine.install.image (${image}) has an invalid sha256 digest" >&2
+                return 1
+            fi
+            spark_ver="$(yq '.sparkTalosVersion // ""' talenv.yaml)"
+            spark_dig="$(yq '.sparkTalosDigest // ""' talenv.yaml)"
+            if [[ -z "${spark_ver}" || -z "${spark_dig}" ]]; then
+                echo "${config##*/}: digest-pinned Kindling .machine.install.image requires sparkTalosVersion and sparkTalosDigest in talenv.yaml" >&2
+                return 1
+            fi
+            if [[ ! "${spark_ver}" =~ ^${expected_minor//./\\.}\.[0-9]+-dgx[0-9] ]]; then
+                echo "${config##*/}: sparkTalosVersion (${spark_ver}) does not match talenv.yaml minor (${expected})" >&2
+                return 1
+            fi
+            if [[ "${digest}" != "${spark_dig}" ]]; then
+                echo "${config##*/}: .machine.install.image digest (${digest}) does not match talenv.yaml sparkTalosDigest (${spark_dig})" >&2
+                return 1
+            fi
+            return 0
+        fi
+        echo "${config##*/}: .machine.install.image (${image}) is missing a version tag" >&2
+        return 1
+    fi
+
+    last_seg="${image##*/}"
+    if [[ "${last_seg}" != *:* ]]; then
         echo "${config##*/}: .machine.install.image (${image}) is missing a version tag" >&2
         return 1
     fi
@@ -58,7 +96,7 @@ function check_install_image_version() {
         return 0
     fi
     # Custom Kindling DGX Spark builds track their own patch cadence within the
-    # same Talos minor (e.g. v1.14.5-dgx1022.11-open-64k alongside v1.14.7 x86),
+    # same Talos minor (e.g. v1.14.8-dgx1022.13-open-64k alongside v1.14.8 x86),
     # while stock Factory nodes must match talenv.yaml exactly.
     expected_minor="${expected%.*}"
     if [[ "${repo}" == "ghcr.io/kindlingai/talos-dgx-kernel/installer" \
