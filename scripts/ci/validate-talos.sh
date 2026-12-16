@@ -50,7 +50,7 @@ function check_install_image_version() {
 
     # Talos v1.14 strips the tag when storing a combined repo:tag@sha256:... ref
     # in containerd, then fails looking up the original combined string during
-    # install/upgrade. Require either repo:tag or digest-only repo@sha256:... .
+    # install/upgrade. Digest-only repo@sha256:... is accepted only for the Kindling installer; all other refs require repo:tag.
     if [[ "${image}" == *@* ]]; then
         name_part="${image%@*}"
         digest="${image#*@}"
@@ -71,7 +71,7 @@ function check_install_image_version() {
                 echo "${config##*/}: digest-pinned Kindling .machine.install.image requires sparkTalosVersion and sparkTalosDigest in talenv.yaml" >&2
                 return 1
             fi
-            if [[ ! "${spark_ver}" =~ ^${expected_minor//./\\.}\.[0-9]+-dgx[0-9] ]]; then
+            if [[ ! "${spark_ver}" =~ ^${expected_minor//./\\.}\.[0-9]+-dgx[0-9]+\.[0-9]+-open-64k$ ]]; then
                 echo "${config##*/}: sparkTalosVersion (${spark_ver}) does not match talenv.yaml minor (${expected})" >&2
                 return 1
             fi
@@ -100,7 +100,7 @@ function check_install_image_version() {
     # while stock Factory nodes must match talenv.yaml exactly.
     expected_minor="${expected%.*}"
     if [[ "${repo}" == "ghcr.io/kindlingai/talos-dgx-kernel/installer" \
-        && "${tag}" =~ ^${expected_minor//./\\.}\.[0-9]+-dgx[0-9] ]]; then
+        && "${tag}" =~ ^${expected_minor//./\\.}\.[0-9]+-dgx[0-9]+\.[0-9]+-open-64k$ ]]; then
         return 0
     fi
     echo "${config##*/}: .machine.install.image version ${tag} does not match talenv.yaml (${expected})" >&2
