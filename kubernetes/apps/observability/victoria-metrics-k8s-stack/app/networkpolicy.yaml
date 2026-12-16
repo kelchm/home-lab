@@ -210,7 +210,10 @@ spec:
         - ports:
             - port: "443"
               protocol: TCP
-    # Node, control-plane, and hostNetwork inference rank-0 metrics.
+    # Node, control-plane, hostNetwork CNI/kubelet, and inference rank-0 metrics.
+    # Control-plane nodes also carry the kube-apiserver entity (covered by
+    # default-deny), so non-control-plane workers rely on this remote-node rule
+    # for cilium-agent (9962), hubble (9965), and kubelet (10250).
     - toEntities:
         - host
         - remote-node
@@ -219,6 +222,12 @@ spec:
             - port: "8888"
               protocol: TCP
             - port: "9100"
+              protocol: TCP
+            - port: "9962"
+              protocol: TCP
+            - port: "9965"
+              protocol: TCP
+            - port: "10250"
               protocol: TCP
             - port: "10257"
               protocol: TCP
