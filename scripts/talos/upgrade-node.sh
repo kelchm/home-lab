@@ -39,6 +39,13 @@ readonly ENDPOINTS
 
 IMAGE="$("${SCRIPT_DIR}/node-install-image.sh" "${NODE_IP}")"
 [[ -n "${IMAGE}" ]] || { echo "resolved empty installer image for ${NODE_IP}" >&2; exit 1; }
+if [[ "${IMAGE}" == *@* ]]; then
+    IMAGE_NAME="${IMAGE%@*}"
+    if [[ "${IMAGE_NAME##*/}" == *:* ]]; then
+        echo "refusing combined tag+digest installer image (${IMAGE}): Talos v1.14 strips the tag when storing in containerd and fails upgrade lookup; use digest-only repo@sha256:... or repo:tag" >&2
+        exit 1
+    fi
+fi
 readonly IMAGE
 readonly TALOSCONFIG_PATH="${TALOSCONFIG:-${ROOT_DIR}/talos/clusterconfig/talosconfig}"
 

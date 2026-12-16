@@ -1,0 +1,7 @@
+# Arm the GB10 SBSA Generic Watchdog (/dev/watchdog0) so a kernel or
+# unified-memory hard freeze triggers an automatic reboot without needing
+# physical power cycling (GLKVM has video/HID only, no ATX power control).
+apiVersion: v1alpha1
+kind: WatchdogTimerConfig
+device: /dev/watchdog0
+timeout: 2m

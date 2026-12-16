@@ -1,0 +1,11 @@
+# Cap EPHEMERAL (/var) at 300 GiB on the 4 TB NVMe so containerd snapshots
+# for large inference images have ample headroom while leaving ~3.4 TB for
+# the spark-data user volume.
+apiVersion: v1alpha1
+kind: VolumeConfig
+name: EPHEMERAL
+provisioning:
+  diskSelector:
+    match: system_disk
+  minSize: 100GiB
+  maxSize: 300GiB

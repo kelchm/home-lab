@@ -1,0 +1,7 @@
+# Pin DGX Spark workers to the digest-only Kindling arm64 64K installer.
+# Talos v1.14 strips the tag when storing a combined repo:tag@sha256:... ref
+# in containerd and fails upgrade lookup, so machine.install.image uses the
+# digest alone while talos/talenv.yaml pairs it with sparkTalosVersion.
+machine:
+  install:
+    image: ghcr.io/kindlingai/talos-dgx-kernel/installer@${sparkTalosDigest}

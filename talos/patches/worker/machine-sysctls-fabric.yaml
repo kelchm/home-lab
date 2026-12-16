@@ -1,0 +1,9 @@
+# Strict ARP scoping for the dual-rail ConnectX-7 direct RoCE fabric
+# (enp1s0f0np0 = 198.19.240.0/24, enP2p1s0f0np0 = 198.19.241.0/24) so each
+# rail only answers and announces its own IP.
+machine:
+  sysctls:
+    net.ipv4.conf.enp1s0f0np0.arp_ignore: "1"
+    net.ipv4.conf.enp1s0f0np0.arp_announce: "2"
+    net.ipv4.conf.enP2p1s0f0np0.arp_ignore: "1"
+    net.ipv4.conf.enP2p1s0f0np0.arp_announce: "2"

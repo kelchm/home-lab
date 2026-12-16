@@ -74,8 +74,36 @@ until talos_version="$(talosctl -n "$node_ip" version --short 2>/dev/null)"; do
 done
 
 expected_image="$("$ROOT_DIR/scripts/talos/node-install-image.sh" "$node_name")"
-expected_tag="${expected_image%@*}"
-expected_tag="${expected_tag##*:}"
+if [[ "$expected_image" == *@* ]]; then
+    expected_name="${expected_image%@*}"
+    expected_digest="${expected_image#*@}"
+    if [[ "${expected_name##*/}" == *:* ]]; then
+        printf 'installer image %s cannot combine both a tag and a digest\n' "$expected_image" >&2
+        exit 1
+    fi
+    if [[ "$expected_name" == "ghcr.io/kindlingai/talos-dgx-kernel/installer" ]]; then
+        spark_ver="$(yq '.sparkTalosVersion // ""' "$ROOT_DIR/talos/talenv.yaml")"
+        spark_dig="$(yq '.sparkTalosDigest // ""' "$ROOT_DIR/talos/talenv.yaml")"
+        if [[ -z "$spark_ver" || -z "$spark_dig" ]]; then
+            printf 'digest-pinned Kindling image %s requires sparkTalosVersion and sparkTalosDigest in talos/talenv.yaml\n' "$expected_image" >&2
+            exit 1
+        fi
+        if [[ "$expected_digest" != "$spark_dig" ]]; then
+            printf 'installer image digest %s does not match talos/talenv.yaml sparkTalosDigest %s\n' "$expected_digest" "$spark_dig" >&2
+            exit 1
+        fi
+        expected_tag="$spark_ver"
+    else
+        printf 'unsupported digest-only installer image %s\n' "$expected_image" >&2
+        exit 1
+    fi
+else
+    if [[ "${expected_image##*/}" != *:* ]]; then
+        printf 'installer image %s is missing a version tag\n' "$expected_image" >&2
+        exit 1
+    fi
+    expected_tag="${expected_image##*:}"
+fi
 expected_base="${expected_tag%%-*}"
 server_version="$(awk '
     /^Server:/ { server=1; next }

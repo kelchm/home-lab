@@ -48,10 +48,12 @@ data:
   KV_CACHE: "fp8"
   TF_KV_PAGES: "on"
   TENSORFOLD_MEMORY_RESERVE_GIB: "10.5"
-  # Sits between NodeMemoryAvailableLow warning (2.0 GiB) and critical (1.25 GiB)
-  # and below the historical 2.39 GiB low-water mark to avoid spurious exit-73
-  # restarts (confirm against live Talos 64K baseline in #1722).
-  MEMGUARD_FLOOR_GIB: "1.5"
+  # Image default (2.5 GiB): memguard.py tracks Linux MemAvailable plus parked
+  # per-CPU zone pages (capped at MemTotal), because kubelet cannot see GB10 GPU
+  # allocations. Sits below the recent 30-day native GLM-5.3-Flash low on DGX OS
+  # (3.06 GiB; the older 2.39 GiB note in alerts.yaml predates this engine) and
+  # the 9.0 GiB Talos T1 floor, while acting before NodeMemoryAvailableLow (2.0 GiB).
+  MEMGUARD_FLOOR_GIB: "2.5"
   TOP_K: "20"
   VISION_ENABLED: "1"
   VISION_MAX_IMAGES: "50"

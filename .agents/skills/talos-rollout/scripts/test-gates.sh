@@ -323,7 +323,7 @@ printf '%s\n' "$*" > "$UPGRADE_TEST_DIR/preflight.log"
 STUB
 cat > "$TEST_DIR/fake-repo/scripts/talos/node-install-image.sh" <<'STUB'
 #!/usr/bin/env bash
-printf 'ghcr.io/example/installer:v1.14.7@sha256:0000\n'
+printf '%s\n' "${TEST_INSTALL_IMAGE:-ghcr.io/example/installer@sha256:0000000000000000000000000000000000000000000000000000000000000000}"
 STUB
 cat > "$TEST_DIR/fake-repo/.agents/skills/talos-rollout/scripts/with-node-client.sh" <<'STUB'
 #!/usr/bin/env bash
@@ -362,4 +362,99 @@ grep -qxF -- '--reboot-mode=powercycle' "$TEST_DIR/dispatch.log" || fail 'worker
     "$TEST_DIR/fake-repo/scripts/talos/upgrade-node.sh" spark-1 >"$TEST_DIR/out" 2>&1 \
     || fail 'worker upgrade succeeded without any control-plane node'
 expect_out 'no control-plane nodes defined'
-echo 'ok: upgrade-node.sh keeps self-endpoint for control planes and routes worker upgrades through control-plane endpoints'
+! UPGRADE_TEST_DIR="$TEST_DIR" TALOS_CONFIG_FILE="$TEST_DIR/talconfig-multi-cp.yaml" \
+    TEST_INSTALL_IMAGE="ghcr.io/example/installer:v1.14.8@sha256:0000000000000000000000000000000000000000000000000000000000000000" \
+    KUBECONFIG="$TEST_DIR/kubeconfig" TALOSCONFIG="$TEST_DIR/talosconfig" \
+    PATH="$upgrade_path" \
+    "$TEST_DIR/fake-repo/scripts/talos/upgrade-node.sh" spark-1 >"$TEST_DIR/out" 2>&1 \
+    || fail 'upgrade-node.sh accepted a combined tag+digest image'
+expect_out 'refusing combined tag+digest installer image'
+echo 'ok: upgrade-node.sh keeps self-endpoint for control planes, routes worker upgrades through control-plane endpoints, and rejects combined tag+digest images'
+
+# --- verify-node.sh target version resolution ---------------------------------
+git -C "$TEST_DIR/fake-repo" init -q
+mkdir -p "$TEST_DIR/fake-repo/talos" "$TEST_DIR/verify-bin"
+cp "$SCRIPT_DIR/verify-node.sh" "$TEST_DIR/fake-repo/.agents/skills/talos-rollout/scripts/verify-node.sh"
+chmod +x "$TEST_DIR/fake-repo/.agents/skills/talos-rollout/scripts/verify-node.sh"
+cat > "$TEST_DIR/verify-bin/talosctl" <<'STUB'
+#!/usr/bin/env bash
+printf 'Client:\n\tTag: v1.14.8\nServer:\n\tNODE: 10.32.30.14\n\tTag: %s\n' "${TEST_SERVER_TAG:-v1.14.8}"
+STUB
+cat > "$TEST_DIR/verify-bin/kubectl" <<'STUB'
+#!/usr/bin/env bash
+echo 'STOPPED_AFTER_VERSION_CHECK'
+exit 42
+STUB
+cat > "$TEST_DIR/verify-bin/talhelper" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+chmod +x "$TEST_DIR/verify-bin/"*
+
+verify_digest="sha256:$(printf 'a%.0s' {1..64})"
+other_verify_digest="sha256:$(printf 'b%.0s' {1..64})"
+cat > "$TEST_DIR/fake-repo/talos/talenv.yaml" <<YAML
+talosVersion: v1.14.8
+sparkTalosVersion: v1.14.8-dgx1022.13-open-64k
+sparkTalosDigest: ${verify_digest}
+YAML
+
+run_verify_version() {
+    local node="$1" image="$2" server_tag="$3" rc=0
+    TALOS_CONFIG_FILE="$TEST_DIR/talconfig-multi-cp.yaml" \
+        TEST_INSTALL_IMAGE="$image" \
+        TEST_SERVER_TAG="$server_tag" \
+        KUBECONFIG="$TEST_DIR/kubeconfig" TALOSCONFIG="$TEST_DIR/talosconfig" \
+        PATH="$TEST_DIR/verify-bin:$upgrade_path" \
+        "$TEST_DIR/fake-repo/.agents/skills/talos-rollout/scripts/verify-node.sh" "$node" >"$TEST_DIR/out" 2>&1 || rc=$?
+    return "$rc"
+}
+
+# Digest-only Kindling image resolves target version through sparkTalosVersion and matches base Server Tag v1.14.8.
+rc=0
+run_verify_version spark-1 "ghcr.io/kindlingai/talos-dgx-kernel/installer@${verify_digest}" "v1.14.8" || rc=$?
+[[ "$rc" -eq 42 ]] || { cat "$TEST_DIR/out" >&2; fail "verify-node.sh failed on valid digest-only Kindling image (rc=$rc)"; }
+expect_out 'server version v1.14.8 (target v1.14.8-dgx1022.13-open-64k)'
+expect_out 'STOPPED_AFTER_VERSION_CHECK'
+
+# Stock tagged Factory image and tagged Kindling image keep working unchanged.
+rc=0
+run_verify_version k8s-prod-1 "factory.talos.dev/installer/abc:v1.14.8" "v1.14.8" || rc=$?
+[[ "$rc" -eq 42 ]] || { cat "$TEST_DIR/out" >&2; fail "verify-node.sh failed on stock Factory image (rc=$rc)"; }
+expect_out 'server version v1.14.8 (target v1.14.8)'
+
+rc=0
+run_verify_version spark-1 "ghcr.io/kindlingai/talos-dgx-kernel/installer:v1.14.8-dgx1022.13-open-64k" "v1.14.8" || rc=$?
+[[ "$rc" -eq 42 ]] || { cat "$TEST_DIR/out" >&2; fail "verify-node.sh failed on tagged Kindling image (rc=$rc)"; }
+
+# Mismatched server version fails before Kubernetes readiness.
+rc=0
+run_verify_version spark-1 "ghcr.io/kindlingai/talos-dgx-kernel/installer@${verify_digest}" "v1.14.7" || rc=$?
+[[ "$rc" -eq 1 ]] || { cat "$TEST_DIR/out" >&2; fail "verify-node.sh accepted wrong server version (rc=$rc)"; }
+expect_out 'server version v1.14.7 does not match target v1.14.8-dgx1022.13-open-64k'
+
+# Mismatched sparkTalosDigest fails cleanly.
+rc=0
+run_verify_version spark-1 "ghcr.io/kindlingai/talos-dgx-kernel/installer@${other_verify_digest}" "v1.14.8" || rc=$?
+[[ "$rc" -eq 1 ]] || { cat "$TEST_DIR/out" >&2; fail "verify-node.sh accepted mismatched sparkTalosDigest (rc=$rc)"; }
+expect_out 'does not match talos/talenv.yaml sparkTalosDigest'
+
+# Combined tag+digest fails cleanly.
+rc=0
+run_verify_version spark-1 "ghcr.io/kindlingai/talos-dgx-kernel/installer:v1.14.8-dgx1022.13-open-64k@${verify_digest}" "v1.14.8" || rc=$?
+[[ "$rc" -eq 1 ]] || { cat "$TEST_DIR/out" >&2; fail "verify-node.sh accepted combined tag+digest (rc=$rc)"; }
+expect_out 'cannot combine both a tag and a digest'
+
+# Unsupported digest-only non-Kindling image fails cleanly.
+rc=0
+run_verify_version spark-1 "factory.talos.dev/installer/abc@${verify_digest}" "v1.14.8" || rc=$?
+[[ "$rc" -eq 1 ]] || { cat "$TEST_DIR/out" >&2; fail "verify-node.sh accepted unsupported digest-only image (rc=$rc)"; }
+expect_out 'unsupported digest-only installer image'
+
+# Missing sparkTalosVersion / sparkTalosDigest in talenv.yaml fails cleanly.
+printf 'talosVersion: v1.14.8\n' > "$TEST_DIR/fake-repo/talos/talenv.yaml"
+rc=0
+run_verify_version spark-1 "ghcr.io/kindlingai/talos-dgx-kernel/installer@${verify_digest}" "v1.14.8" || rc=$?
+[[ "$rc" -eq 1 ]] || { cat "$TEST_DIR/out" >&2; fail "verify-node.sh accepted digest-only Kindling image without talenv metadata (rc=$rc)"; }
+expect_out 'requires sparkTalosVersion and sparkTalosDigest in talos/talenv.yaml'
+echo 'ok: verify-node.sh resolves digest-only Kindling versions via sparkTalosVersion and rejects mismatches'
