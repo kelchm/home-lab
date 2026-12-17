@@ -41,7 +41,7 @@ Each host has one `VMUser` in [metrics-ingest](../../kubernetes/apps/observabili
 
 ## Enroll a Spark
 
-Retired on 2026-12-16 ([#1722](https://github.com/kelchm/home-lab/issues/1722)): both DGX Sparks cut over to Talos Kubernetes workers (`k8s-prod-spark-1` and `k8s-prod-spark-2`), where in-cluster `node-exporter`, `smartctl-exporter`, `dcgm-exporter`, Fluent Bit, and the `spark-inference` `PodMonitor` replace host-pushed collection. The legacy `spark-1` and `spark-2` `VMUser`s and `SPARK_1_TOKEN`/`SPARK_2_TOKEN` secrets have been removed from `metrics-ingest`; historical `platform="spark"` series stay queryable, and `NodeMetricsMissing` / `drive:health_missing` exclude `spark-[12]` through the 7-day retirement lookback (drop after 2026-12-24).
+Retired on 2026-12-16 ([#1722](https://github.com/kelchm/home-lab/issues/1722)): both DGX Sparks cut over to Talos Kubernetes workers (`k8s-prod-spark-1` and `k8s-prod-spark-2`), where in-cluster `node-exporter`, `smartctl-exporter`, `nvidia-gpu-exporter`, Fluent Bit, and the `spark-inference` `PodMonitor` replace host-pushed collection. The legacy `spark-1` and `spark-2` `VMUser`s and `SPARK_1_TOKEN`/`SPARK_2_TOKEN` secrets have been removed from `metrics-ingest`; historical `platform="spark"` series stay queryable, and `NodeMetricsMissing` / `drive:health_missing` exclude `spark-[12]` through the 7-day retirement lookback (drop after 2026-12-24).
 
 ## PVE node
 
