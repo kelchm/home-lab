@@ -1,6 +1,6 @@
 # Native GLM release trial and rollback
 
-This is the November 7–8 trial record for Mia kit `13f2464`; its procedures and restore snapshots describe that campaign. Later fork experiments are separate. See the [current operational notes](../../sparkrun/README.md) before operating the hosts; the isolated rerun P4 profile below is no longer the running recipe as of the November 14 closeout check.
+This is the November 7–8 trial record for Mia kit `13f2464`; its procedures and restore snapshots describe that campaign. Later fork experiments are separate. See [`sparks/inference/k8s/README.md`](../../k8s/README.md) for current Talos/Kubernetes operations (the standalone SparkRun path in `sparks/inference/sparkrun/README.md` was retired in #1722); the isolated rerun P4 profile below is no longer the running recipe as of the November 14 closeout check.
 
 The owner authorized the trial NOW on November 7 after confirming GLM is idle: capture the Python comparison first, launch native through the existing home-lab SparkRun recipe/mod/plugin/rsync flow, run matching measurements and qualification, then ask whether to keep native running or restore Python. The later controlled-rerun authorization superseded that final choice: run N8 → N4 → P4 → N8 and finish on Python. Stop and report any unexpected launch, readiness, rail, memory-guard or thermal event. This authorization supersedes the earlier automatic rollback proposal.
 
@@ -40,7 +40,7 @@ The intended frozen launcher includes `--dashboard`. The controlled rerun delibe
 
 The measured dashboard-off launcher is retained at [PR commit `d3c970da`](https://github.com/kelchm/home-lab/tree/d3c970da/sparks/inference/sparkrun/mods/mia-tensorfold-glm53-13f2464e) and in `/Users/kelchm/.cache/glm53-evidence/trial-20261107T175225Z/tested-launch-inputs/mod/`. Its lock SHA-256 is `bbdce1504221fe8b4b3125c6b90dfbc4760063da933d7bb40ec3f9004985cc6b`, and its `serve.py` SHA-256 is `7690565d8f280a30b545645b115a2df94e17374c79e7a4edc151a9472cab8670`. The in-repo launcher below adds `--dashboard` and was not hardware-qualified by this campaign. Preserve the tested-input copy with the raw evidence; the PR commit is outside main’s squash history.
 
-Use [glm53-mia-2026.11.07-agent-1m](../../sparkrun/mia-tensorfold-glm53-native-tp2/glm53-mia-2026.11.07-agent-1m.yaml) and its frozen [native launcher mod](../../sparkrun/mods/mia-tensorfold-glm53-13f2464e/). The existing `tensorfold` plugin and `tensorfold-readiness-v2` stay unchanged. The mod contains a copy of the published release manifest and checksums; it installs the rank launcher/template/capacity check, with no engine patches or binary replacement. The image is pulled on the head by its published digest; SparkRun distributes it to the worker.
+Use `sparks/inference/sparkrun/mia-tensorfold-glm53-native-tp2/glm53-mia-2026.11.07-agent-1m.yaml` (retained in Git history) and its frozen native launcher mod (`sparks/inference/sparkrun/mods/mia-tensorfold-glm53-13f2464e/`, retained in Git history). The existing `tensorfold` plugin and `tensorfold-readiness-v2` stay unchanged. The mod contains a copy of the published release manifest and checksums; it installs the rank launcher/template/capacity check, with no engine patches or binary replacement. The image is pulled on the head by its published digest; SparkRun distributes it to the worker.
 
 [spark-inference #3](https://github.com/kelchm/spark-inference/pull/3) stays draft for a later, separately reviewed migration. Nothing from that PR is fetched or installed in the launch path. Its qualification client can run off-host as a measurement tool; record its exact code hashes. No generic release materializer is used for this trial.
 
@@ -52,13 +52,13 @@ The profile selects four streams, 1M total context, 32K output allowance, FP8 pa
 
 Retain raw requests, SSE replies, body hashes, client settings and versions, host/container/image identity, health/metrics, server logs and independent telemetry outside Git. Run identical arm-independent bodies for one- and four-stream bounded decode; cold prefill at several lengths and repeats; exact reasoning/call-ID replay through a Pi-style tool loop; and ordinary divergent image histories. Explicit bounded decode may end at its output limit; label that as a speed probe, not a completed quality task. Use the same thinking/sampling/output settings on native. Record rendered token counts rather than assuming equal bytes imply equal templates.
 
-Record Python's actual pool/free rows, spill capacity, pending writes, failures and observed read/write counters. Use normal bounded requests for safe durability observations. Do not crash/restart production, clear its cache, modify its quota or overwrite its spill to manufacture a baseline. An in-RAM repeat alone does not prove disk restoration. The rollback input remains [Python durable-readiness-v2](../../sparkrun/mia-tensorfold-glm53-exl3-tp2/glm53-exl3-tp2-mia-tf-bf5f9452-mia-1m-durable-readiness-v2.yaml).
+Record Python's actual pool/free rows, spill capacity, pending writes, failures and observed read/write counters. Use normal bounded requests for safe durability observations. Do not crash/restart production, clear its cache, modify its quota or overwrite its spill to manufacture a baseline. An in-RAM repeat alone does not prove disk restoration. The rollback input remained `sparks/inference/sparkrun/mia-tensorfold-glm53-exl3-tp2/glm53-exl3-tp2-mia-tf-bf5f9452-mia-1m-durable-readiness-v2.yaml` (retained in Git history).
 
 ## Preflight and existing launch flow
 
 Verify current Python identity/idle counters, both ranks, existing controller/plugin, exact cached HF snapshots, API access and free disk. Retain the running Python recipe/mod/readiness/plugin/config and job/container receipts under `~/sparkrun/rollback/` before stopping it; keep the 0.3.10 fallback intact. Run the frozen checks and dry-run the retained rollback with the absolute 0.4.2 controller. Job metadata is evidence, not a file to restore over live containers.
 
-Require both RoCE rails and 60 seconds of stable management links using [Before a launch](../../sparkrun/README.md#before-a-launch). Inspect the SDK gate port and preceding NCCL port. The launcher maps `NCCL_COMM_ID` to fabric address plus `MASTER_PORT-1`, so its watch line opens on the SDK gate before rank 1 is dispatched. Sample both hosts independently throughout: memory, swap, links, GPU/temperature and new kernel warnings. A lost sampler is a stop condition.
+Require both RoCE rails and 60 seconds of stable management links using the historical SparkRun pre-launch checklist (`Before a launch` in `sparks/inference/sparkrun/README.md`, retained in Git history). Inspect the SDK gate port and preceding NCCL port. The launcher maps `NCCL_COMM_ID` to fabric address plus `MASTER_PORT-1`, so its watch line opens on the SDK gate before rank 1 is dispatched. Sample both hosts independently throughout: memory, swap, links, GPU/temperature and new kernel warnings. A lost sampler is a stop condition.
 
 Stage only the new recipe directory and native mod into the existing tree; do not overwrite the plugin, Python mod, readiness-v2 or old profiles:
 
@@ -67,7 +67,7 @@ rsync -a sparks/inference/sparkrun/mia-tensorfold-glm53-native-tp2/ kelchm@10.32
 rsync -a sparks/inference/sparkrun/mods/mia-tensorfold-glm53-13f2464e/ kelchm@10.32.21.31:~/sparkrun/recipes/glm53/mods/mia-tensorfold-glm53-13f2464e/
 ```
 
-Run the staged mod's `prepare.py --check`. Flush Python by its [rank-0-only procedure](../../sparkrun/README.md#launch-stop-and-roll-back), require both flush receipts, then stop its exact recipe. Verify both old ranks are absent and both GPUs idle before pulling or launching native. A generic SparkRun/container stop does not flush Python.
+Run the staged mod's `prepare.py --check`. Flush Python by its historical rank-0-only procedure (`Launch, stop and roll back` in `sparks/inference/sparkrun/README.md`, retained in Git history), require both flush receipts, then stop its exact recipe. Verify both old ranks are absent and both GPUs idle before pulling or launching native. A generic SparkRun/container stop does not flush Python.
 
 On the head, using the existing controller/config:
 
@@ -99,7 +99,7 @@ Stop new tests and report any unexpected launch/readiness/rail failure, rank exi
 
 ## End-of-test state
 
-The later controlled-rerun authorization required a final return to Python. Native was stopped cleanly, both GPUs were verified idle, and Python passed full-pool/active-spill readiness on both ranks using the isolated rerun store. Keep all stores as evidence. The original retained Python recipe/store remained available at that return; current profile and stop ownership are recorded in the [operational notes](../../sparkrun/README.md). Side-by-side results and the separate capacity, durability, image, quota and recovery verdicts belong in [#1280](https://github.com/kelchm/home-lab/issues/1280).
+The later controlled-rerun authorization required a final return to Python. Native was stopped cleanly, both GPUs were verified idle, and Python passed full-pool/active-spill readiness on both ranks using the isolated rerun store. Keep all stores as evidence. The original retained Python recipe/store remained available at that return; current Talos/Kubernetes serving operations live in [`sparks/inference/k8s/README.md`](../../k8s/README.md). Side-by-side results and the separate capacity, durability, image, quota and recovery verdicts belong in [#1280](https://github.com/kelchm/home-lab/issues/1280).
 
 The measured release verdict is rejected. Record that result in spark-inference per its `AGENTS.md`, with the durable receipt link/date; this does not merge or promote a deployment. Large first saves, near-window cache capture, the concurrent long-history frontier and broader image-identity correctness remain separate from the successful incremental and smaller recovery probes.
 

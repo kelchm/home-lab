@@ -12,7 +12,7 @@ Hold back only what has a stated reason, and only as far as the reason reaches. 
 | --- | --- | --- |
 | Some versions are known to be incompatible | `allowedVersions`, or `enabled: false` with `matchUpdateTypes` | Valkey below 8 for VSS; Kubernetes minors waiting for Talos |
 | Updates are fine but need coordination or a gate | `dependencyDashboardApproval: true`, or a recorded hold on the PR | external-dns |
-| Exact content was qualified and something depends on those bytes | An exact-content lock | NVIDIA PyTorch under the DeepSeek SparkRun mod |
+| Exact content was qualified and something depends on those bytes | An exact-content lock | Digest-only `FROM` base images or pinned inference container digests |
 
 Use a constraint when some updates remain acceptable, approval when updates need review, and a content lock when no automatic change is acceptable. Don't exclude a path on a guess about what is frozen there, disable a whole manager or datasource, or hold a whole package when one update type is the problem.
 
@@ -29,7 +29,7 @@ Review server release notes before merging and upgrade [one Kanidm minor at a ti
 - **Dockerfile content lock:** `FROM name@sha256:digest` with no tag. A rule in `.renovaterc.json5` disables the Dockerfile manager's Docker dependencies that have a digest and no tag, so Renovate neither proposes updates for them nor reports a failed lookup. Without the rule it looks for `latest`, which images such as NVIDIA PyTorch don't publish. Tagged references in the same file stay managed. The rule reads the form, not the intent, so write a digest-only `FROM` only as a recorded lock.
 - **Other managers:** the digest-only convention covers only the Dockerfile manager's Docker dependencies. Lock anything else, such as a Kubernetes image, a workflow image or an annotated custom-manager value, with an `enabled: false` rule scoped to the package, manager and files that need the lock. Record the reason in its comment. A package-wide rule is appropriate only when every use has the same restriction, as with Visionect.
 - **Existing locks:** a tagged reference that is already intentionally locked keeps its form and gets a narrowly scoped rule. Don't rewrite frozen or checksummed files to adopt the digest-only form.
-- **Not extracted:** the current managers don't extract the image behind a `FROM ${ARG}` without a default or the inputs in SparkRun's `upstream.lock.json`. Those inputs are invisible to Renovate rather than locked by a rule, and their record lives with them.
+- **Not extracted:** the current managers don't extract the image behind a `FROM ${ARG}` without a default (or custom manifest keys without a Renovate annotation, such as `sparkTalosVersion`/`sparkTalosDigest` in `talos/talenv.yaml`). Those inputs are invisible to Renovate rather than locked by a rule, and their record lives with them.
 
 ## CI workflow images
 
@@ -173,8 +173,4 @@ When a lock's trigger fires, or work touches the component that owns it, review 
 
 ## SparkRun mods
 
-Each mod is a reviewed snapshot: an upstream change gets a new versioned mod and recipe, and the current one stays as the rollback ([Update a pinned mod](../../sparks/inference/sparkrun/README.md#update-a-pinned-mod)). The `mod_files` checksums in `upstream.lock.json` verify the listed files, including `build/Dockerfile` in mods that have one. They don't decide when to update, and are never rewritten to clear a failure. For a mod with a custom image build, the base takes a content lock, either a digest-only `FROM` or a build argument supplied from the lock, since a Renovate edit in place would fail `prepare.py --check`. The SparkRun README records the current base's rationale.
-
-The lock manifest is itself a reviewed input, not covered by its own file hashes. Review its changes alongside the code and recipe. [CI runs the integrity and contract checks](../repository-validation.md#sparkrun-locks-and-contracts), including the semantic pin and recipe-consistency validator from [#1052](https://github.com/kelchm/home-lab/issues/1052). That validator checks the manifest's consistency, not source authentication or historical immutability, so provenance review of manifest changes still applies.
-
-A rebuild is a candidate artifact until its identity and profile qualification establish that it can be adopted. Retain the qualified image for rollback; source and base-image pins alone do not prove that a fresh build is equivalent.
+Retired on 2026-12-16 ([#1722](https://github.com/kelchm/home-lab/issues/1722)): SparkRun mods and their CI lock validator ([repository validation](../repository-validation.md#sparkrun-locks-and-contracts)) were removed when both DGX Sparks cut over to Talos Kubernetes workers. Active inference container images are pinned by digest in [`sparks/inference/k8s/glm53-native-tp2.yaml`](../../sparks/inference/k8s/glm53-native-tp2.yaml).

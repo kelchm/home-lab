@@ -16,7 +16,7 @@ function violation() {
 
 function validate_deployment() {
     local config="$1" deployment="$2"
-    local name working_dir label rendered image spark_target="" polls entry
+    local name working_dir label rendered image entry
     local -a compose_args=() compose_environment=() mounts=()
 
     name="$(jq -r '.name // ""' <<<"${deployment}")"
@@ -40,7 +40,7 @@ function validate_deployment() {
         compose_environment+=("${entry}")
     done < <(jq -j '(.environment // {}) | to_entries[] | .key + "=" + (.value | tostring) + "\u0000"' <<<"${deployment}")
 
-    if ! rendered="$(env -u SPARK_HOST "${compose_environment[@]}" docker compose "${compose_args[@]}" config --format json)"; then
+    if ! rendered="$(env "${compose_environment[@]}" docker compose "${compose_args[@]}" config --format json)"; then
         violation "${label}: Compose render failed"
         return
     fi
@@ -48,25 +48,6 @@ function validate_deployment() {
         violation "${label}: Compose project name differs from the deployment name"
     fi
 
-    if [[ "${name}" == doco-cd && "${config}" == "${ROOT_DIR}/sparks/monitoring/.doco-cd.yml" ]]; then
-        violation "${label}: declare the deployer only in the per-Spark targets, never the shared target"
-    fi
-    if [[ "${name}" == doco-cd && "${working_dir}" == sparks/platform/doco-cd ]]; then
-        case "${config##*/}" in
-            .doco-cd.spark-1.yml) spark_target=spark-1 ;;
-            .doco-cd.spark-2.yml) spark_target=spark-2 ;;
-        esac
-        if [[ -n "${spark_target}" ]]; then
-            if ! polls="$(jq -r '.services["doco-cd"].environment.POLL_CONFIG // ""' <<<"${rendered}" | yq -o=json -I=0 '.')" || ! jq -e --arg target "${spark_target}" '
-                type == "array" and
-                any(.[]; (.target // "") == "") and
-                any(.[]; .target == $target) and
-                all(.[]; (.target // "") == "" or .target == $target)
-            ' <<<"${polls}" >/dev/null; then
-                violation "${label}: the deployer must retain the shared poll and its own ${spark_target} poll, without polling the other Spark target"
-            fi
-        fi
-    fi
     if [[ "${name}" == doco-cd && "${working_dir}" == proxmox/platform/doco-cd ]] && ! jq -e '
         .services["doco-cd"].network_mode == "host" and
         ((.services["doco-cd"].security_opt // []) | index("apparmor=unconfined") != null)
@@ -104,9 +85,9 @@ function validate_deployment() {
     echo "ok: ${label}"
 }
 
-configs="$(find "${ROOT_DIR}/sparks/monitoring" "${ROOT_DIR}/proxmox/monitoring" -name '.doco-cd.yml' -o -name '.doco-cd.*.yml' | sort)"
+configs="$(find "${ROOT_DIR}/proxmox/monitoring" -name '.doco-cd.yml' -o -name '.doco-cd.*.yml' | sort)"
 if [[ -z "${configs}" ]]; then
-    violation "no .doco-cd.yml found under sparks/monitoring or proxmox/monitoring"
+    violation "no .doco-cd.yml found under proxmox/monitoring"
 fi
 
 while IFS= read -r config; do
@@ -122,12 +103,6 @@ while IFS= read -r config; do
     done <<<"${deployments}"
 done <<<"${configs}"
 
-if ! cmp -s "${ROOT_DIR}/proxmox/monitoring/apt-metrics.sh" "${ROOT_DIR}/sparks/monitoring/apt-metrics.sh"; then
-    violation "proxmox/monitoring/apt-metrics.sh and sparks/monitoring/apt-metrics.sh must be identical"
-fi
-if ! diff -r -q "${ROOT_DIR}/proxmox/monitoring/logs" "${ROOT_DIR}/sparks/monitoring/logs" >/dev/null; then
-    violation "proxmox/monitoring/logs and sparks/monitoring/logs must be identical"
-fi
 if ! diff -r -q "${ROOT_DIR}/proxmox/monitoring/logs" "${ROOT_DIR}/synology/monitoring/logs" >/dev/null; then
     violation "proxmox/monitoring/logs and synology/monitoring/logs must be identical"
 fi

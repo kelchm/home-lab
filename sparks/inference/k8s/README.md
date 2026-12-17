@@ -8,7 +8,7 @@ Create the ConfigMap directly from the frozen recipe template before launching t
 
 ```bash
 kubectl -n inference create configmap tensorfold-chat-template \
-  --from-file=chat_template.jinja=sparks/inference/sparkrun/mods/kelchm-tensorfold-glm53-2026.11.29/chat_template.jinja \
+  --from-file=chat_template.jinja=sparks/inference/k8s/chat_template.jinja \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 
