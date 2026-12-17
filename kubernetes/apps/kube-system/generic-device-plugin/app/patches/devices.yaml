@@ -34,7 +34,7 @@ spec:
                     - path: /dev/infiniband/rdma_cm
                     - path: /dev/infiniband/uverbs0
                     - path: /dev/infiniband/uverbs1
-                    - path: /dev/infiniband/uverbs2
                       optional: true
+                    - path: /dev/infiniband/uverbs2
                     - path: /dev/infiniband/uverbs3
                       optional: true

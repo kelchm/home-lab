@@ -69,12 +69,15 @@ spec:
               )
             )
         # 1 for each expected drive without health, 0 for each drive with it.
+        # spark-1, spark-2: retired DGX OS and pre-rename Talos identities from
+        # the 2026-12-16 cutover (#1722); drop the 7-day lookback exclusion after
+        # 2026-12-24.
         - record: drive:health_missing
           expr: |
             max by (instance, platform, device) (
               (node_nvme_info{platform=~"k8s|pve|spark"} unless on (instance, platform, device) drive:health_status)
-              or ((max_over_time(drive:health_status{platform!="k8s"}[7d])
-                or max_over_time(drive:health_status{platform="k8s", device=~"nvme[0-9]+"}[7d]))
+              or ((max_over_time(drive:health_status{platform!="k8s", instance!~"spark-[12]"}[7d])
+                or max_over_time(drive:health_status{platform="k8s", device=~"nvme[0-9]+", instance!~"spark-[12]"}[7d]))
                 unless on (instance, platform, device) drive:health_status)
               or (label_replace({__name__=~"diskStatus|diskHealthStatus|diskModel", job="synology-snmp"}, "device", "$1", "diskID", "(.+)")
                 unless on (instance, platform, device) drive:health_status)

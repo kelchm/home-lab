@@ -66,23 +66,18 @@ On 2026-09-02, positive validation from both router VMs reached the Default and 
 
 ## DGX Spark applied state
 
-The Spark commissioning session created VLAN 21 `Workloads` and the
-`spark-trunk` port profile, then applied that profile to enabled Core
-Aggregation ports 7 and 8:
+Both DGX Sparks cut over from standalone DGX OS (`spark-1`/`spark-2` on VLAN 21 via `spark-trunk`) to Talos Kubernetes workers (`k8s-prod-spark-1` and `k8s-prod-spark-2`) on 2026-12-16 ([#1722](https://github.com/kelchm/home-lab/issues/1722)). Core Aggregation ports 7 and 8 now use per-port all-tagged overrides (leaving the legacy `spark-trunk` profile unused and inert):
 
 | Item | Applied value |
 |---|---|
-| Workloads gateway | `10.32.21.1/24` |
+| Workloads gateway | `10.32.21.1/24` (retains `hermes-1`, `music-mirror`, and PVE guests) |
 | Workloads DHCP | `10.32.21.200-.239` |
-| `spark-trunk` native network | VLAN 21 |
-| `spark-trunk` tagged networks | VLAN 25 only |
-| Port features | Autonegotiation and flow control enabled; EEE disabled |
-| Port 7 | `spark-1`, 10GbE |
-| Port 8 | `spark-2`, 10GbE |
+| Port 7 (`k8s-prod-spark-1`, 10GbE) | Native `None`; tagged VLANs `30` (K8s Prod), `25` (Storage), `242` (unused/reserved); flow control on, EEE off |
+| Port 8 (`k8s-prod-spark-2`, 10GbE) | Native `None`; tagged VLANs `30` (K8s Prod), `25` (Storage), `242` (unused/reserved); flow control on, EEE off |
 
-The original Spark commissioning phase did not create Workloads firewall rules. The PVE commissioning session added the three applied containment rules documented below on 2026-08-27, and the Hermes commissioning session added the narrow MetaMCP exception on 2026-08-28; the rest of the topology matrix remains deferred. See the [DGX Spark bring-up runbook](../../docs/runbooks/dgx-spark-bringup.md) for the full host configuration, physical port map, test record, and remaining gates.
+The original Spark commissioning phase did not create Workloads firewall rules. The PVE commissioning session added the three applied containment rules documented below on 2026-08-27, and the Hermes commissioning session added the narrow MetaMCP exception on 2026-08-28; the rest of the topology matrix remains deferred. See the [DGX Spark bring-up runbook](../../docs/runbooks/dgx-spark-bringup.md) for the physical port map and hardware reference, and [`sparks/inference/k8s/README.md`](../../sparks/inference/k8s/README.md) for live Kubernetes serving.
 
-UniFi local DNS also contains Host (A) records for `hermes.home.kelch.io` at `10.32.21.100` (added on 2026-08-27 and verified through the gateway resolvers on the Default, Main, Workloads, and K8s Prod networks), plus `music-mirror.home.kelch.io` at `10.32.21.33` and `music-mirror-storage.home.kelch.io` at `10.32.25.33` (added on 2026-12-13 under [#1842](https://github.com/kelchm/home-lab/issues/1842), verified from Main).
+UniFi local DNS contains static Host (A) records for `k8s-prod-spark-1.home.kelch.io` (`10.32.30.14`), `k8s-prod-spark-1-storage.home.kelch.io` (`10.32.25.14`), `k8s-prod-spark-2.home.kelch.io` (`10.32.30.15`), and `k8s-prod-spark-2-storage.home.kelch.io` (`10.32.25.15`) (replacing the retired `spark-{1,2}` VLAN 21/25 records on 2026-12-16), plus `hermes.home.kelch.io` at `10.32.21.100` (added 2026-08-27), and `music-mirror.home.kelch.io` (`10.32.21.33`) and `music-mirror-storage.home.kelch.io` (`10.32.25.33`, added 2026-12-13 under [#1842](https://github.com/kelchm/home-lab/issues/1842)).
 
 ## Workloads containment applied state
 
@@ -95,7 +90,7 @@ The following policies remain live in UniFi Network 10.6.101 and ordered above t
 | `Workloads to Admin Prod` | `Internal`; network `Workloads` | `External`; list `Admin Prod Pool` | Block; all protocols |
 | `K8s Prod to Workloads` | `Internal`; network `K8s Prod` | `Internal`; network `Workloads` | Block; all protocols |
 
-`Hermes to MCPHub` (formerly `Allow Hermes to MetaMCP`) carries MCPHub traffic through the admin ingress. It is ordered immediately above `Workloads to Admin Prod`; all other Workloads clients remain denied from `admin-prod`. An unauthenticated HTTPS probe from Hermes reached MetaMCP and returned HTTP 401, while the earlier disposable-guest test remained blocked.
+`Hermes to MCPHub` (formerly `Allow Hermes to MetaMCP`) carries MCPHub and `ai.home.kelch.io` inference traffic through the admin ingress (`10.32.130.1:443`). It is ordered immediately above `Workloads to Admin Prod`; all other Workloads clients remain denied from `admin-prod`. An unauthenticated HTTPS probe from Hermes reached MetaMCP and returned HTTP 401, while the earlier disposable-guest test remained blocked.
 
 `admin-prod` is a Cilium BGP-routed prefix, not a UniFi network. A live negative test proved that UniFi classifies this routed destination through the `External` zone: an `Internal` destination rule did not block Traefik at `10.32.130.1`, while the otherwise identical `External` rule did. This classification is controller behavior, not a statement that the service is Internet-hosted. Retest it after controller upgrades or routing changes.
 

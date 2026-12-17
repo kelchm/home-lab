@@ -14,10 +14,11 @@ spec:
         # A node is enrolled once it has reported; one that falls silent keeps
         # alerting for a week, after which it counts as retired. A node retired on
         # purpose is left out by instance until its last sample is a week old.
-        # adsb-office: the Pi 3 ADS-B receiver, retired 2026-11-14; drop it from
-        # the list after 2026-11-21.
+        # spark-1, spark-2: legacy DGX OS Sparks, cut over to Talos
+        # k8s-prod-spark-{1,2} on 2026-12-16 (#1722); drop from the list after
+        # 2026-12-24.
         - alert: NodeMetricsMissing
-          expr: time() - tlast_over_time(up{job=~"(pve|spark|synology|pi)-node", instance!~"adsb-office"}[7d]) > 600
+          expr: time() - tlast_over_time(up{job=~"(pve|spark|synology|pi)-node", instance!~"spark-[12]"}[7d]) > 600
           labels:
             severity: warning
           annotations:

@@ -70,6 +70,8 @@ Then, in order:
 
 Use the inventory in `talos/talconfig.yaml` (control-plane/storage nodes `k8s-prod-1`–`k8s-prod-3` at `10.32.30.11`–`10.32.30.13`, plus any enrolled worker nodes). Non-control-plane workers do not run etcd or Longhorn instance-managers; `verify-node.sh` skips the per-node instance-manager wait for workers while still gating on Talos API version (matched to the node's rendered `.machine.install.image`), Kubernetes Ready, Multus CNI config, cluster-wide Longhorn health, and Cilium policy enforcement.
 
+On NVIDIA DGX Sparks, AMI Aptio UEFI appends a freshly installed NVMe UKI entry (`UEFI OS (SAMSUNG MZALC4T0HBL1-00B07)`) behind PXE and USB in the boot order. After any fresh NVMe install or UEFI reset, move that NVMe entry to `Boot Option #1` in Aptio Setup (reachable from `systemd-boot` → `Reboot Into Firmware Interface`) before relying on unattended `--reboot-mode=powercycle` upgrades; otherwise cold reboots fall through to PXE or a plugged-in USB stick (`talos.halt_if_installed=1`).
+
 For the selected node:
 
 1. Keep its KVM or physical power control open.

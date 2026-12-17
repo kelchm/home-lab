@@ -8,8 +8,7 @@
 
 Container-native homelab with separate operational domains:
 
-- **Prod**: Bare-metal Talos Kubernetes cluster on 3x HP EliteDesk 705 G4 mini PCs
-- **AI compute**: Two DGX Spark hosts with a direct ConnectX-7 fabric
+- **Prod**: Bare-metal Talos Kubernetes cluster on 3x HP EliteDesk 705 G4 control-plane/storage nodes and 2x NVIDIA DGX Spark arm64 GPU worker nodes (direct ConnectX-7 RoCE fabric)
 - **PVE**: Independent virtualization cluster on 3x HP EliteDesk 800 G3 mini PCs
 - **K8s 2** (reserved): A future second Kubernetes cluster, on PVE or bare metal
 
@@ -30,7 +29,7 @@ coupling every control plane.
 
 **Prod Talos cluster:**
 
-- 3 nodes, all combined control-plane + worker (`allowSchedulingOnControlPlanes: true`)
+- 3 control-plane + storage nodes (`k8s-prod-1`–`3`, `allowSchedulingOnControlPlanes: true`) and 2 tainted arm64 GPU worker nodes (`k8s-prod-spark-1`–`2`, `nvidia.com/gpu=true:NoSchedule`)
 - HA etcd across all three nodes
 - Cilium CNI with kube-proxy replacement; **BGP control plane** advertises Service LB IPs as /32s to UniFi (no MetalLB; L2 announcements retired)
 - Longhorn for replicated block storage on NVMe
@@ -38,9 +37,7 @@ coupling every control plane.
 - Flux for GitOps
 - PodDisruptionBudgets with `maxUnavailable: 1` on the multi-replica login and ingress path: kanidm (3 replicas), each Traefik instance (2) and CoreDNS (2). A drain evicts one replica of each at a time. Single-replica workloads have no budget, because one would only block drains; the `talos-rollout` skill plans those moves, and CloudNativePG adds its own primary budgets.
 
-**DGX Spark hosts:** two standalone systems on the Workloads and Storage VLANs,
-with one closed, non-routed ConnectX-7 link. Applied state and recovery are in
-the [bring-up runbook](runbooks/dgx-spark-bringup.md).
+**DGX Spark GPU workers:** two NVIDIA DGX Spark nodes (`k8s-prod-spark-1` and `k8s-prod-spark-2`) joined to `k8s-prod` on Talos Linux (`10.32.30.14`/`.15` and `10.32.25.14`/`.15`, all-tagged 10GbE trunks on Core Aggregation ports 7–8) with two direct, non-routed 200G ConnectX-7 RoCE links (`198.19.240.11`/`.12` and `198.19.241.11`/`.12`). Inference runs as a Kubernetes `LeaderWorkerSet` fronted by `https://ai.home.kelch.io` on the admin gateway (`sparks/inference/k8s/README.md`). Historical standalone DGX OS bring-up and hardware reference remain in the [bring-up runbook](runbooks/dgx-spark-bringup.md).
 
 **PVE environment:** an independent three-node virtualization cluster using Infra Mgmt for host control, Storage for migration/NFS, and Workloads for general-purpose guests. Its 2.5 GbE guest trunk also carries the isolated Remote Admin VLAN for the NetBird routing peer. See the [operator reference](../proxmox/README.md) and the superseded [PVE cluster plan](plans/20260814-pve-cluster.md) for the original rationale.
 
@@ -52,7 +49,7 @@ PVE host or on later bare metal; no implementation is selected.
 
 Grafana is the single operator-facing UI and uses VictoriaMetrics as its default metrics datasource. The VictoriaMetrics k8s stack owns VMSingle storage, vmagent ingestion, vmalert evaluation, VMAlertmanager delivery, kube-state-metrics, node-exporter, API-server, kubelet, CoreDNS, and the controller-manager, scheduler, and etcd scrapes for all three Talos nodes. node-exporter's `instance` on k8s-prod is the Kubernetes node name. vmagent's default scrape class and each rule group supply `cluster=k8s-prod`, and vmalert adds `evaluator=vmalert` to the alerts it sends but not to the series it writes; VMAlertmanager alone matches that evaluator for warning and critical Pushover delivery.
 
-The same VMSingle is the metrics store for the rest of the lab. Enrolled PVE nodes, DGX Sparks and the NAS push host metrics to it through the write-only `metrics-ingest` endpoint, where each host's token fixes its `instance` (node) and `platform` (type) labels, and an in-cluster exporter reads the Proxmox API. Their series carry no `cluster=k8s-prod`, and the Kubernetes rule groups are restricted to that label, so each system's rules see only its own series. On node-exporter series, `instance` is the machine name for every machine in the lab, and `platform` is `k8s`, `pve`, `spark`, or `synology`. The cluster's node-exporter scrape sets `platform=k8s`; every other machine gets its from their ingestion token. Which hosts are enrolled, and whether the exporter is running, is tracked in the [host monitoring runbook](runbooks/host-monitoring.md).
+The same VMSingle is the metrics store for the rest of the lab. Enrolled PVE nodes, the NAS, and the Pis push host metrics to it through the write-only `metrics-ingest` endpoint, where each host's token fixes its `instance` (node) and `platform` (type) labels, and an in-cluster exporter reads the Proxmox API. Their series carry no `cluster=k8s-prod`, and the Kubernetes rule groups are restricted to that label, so each system's rules see only its own series. On node-exporter series, `instance` is the machine name for every machine in the lab, and `platform` is `k8s`, `pve`, `synology`, or `pi` (plus historical `spark` series from the retired DGX OS hosts). The cluster's node-exporter scrape sets `platform=k8s` for both the x86 control-plane nodes and the Talos Spark workers; every other machine gets its `platform` from its ingestion token. Which hosts are enrolled, and whether the exporter is running, is tracked in the [host monitoring runbook](runbooks/host-monitoring.md).
 
 Fluent Bit runs as a DaemonSet on every node, tails Kubernetes container logs, enriches them from the API and sends them to VictoriaLogs over OTLP, shaped by the OpenTelemetry log data model: `service.name` and `k8s.*` resource attributes, `severity_number`/`severity_text`, a readable body, HTTP semantic-convention attributes and application fields prefixed by application name. Streams use `service.name`, `k8s.namespace.name`, `k8s.pod.name`, `k8s.container.name` and `k8s.node.name`. Grafana Explore is the log browser, and the OIDC-protected VictoriaLogs VMUI is available for direct queries. The [logging runbook](runbooks/logging.md) owns the schema, capture boundaries, retained history, failure handling and durability limits; the [schema and collector evaluation](evaluations/log-schema-and-collector.md) records why.
 
@@ -227,9 +224,9 @@ Member numbering is 1-indexed (`k8s-prod-1` = `.11`, not `.10`); `.X0` is never 
 
 Examples:
 
-- `k8s-prod-1` (system 1): `10.32.30.11` ↔ `10.32.25.11`
+- `k8s-prod-1` / `k8s-prod-spark-1` (system 1): `10.32.30.11` ↔ `10.32.25.11` / `10.32.30.14` ↔ `10.32.25.14`
 - `pve-sbx-1` (system 2): `10.32.20.21` ↔ `10.32.25.21` — trunks guest VLANs but holds no address on them
-- `spark-1` (system 3): `10.32.21.31` ↔ `10.32.25.31`
+- `music-mirror` (system 3): `10.32.21.33` ↔ `10.32.25.33` (`.31`–`.32` were the retired standalone DGX OS Sparks)
 - Second-cluster node 1 (system 4, reserved): `10.32.31.41` ↔ `10.32.25.41`
 - A service slot 50 in services-prod: `10.32.140.50`; same slot in services-sandbox: `10.32.141.50`
 
@@ -244,7 +241,7 @@ The storage VLAN bends the skeleton because its primary inhabitants are storage 
 | `.2-.10` | Storage providers (NAS `.5`, S3 on `.5:9000`, PBS `.7`; `.6` reserved) |
 | `.11-.19` | System 1 — k8s-prod node NICs |
 | `.21-.29` | System 2 — pve-sbx host NICs |
-| `.31-.39` | System 3 — workload hosts (DGX Sparks; future standalone servers and storage-attached guests) |
+| `.31-.39` | System 3 — workload hosts and storage-attached guests (`.31`–`.32` retired DGX OS Sparks; `.33` `music-mirror`) |
 | `.41-.49` | System 4 — second Kubernetes cluster node NICs (reserved) |
 | `.51-.99` | Future systems, one decade each |
 | `.100-.127` | Reserved |
@@ -267,8 +264,9 @@ The storage VLAN bends the skeleton because its primary inhabitants are storage 
 ```
 10.32.30.1        gateway-prod             Router interface
 10.32.30.8        k8s-prod                 Kubernetes API VIP (Talos vipController)
-10.32.30.11-.13   k8s-prod-{1,2,3}         Cluster nodes (1GbE NIC); also BGP source IPs
-10.32.30.14-.19   (reserved, k8s-prod expansion)
+10.32.30.11-.13   k8s-prod-{1,2,3}         Control-plane + storage nodes (1GbE NIC); also BGP source IPs
+10.32.30.14-.15   k8s-prod-spark-{1,2}     DGX Spark GPU worker nodes (10GbE VLAN 30 tagged)
+10.32.30.16-.19   (reserved, k8s-prod expansion)
 ```
 
 API VIP is managed by the Talos `vipController` (GARP-based at the machine-config layer), independent of Cilium's service-LB and of BGP convergence. Cluster API reachability does not depend on BGP being healthy.
@@ -281,12 +279,13 @@ API VIP is managed by the Talos `vipController` (GARP-based at the machine-confi
 10.32.25.6         (reserved; the NAS S3 endpoint is nas-storage port 9000)
 10.32.25.7         pbs-storage               (reserved) PBS data interface
 10.32.25.8-.10     (reserved for future storage providers)
-10.32.25.11-.13    k8s-prod-{1,2,3}-storage  System 1 node NICs (2.5GbE)
-10.32.25.14-.19    (reserved, k8s-prod expansion)
-10.32.25.21-.23    pve-sbx-{1,2,3}-storage   System 2 host NICs
+10.32.25.11-.13    k8s-prod-{1,2,3}-storage        System 1 control-plane NICs (2.5GbE)
+10.32.25.14-.15    k8s-prod-spark-{1,2}-storage    System 1 GPU worker NICs (10GbE VLAN 25 tagged)
+10.32.25.16-.19    (reserved, k8s-prod expansion)
+10.32.25.21-.23    pve-sbx-{1,2,3}-storage         System 2 host NICs
 10.32.25.24-.29    (reserved, pve-sbx expansion)
-10.32.25.31-.32    spark-{1,2}-storage       System 3 workload hosts (10GbE tagged leg)
-10.32.25.33        music-mirror-storage      System 3 storage-attached guest (pve-sbx-3 VM 310, #1842)
+10.32.25.31-.32    (retired 2026-12-16; former standalone DGX OS Sparks, #1722)
+10.32.25.33        music-mirror-storage            System 3 storage-attached guest (pve-sbx-3 VM 310, #1842)
 10.32.25.34-.39    (reserved, workload-host expansion)
 10.32.25.41-.43    k8s-sbx-{1,2,3}-storage  System 4 node NICs (reserved)
 10.32.25.128-.143  k8s-prod storage-pod range (/28; longhorn-im-prod-{1,2,3} float here)
@@ -320,7 +319,7 @@ Talos nodes do NOT have IPs on Infra Mgmt. Talos has no classic management plane
 ```text
 10.32.21.1         gateway-workloads        Router interface
 10.32.21.2-.10     (reserved, network/service anchors)
-10.32.21.31-.32    spark-{1,2}              System 3 workload hosts (10GbE, native VLAN)
+10.32.21.31-.32    (retired 2026-12-16; former standalone DGX OS Sparks, #1722)
 10.32.21.33        music-mirror             System 3 storage-attached guest (pve-sbx-3 VM 310, PostgreSQL 18 mirror, #1842)
 10.32.21.34-.39    (reserved, workload-host expansion)
 10.32.21.100-.149  fixed guests             Static platform/application guests; .100 hermes-1
@@ -443,8 +442,10 @@ therefore continue resolving while Kubernetes is unavailable.
 ```
 # Cluster identity
 k8s-prod.home.kelch.io              10.32.30.8
-k8s-prod-{1,2,3}.home.kelch.io      10.32.30.{11,12,13}
+k8s-prod-{1,2,3}.home.kelch.io          10.32.30.{11,12,13}
 k8s-prod-{1,2,3}-storage.home.kelch.io  10.32.25.{11,12,13}
+k8s-prod-spark-{1,2}.home.kelch.io      10.32.30.{14,15}
+k8s-prod-spark-{1,2}-storage.home.kelch.io  10.32.25.{14,15}
 k8s-sbx.home.kelch.io               10.32.31.8     (future)
 k8s-sbx-{1,2,3}.home.kelch.io       10.32.31.{41,42,43}  (future)
 k8s-sbx-{1,2,3}-storage.home.kelch.io  10.32.25.{41,42,43}  (future)
@@ -454,8 +455,8 @@ pve-sbx-{1,2,3}.home.kelch.io       10.32.20.{21,22,23}
 pve-sbx-{1,2,3}-storage.home.kelch.io  10.32.25.{21,22,23}
 
 # Workload hosts
-spark-{1,2}.home.kelch.io           10.32.21.{31,32}
-spark-{1,2}-storage.home.kelch.io   10.32.25.{31,32}
+music-mirror.home.kelch.io          10.32.21.33
+music-mirror-storage.home.kelch.io  10.32.25.33
 hermes.home.kelch.io                10.32.21.100
 
 # Shared infrastructure
@@ -468,6 +469,7 @@ gateway.home.kelch.io               10.32.1.1
 *.home.kelch.io                     10.32.140.1    (services-prod primary gateway)
 
 # Admin gateway tenants (HTTPRoute)
+ai.home.kelch.io                    10.32.130.1
 longhorn.home.kelch.io              10.32.130.1
 grafana.home.kelch.io               10.32.130.1
 …etc                                10.32.130.1
