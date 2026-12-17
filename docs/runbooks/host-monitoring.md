@@ -230,7 +230,7 @@ Before deployment, the live label-transformation query confirmed all three clust
 
 ## Pending updates
 
-Each PVE node and Spark runs `apt-metrics` in its monitoring stack. Every 15 minutes it runs `apt-get -s dist-upgrade`, a simulation, against the host's package state, which is mounted read-only. It writes three values into node-exporter's textfile directory, so they arrive as `pve-node` or `spark-node` series:
+Each PVE node runs `apt-metrics` in its monitoring stack. Every 15 minutes it runs `apt-get -s dist-upgrade`, a simulation, against the host's package state, which is mounted read-only. It writes three values into node-exporter's textfile directory, so they arrive as `pve-node` series:
 
 | Metric | Meaning |
 |---|---|

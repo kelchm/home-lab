@@ -3008,7 +3008,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "Decode, prefill and cache figures average finished requests, so they lag a running reply. Both live Python 0.6.0 (`tensorfold_health:*`) and native Zig TensorFold v1.3.6 (`tensorfold:*`) are supported; native Zig disk prompt-cache details (`--learn-conversations`, with read-back verification under `TF_IMPRINT_VERIFY=1`) live in `/stats` and VictoriaLogs (`imprint:` lines), and thermal-guard waits (`TF_HEAT_HIGH`/`TF_HEAT_LOW`) appear in VictoriaLogs as `event.name:=inference.heat_wait`. [Inference runbook](https://github.com/kelchm/home-lab/blob/main/sparks/inference/k8s/README.md)."
+        "content": "Decode, prefill and cache figures average finished requests, so they lag a running reply. Historical Python 0.6.0 (`tensorfold_health:*`) and live native Zig TensorFold (`tensorfold:*`) metrics are supported; native Zig disk prompt-cache details (`--learn-conversations`, with read-back verification under `TF_IMPRINT_VERIFY=1`) live in `/stats` and VictoriaLogs (`imprint:` lines), and thermal-guard waits (`TF_HEAT_HIGH`/`TF_HEAT_LOW`) appear in VictoriaLogs as `event.name:=inference.heat_wait`. [Inference runbook](https://github.com/kelchm/home-lab/blob/main/sparks/inference/k8s/README.md)."
       },
       "transparent": true
     }
