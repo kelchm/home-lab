@@ -1,5 +1,8 @@
 # DGX Spark Bring-up
 
+> [!NOTE]
+> **Historical standalone DGX OS record (superseded 2026-12-16, [#1722](https://github.com/kelchm/home-lab/issues/1722)):** Both Sparks now run Talos Linux as `k8s-prod-spark-1` (`10.32.30.14` / `10.32.25.14`) and `k8s-prod-spark-2` (`10.32.30.15` / `10.32.25.15`), with Core Aggregation ports 7 and 8 switched to per-port all-tagged overrides (Native `None`, Tagged `30`, `25`, `242`) and `spark-trunk` left unused/inert. See [architecture](../architecture.md), [`network/unifi/README.md`](../../network/unifi/README.md#dgx-spark-applied-state), and [`sparks/inference/k8s/README.md`](../../sparks/inference/k8s/README.md) for current applied state; the sections below are retained as physical port-map, QSFP DAC, and hardware reference.
+
 Current-state record and recovery procedure for the two-node NVIDIA DGX Spark
 cluster. It began as phase 3 of the superseded
 [network-topology plan](../plans/20260821-network-topology.md#phase-3--dgx-sparks), which keeps the original rationale; the VLAN, fabric and addressing decisions now live in [architecture](../architecture.md).

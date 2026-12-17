@@ -20,7 +20,7 @@ spark-1 is SparkRun's control host, and its `~/.ssh/known_hosts` trusts both hos
 
 ## Monitoring
 
-Host, GPU and inference metrics are collected by the [monitoring project](monitoring/README.md), which doco-cd deploys from `main` once a node is enrolled. It is the one part of this directory that a merge can change on a Spark. The same project deploys the [sparkDash](monitoring/README.md#sparkdash) dashboard on `spark-1`.
+Cluster observability on Talos (`node-exporter`, `smartctl-exporter`, `dcgm-exporter`, Fluent Bit, and the `spark-inference` `PodMonitor`) collects host, GPU, log, and inference telemetry for `k8s-prod-spark-1` and `k8s-prod-spark-2`. The former host-pushed [monitoring project](monitoring/README.md) (deployed by `doco-cd`, including `sparkDash` on `spark-1`) is retired following the 2026-12-16 cutover and kept only pending cleanup.
 
 ## Retired Qwen Compose path
 
