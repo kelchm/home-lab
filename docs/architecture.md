@@ -29,7 +29,7 @@ coupling every control plane.
 
 **Prod Talos cluster:**
 
-- 3 control-plane + storage nodes (`k8s-prod-1`–`3`, `allowSchedulingOnControlPlanes: true`) and 2 tainted arm64 GPU worker nodes (`k8s-prod-spark-1`–`2`, `nvidia.com/gpu=true:NoSchedule`)
+- 3 control-plane + storage nodes (`k8s-prod-1`–`3`, `allowSchedulingOnControlPlanes: true`) and 2 tainted arm64 GPU worker nodes (`k8s-prod-spark-1`–`2`, `nvidia.com/gpu:NoSchedule`)
 - HA etcd across all three nodes
 - Cilium CNI with kube-proxy replacement; **BGP control plane** advertises Service LB IPs as /32s to UniFi (no MetalLB; L2 announcements retired)
 - Longhorn for replicated block storage on NVMe
@@ -37,7 +37,7 @@ coupling every control plane.
 - Flux for GitOps
 - PodDisruptionBudgets with `maxUnavailable: 1` on the multi-replica login and ingress path: kanidm (3 replicas), each Traefik instance (2) and CoreDNS (2). A drain evicts one replica of each at a time. Single-replica workloads have no budget, because one would only block drains; the `talos-rollout` skill plans those moves, and CloudNativePG adds its own primary budgets.
 
-**DGX Spark GPU workers:** two NVIDIA DGX Spark nodes (`k8s-prod-spark-1` and `k8s-prod-spark-2`) joined to `k8s-prod` on Talos Linux (`10.32.30.14`/`.15` and `10.32.25.14`/`.15`, all-tagged 10GbE trunks on Core Aggregation ports 7–8) with two direct, non-routed 200G ConnectX-7 RoCE links (`198.19.240.11`/`.12` and `198.19.241.11`/`.12`). Inference runs as a Kubernetes `LeaderWorkerSet` fronted by `https://ai.home.kelch.io` on the admin gateway (`sparks/inference/k8s/README.md`). Historical standalone DGX OS bring-up and hardware reference remain in the [bring-up runbook](runbooks/dgx-spark-bringup.md).
+**DGX Spark GPU workers:** two NVIDIA DGX Spark nodes (`k8s-prod-spark-1` and `k8s-prod-spark-2`) joined to `k8s-prod` on Talos Linux (`10.32.30.14`/`.15` and `10.32.25.14`/`.15`, all-tagged 10GbE trunks on Core Aggregation ports 7–8) with two logical, non-routed 200G ConnectX-7 RoCE paths over their shared QSFP DAC (`198.19.240.11`/`.12` and `198.19.241.11`/`.12`). Inference runs as a Kubernetes `LeaderWorkerSet` fronted by `https://ai.home.kelch.io` on the admin gateway (`sparks/inference/k8s/README.md`). Historical standalone DGX OS bring-up and hardware reference remain in the [bring-up runbook](runbooks/dgx-spark-bringup.md).
 
 **PVE environment:** an independent three-node virtualization cluster using Infra Mgmt for host control, Storage for migration/NFS, and Workloads for general-purpose guests. Its 2.5 GbE guest trunk also carries the isolated Remote Admin VLAN for the NetBird routing peer. See the [operator reference](../proxmox/README.md) and the superseded [PVE cluster plan](plans/20260814-pve-cluster.md) for the original rationale.
 
@@ -47,7 +47,7 @@ PVE host or on later bare metal; no implementation is selected.
 
 ## Observability
 
-Grafana is the single operator-facing UI and uses VictoriaMetrics as its default metrics datasource. The VictoriaMetrics k8s stack owns VMSingle storage, vmagent ingestion, vmalert evaluation, VMAlertmanager delivery, kube-state-metrics, node-exporter, API-server, kubelet, CoreDNS, and the controller-manager, scheduler, and etcd scrapes for all three Talos nodes. node-exporter's `instance` on k8s-prod is the Kubernetes node name. vmagent's default scrape class and each rule group supply `cluster=k8s-prod`, and vmalert adds `evaluator=vmalert` to the alerts it sends but not to the series it writes; VMAlertmanager alone matches that evaluator for warning and critical Pushover delivery.
+Grafana is the single operator-facing UI and uses VictoriaMetrics as its default metrics datasource. The VictoriaMetrics k8s stack owns VMSingle storage, vmagent ingestion, vmalert evaluation, VMAlertmanager delivery, kube-state-metrics, CoreDNS, node-exporter and kubelet scrapes across all five Talos nodes, and the API-server, controller-manager, scheduler, and etcd scrapes for the three control-plane nodes. node-exporter's `instance` on k8s-prod is the Kubernetes node name. vmagent's default scrape class and each rule group supply `cluster=k8s-prod`, and vmalert adds `evaluator=vmalert` to the alerts it sends but not to the series it writes; VMAlertmanager alone matches that evaluator for warning and critical Pushover delivery.
 
 The same VMSingle is the metrics store for the rest of the lab. Enrolled PVE nodes, the NAS, and the Pis push host metrics to it through the write-only `metrics-ingest` endpoint, where each host's token fixes its `instance` (node) and `platform` (type) labels, and an in-cluster exporter reads the Proxmox API. Their series carry no `cluster=k8s-prod`, and the Kubernetes rule groups are restricted to that label, so each system's rules see only its own series. On node-exporter series, `instance` is the machine name for every machine in the lab, and `platform` is `k8s`, `pve`, `synology`, or `pi` (plus historical `spark` series from the retired DGX OS hosts). The cluster's node-exporter scrape sets `platform=k8s` for both the x86 control-plane nodes and the Talos Spark workers; every other machine gets its `platform` from its ingestion token. Which hosts are enrolled, and whether the exporter is running, is tracked in the [host monitoring runbook](runbooks/host-monitoring.md).
 
