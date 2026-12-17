@@ -557,7 +557,13 @@ def test_inference_logs(routes, fb_image, vl_image, memory, base):
     output_parity(INFERENCE / 'inference.yaml')
     run = uuid.uuid4().hex[:8]
     net = f'inference-{run}'
-    route = urllib.parse.urlencode(routes['spark-1'], doseq=True)
+    # Legacy Spark VMUsers were removed after the 2026-12-16 Talos cutover (#1722);
+    # keep testing the retained SparkRun inference log overlay until sparks/monitoring/ is retired.
+    spark_route = routes.get('spark-1', {
+        'extra_fields': ['host.name=spark-1,service.namespace=spark'],
+        '_stream_fields': ['host.name,service.name'],
+    })
+    route = urllib.parse.urlencode(spark_route, doseq=True)
     recipe = f'glm53-test-{run}'
     with tempfile.TemporaryDirectory(dir=base) as tmp:
         work = Path(tmp)

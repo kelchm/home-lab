@@ -2,7 +2,8 @@
 model:
   provider: custom
   default: spark
-  base_url: http://10.32.21.31:8888/v1
+  base_url: https://ai.home.kelch.io/v1
+  key_env: SPARK_API_KEY
   api_mode: chat_completions
 
 # Hermes picks these prompt blocks by model name, and `spark` matches no family.

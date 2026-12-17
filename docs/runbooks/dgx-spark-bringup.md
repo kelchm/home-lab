@@ -1,5 +1,8 @@
 # DGX Spark Bring-up
 
+> [!NOTE]
+> **Historical standalone DGX OS record (superseded 2026-12-16, [#1722](https://github.com/kelchm/home-lab/issues/1722)):** Both Sparks now run Talos Linux as `k8s-prod-spark-1` (`10.32.30.14` / `10.32.25.14`) and `k8s-prod-spark-2` (`10.32.30.15` / `10.32.25.15`), with Core Aggregation ports 7 and 8 switched to per-port all-tagged overrides (Native `None`, Tagged `30`, `25`, `242`) and `spark-trunk` left unused/inert. See [architecture](../architecture.md), [`network/unifi/README.md`](../../network/unifi/README.md#dgx-spark-applied-state), and [`sparks/inference/k8s/README.md`](../../sparks/inference/k8s/README.md) for current applied state; the sections below are retained as physical port-map, QSFP DAC, and hardware reference.
+
 Current-state record and recovery procedure for the two-node NVIDIA DGX Spark
 cluster. It began as phase 3 of the superseded
 [network-topology plan](../plans/20260821-network-topology.md#phase-3--dgx-sparks), which keeps the original rationale; the VLAN, fabric and addressing decisions now live in [architecture](../architecture.md).
@@ -185,7 +188,7 @@ This is applied controller state, not merely desired configuration.
 
 No Workloads firewall rules were created during the original Spark bring-up. The later PVE commissioning session added the containment slice recorded in [`network/unifi/README.md`](../../network/unifi/README.md): Workloads cannot initiate to Infra Mgmt, Storage, K8s Prod, or `admin-prod`, and K8s Prod cannot initiate to Workloads. Main administration and `services-prod` remain reachable. Port 8888 admission is enforced on the host by the [API access policy](../../sparks/inference/sparkrun/README.md#api-access), not by the gateway. Workloads is still in the Internal zone; its move and the matching positive and negative checks belong to [#348](https://github.com/kelchm/home-lab/issues/348).
 
-### `spark-trunk` port profile
+### `spark-trunk` port profile (retired 2026-12-16)
 
 | Setting | Value |
 |---|---|
@@ -195,11 +198,7 @@ No Workloads firewall rules were created during the original Spark bring-up. The
 | Flow control | Enabled |
 | Energy Efficient Ethernet | Disabled |
 
-The profile is applied to enabled Core Aggregation ports 7 and 8. Both trained
-at 10GbE and had zero controller-reported switch-port RX/TX errors when checked.
-UniFi reported both SFP+ modules as OEM `SFP-10G-SR`; port 8 reported about
-30.7 C. Confirm the label against the physical module before using that string
-for replacement procurement.
+Historically applied to Core Aggregation ports 7 and 8 for standalone DGX OS; superseded on 2026-12-16 ([#1722](https://github.com/kelchm/home-lab/issues/1722)) by per-port all-tagged overrides (Native `None`, Tagged `30`, `25`, `242`) documented in [`network/unifi/README.md`](../../network/unifi/README.md#dgx-spark-applied-state), leaving `spark-trunk` unused and inert. Both ports trained at 10GbE with zero controller-reported switch-port RX/TX errors when checked. UniFi reported both SFP+ modules as OEM `SFP-10G-SR`; port 8 reported about 30.7 C. Confirm the label against the physical module before using that string for replacement procurement.
 
 ## Spark host configuration
 

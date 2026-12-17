@@ -1,8 +1,10 @@
 # DGX Spark workloads
 
-SparkRun is the preferred operating approach for inference on the two DGX Sparks. These hosts are outside Flux and Talos automation; merging repository changes does not deploy or restart their workloads. Hardware bring-up, networking, RDMA and fabric isolation are documented in the [bring-up runbook](../docs/runbooks/dgx-spark-bringup.md).
+Both DGX Sparks (`k8s-prod-spark-1` and `k8s-prod-spark-2`) run Talos Linux as tainted arm64 GPU worker nodes in `k8s-prod` as of 2026-12-16 ([#1722](https://github.com/kelchm/home-lab/issues/1722)). Kubernetes `LeaderWorkerSet` inference behind `https://ai.home.kelch.io` is the active operating path; see [`inference/k8s/README.md`](inference/k8s/README.md) for deployment, model weights, API keys, and lifecycle commands. Cluster observability (`node-exporter`, `smartctl-exporter`, `nvidia-gpu-exporter`, Fluent Bit, and the `spark-inference` `PodMonitor`) replaces the former host-pushed monitoring stack. Hardware bring-up and physical cabling reference remain in the [bring-up runbook](../docs/runbooks/dgx-spark-bringup.md).
 
 ## SparkRun operation
+
+SparkRun and the host-pushed Docker Compose monitoring stack (`monitoring/`, `platform/doco-cd/`) are retired following the 2026-12-16 Talos cutover and retained temporarily pending cleanup. The notes below apply only to that historical DGX OS path.
 
 Use the [SparkRun runbook](inference/sparkrun/README.md) for the pinned recipe, launch, status, logs, stop, validation and rollback. Keep the exact working recipe and prepared mod bundle before an upgrade, and stop a workload with the recipe that launched it.
 
@@ -18,7 +20,7 @@ spark-1 is SparkRun's control host, and its `~/.ssh/known_hosts` trusts both hos
 
 ## Monitoring
 
-Host, GPU and inference metrics are collected by the [monitoring project](monitoring/README.md), which doco-cd deploys from `main` once a node is enrolled. It is the one part of this directory that a merge can change on a Spark. The same project deploys the [sparkDash](monitoring/README.md#sparkdash) dashboard on `spark-1`.
+Cluster observability on Talos (`node-exporter`, `smartctl-exporter`, `nvidia-gpu-exporter`, Fluent Bit, and the `spark-inference` `PodMonitor`) collects host, GPU, log, and inference telemetry for `k8s-prod-spark-1` and `k8s-prod-spark-2`. The former host-pushed [monitoring project](monitoring/README.md) (deployed by `doco-cd`, including `sparkDash` on `spark-1`) is retired following the 2026-12-16 cutover and kept only pending cleanup.
 
 ## Retired Qwen Compose path
 

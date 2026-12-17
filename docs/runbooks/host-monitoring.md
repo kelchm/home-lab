@@ -41,18 +41,7 @@ Each host has one `VMUser` in [metrics-ingest](../../kubernetes/apps/observabili
 
 ## Enroll a Spark
 
-Run from a checkout of `main` on a workstation that holds the cluster age key. Do one node, verify it, then do the next. Substitute its address (`10.32.21.31` or `10.32.21.32`) and token key (`SPARK_1_TOKEN`, `SPARK_2_TOKEN`). On `spark-1`, prepare the [sparkDash host state](../../sparks/monitoring/README.md#sparkdash) before starting the deployer.
-
-```sh
-sops decrypt --extract '["stringData"]["SPARK_1_TOKEN"]' kubernetes/apps/observability/metrics-ingest/app/tokens.sops.yaml \
-  | ssh kelchm@10.32.21.31 'sudo install -d -m 0755 /etc/monitoring && sudo install -m 0600 /dev/stdin /etc/monitoring/token'
-```
-
-Then use the matching [manual bootstrap/migration apply](doco-cd-self-update.md#bootstrap-or-migrate). Both Sparks use one deployer definition; supply the correct `SPARK_HOST` on a manual apply. Git self targets supply it for native updates, and a missing identity fails interpolation.
-
-doco-cd deploys the `monitoring` and `monitoring-gpu` projects within three minutes. The GPU exporter needs NVIDIA CDI devices in Docker (`nvidia-ctk cdi list` shows `nvidia.com/gpu=all`); if it cannot start, the other collectors are unaffected and `NodeCollectorDown` names it. The inference container is not touched. Whichever Spark runs SparkRun's head rank scrapes the serving endpoint every second and labels the series with the model, runtime and recipe SparkRun reports; see [Spark monitoring](../../sparks/monitoring/README.md#inference). Stop the workstation pilot once those samples arrive so the two do not overlap.
-
-`spark-1`'s second poll deploys sparkDash and doco-cd; `spark-2`'s second poll deploys doco-cd. Subsequent deployer updates use native self-update; verification and recovery are in the [self-update runbook](doco-cd-self-update.md).
+Retired on 2026-12-16 ([#1722](https://github.com/kelchm/home-lab/issues/1722)): both DGX Sparks cut over to Talos Kubernetes workers (`k8s-prod-spark-1` and `k8s-prod-spark-2`), where in-cluster `node-exporter`, `smartctl-exporter`, `nvidia-gpu-exporter`, Fluent Bit, and the `spark-inference` `PodMonitor` replace host-pushed collection. The legacy `spark-1` and `spark-2` `VMUser`s and `SPARK_1_TOKEN`/`SPARK_2_TOKEN` secrets have been removed from `metrics-ingest`; historical `platform="spark"` series stay queryable, and `NodeMetricsMissing` / `drive:health_missing` exclude `spark-[12]` through the 7-day retirement lookback (drop after 2026-12-24).
 
 ## PVE node
 

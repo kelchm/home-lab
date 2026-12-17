@@ -3,8 +3,6 @@ kind: Secret
 metadata:
   name: metrics-ingest-tokens
 stringData:
-  SPARK_1_TOKEN: ENC[AES256_GCM,data:JwSEVediD34YVjCX9nuucbVsAjuw8BUl0Ti3EBItI7yvzw30dpfOt+uSUW+BKzOFsLphVkCo245DtpCTGzSEZw==,iv:ebytw9kDS0T8LpiDQxaza91x0FadQos8YdVeOfg1fXQ=,tag:6MEJEFVjcTmrwXPXVB2yrA==,type:str]
-  SPARK_2_TOKEN: ENC[AES256_GCM,data:c1oudqe7WKMJkTKE+fde/BaS06/bH+082Qj+aioQbrcm5SLzGiTCXrU2SkAnzEN2GN40d5Bbg6RkcU/U6wqh9A==,iv:2MWIEKOfjd/5T8hexsZG2fGVojTKjTCZSpKMdeGNZbI=,tag:cYjxGqPE0pu4rfUIWFs33Q==,type:str]
   PVE_SBX_1_TOKEN: ENC[AES256_GCM,data:QJfo3wJZs4YIHBuKq8YldgCjunDAoZR3u0sFm8tdci7UyXgsorjuEalF8umKsY7lJkFcEgcCx5FuOIjMxRrQtw==,iv:DgwCRqF553oJbkJDypg6nXJZISf/vMMYOFoAO2Y48rQ=,tag:QXkRV1GRed8CG0qKXAUDKQ==,type:str]
   PVE_SBX_2_TOKEN: ENC[AES256_GCM,data:H47VjRHDRFpUuLg0F+yDvku+cgeRUh4oGHcGJADv4L4QMwuoG8F4ANr1YhemV1PolHA2FQfk7wmrG7bbxx70cQ==,iv:yTMjpu/B013s0Tk2XH4LOxKajlRgA7iuFZM493MId2A=,tag:GoY058IneOmgqk/A4bO3/g==,type:str]
   PVE_SBX_3_TOKEN: ENC[AES256_GCM,data:BZQhd0MCu5vxNGFAZbu5cN7jBHiNyo4vZaNc8fe+KdMB/BiSFz/0CDGQEvDZSQi7TjwUjYNJQApW72oTa9ViFg==,iv:f7wyMSkNIat2EpmkQLLLBjN6tNcs3iWLRrr2gYdIOYw=,tag:nEHqyANRJhiCXuw923DVXA==,type:str]
@@ -24,7 +22,7 @@ sops:
         -----END AGE ENCRYPTED FILE-----
       recipient: age14wcg0t6njf76c4ctrndypvvmxk9p7jkumnumlvxdmsn543tc3yusgk5jwy
   encrypted_regex: ^(data|stringData)$
-  lastmodified: "2026-11-14T21:11:32Z"
-  mac: ENC[AES256_GCM,data:jVCBwqUYh6mEa7z8wisxkTUBtTMmOJmuUd1HPayP99jUG7X3UZ2QceQGChiV69FcOQQto/mPDoknBUNyFVC/gxhT8kbES0SDbd5p9HY9s+ISvbUbDdTa5SZmnKOCWHdpptXk7Ur7T6bEf9dMEZDDkZOMmaQw81/zxYXOLuFAa84=,iv:PD0TG1zLE7AC1nOnOwGQmuuCLItt8OOPqt9F9crC/GA=,tag:ZGh1jtSWMINmV+vanTXSLg==,type:str]
+  lastmodified: "2026-12-17T01:12:27Z"
+  mac: ENC[AES256_GCM,data:Qd3C0NLZpAKLe8S67ncwrFBFHNBqmpV8kz5TVdkxYS4izWc/pJ6pAQ4jpdn5IyhRlBpVDH42oUjOfVp8X+SNc1CsUAVWA6FNfTSCVqHhgiWb9mGRLb2lqKPwAjEyvCeWFd+SEiKuLKETb11JGN5XoLLvXQI7YPmMIcAs2WkHxmE=,iv:EKfKClsTSTDUuRWaThfR1GMsQMM6lL1E5ERK2JY45fQ=,tag:RcvTtoIWUySMsRLuBcLqDA==,type:str]
   mac_only_encrypted: true
   version: 3.13.3
