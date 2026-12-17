@@ -1,7 +1,7 @@
 # Sends this host's journal, kernel messages included, to VictoriaLogs through
 # the ingest endpoint, which stamps host.name, service.namespace and the stream
 # fields from the host's token. Kept identical in proxmox/monitoring/logs and
-# sparks/monitoring/logs; see "Host logs" in docs/runbooks/logging.md.
+# synology/monitoring/logs; see "Host logs" in docs/runbooks/logging.md.
 # Fluent Bit reads the token only when it starts; see "Rotate a token" in
 # docs/runbooks/host-monitoring.md.
 env:

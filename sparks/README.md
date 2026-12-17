@@ -4,23 +4,11 @@ Both DGX Sparks (`k8s-prod-spark-1` and `k8s-prod-spark-2`) run Talos Linux as t
 
 ## SparkRun operation
 
-SparkRun and the host-pushed Docker Compose monitoring stack (`monitoring/`, `platform/doco-cd/`) are retired following the 2026-12-16 Talos cutover and retained temporarily pending cleanup. The notes below apply only to that historical DGX OS path.
-
-Use the [SparkRun runbook](inference/sparkrun/README.md) for the pinned recipe, launch, status, logs, stop, validation and rollback. Keep the exact working recipe and prepared mod bundle before an upgrade, and stop a workload with the recipe that launched it.
-
-Inspect the hosts independently of any serving recipe:
-
-```sh
-task sparks:status
-```
-
-This reports GPU utilization, host memory and running containers. Use SparkRun's recipe-specific checks to determine serving readiness; a container listing is not an API health check. Check for other GPU workloads before launching: GB10 shares its 121 GiB memory pool between CPU and GPU, and an idle GPU can still have model weights resident. Host memory, rather than the container memory limit, is the relevant capacity gate. See the [measured thermal and memory limits](../docs/dgx-spark-thermal.md).
-
-spark-1 is SparkRun's control host, and its `~/.ssh/known_hosts` trusts both hosts' CX7 addresses (`198.19.240.11`/`.12` and `198.19.241.11`/`.12`), whose host keys are the hosts' own. SparkRun keeps a CX7 address only if it can reach it over SSH, so these entries are what give the TensorFold adapter the head's fabric address as `FABRIC_MASTER`. Without them that map stays empty. Re-add them with `ssh-keyscan -H` from spark-1 after a host key changes, checking each fingerprint against the host's management address first.
+SparkRun, `.taskfiles/sparks/`, and the host-pushed Docker Compose monitoring stack (`sparks/monitoring/`, `sparks/platform/doco-cd/`) were retired and removed from Git following the 2026-12-16 Talos cutover ([#1722](https://github.com/kelchm/home-lab/issues/1722)); historical configurations remain in Git history. Use [`inference/k8s/README.md`](inference/k8s/README.md) for current Kubernetes inference operations and [measured thermal and memory limits](../docs/dgx-spark-thermal.md) for hardware headroom reference.
 
 ## Monitoring
 
-Cluster observability on Talos (`node-exporter`, `smartctl-exporter`, `nvidia-gpu-exporter`, Fluent Bit, and the `spark-inference` `PodMonitor`) collects host, GPU, log, and inference telemetry for `k8s-prod-spark-1` and `k8s-prod-spark-2`. The former host-pushed [monitoring project](monitoring/README.md) (deployed by `doco-cd`, including `sparkDash` on `spark-1`) is retired following the 2026-12-16 cutover and kept only pending cleanup.
+Cluster observability on Talos (`node-exporter`, `smartctl-exporter`, `nvidia-gpu-exporter`, Fluent Bit, and the `spark-inference` `PodMonitor`) collects host, GPU, log, and inference telemetry for `k8s-prod-spark-1` and `k8s-prod-spark-2`. The former host-pushed monitoring project (`sparks/monitoring/`, deployed by `doco-cd`, including `sparkDash` on `spark-1`) has been retired and removed.
 
 ## Retired Qwen Compose path
 

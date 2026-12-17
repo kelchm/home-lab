@@ -238,7 +238,7 @@ Each PVE node and Spark runs `apt-metrics` in its monitoring stack. Every 15 min
 | `apt_security_upgrades_pending` | Those whose new version comes from a `-security` archive |
 | `apt_package_lists_refreshed_timestamp_seconds` | When the host last refreshed its package lists: the time of `/var/lib/apt/lists/partial`, which apt touches on every refresh |
 
-The container never refreshes the lists itself; the host does. On PVE, `pve-daily-update` refreshes them once a day in the early morning. NVIDIA's apt configuration on the Sparks turns the daily refresh off (`APT::Periodic::Update-Package-Lists "0"` in `99update-notifier-nvidia`). The Spark stack's one-shot `apt-list-refresh` service copies [`zz-monitoring-apt-refresh`](../../sparks/monitoring/apt/zz-monitoring-apt-refresh) into `/etc/apt/apt.conf.d` to turn it back on. That file only refreshes the lists. Unattended upgrades stay off, and the `unattended-upgrades` package isn't installed. If the service is retired, delete `/etc/apt/apt.conf.d/zz-monitoring-apt-refresh` on each Spark by hand.
+The container never refreshes the lists itself; the host does. On PVE, `pve-daily-update` refreshes them once a day in the early morning. (The legacy DGX OS Spark `apt-list-refresh` helper and `zz-monitoring-apt-refresh` drop-in were retired when both Sparks cut over to Talos on 2026-12-16, [#1722](https://github.com/kelchm/home-lab/issues/1722).)
 
 New security updates deliberately soak for two weeks before they are installed, especially on the Sparks. Two warnings bracket the soak. `NodeSecurityUpdatesAvailable` notifies once when security upgrades appear on a host that had none waiting, and resolves on its own after six hours: the soak has started, and an update that fixes an exploited vulnerability can skip it. Updates that arrive while others are waiting do not notify again. `NodeSecurityUpdatesOverdue` fires once a host has had security upgrades waiting for two weeks without a break. It stays on Home and reminds every five days until they are installed or held. Five days is as long as Alertmanager remembers a notification it has sent.
 
@@ -248,7 +248,7 @@ Limits:
 
 - Security is judged by archive. Fixes that Proxmox or NVIDIA publish in their ordinary repositories count as ordinary upgrades.
 - Reboot-required isn't collected.
-- `apt-metrics` uses the stock image of the host's release (Debian 13 on PVE, Ubuntu 24.04 on the Sparks). Change it when a host moves to a new major release. A rule in `.renovaterc.json5` holds the Sparks' image at `24.04` and still refreshes its digest; change that rule with the image.
+- `apt-metrics` uses the stock image of the host's release (Debian 13 on PVE). Change it when PVE moves to a new major release.
 - The NixOS Pis aren't covered.
 
 ## Change, pause, rotate, remove

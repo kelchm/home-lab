@@ -21,7 +21,6 @@ env:
 includes:
   bootstrap: .taskfiles/bootstrap
   healthchecks: .taskfiles/healthchecks
-  sparks: .taskfiles/sparks
   talos: .taskfiles/talos
 
 tasks:

@@ -127,18 +127,6 @@
       enabled: false,
     },
     {
-      // CI must test the SparkRun version recorded for the host venv.
-      // Review upgrades with the host installation, adapter version notes,
-      // and the SparkRun and repository-validation documentation together.
-      description: "SparkRun test SDK: coordinate upgrades with the Sparks",
-      matchManagers: ["pip_requirements"],
-      matchDatasources: ["pypi"],
-      matchFileNames: ["sparks/inference/sparkrun/requirements-test.txt"],
-      matchPackageNames: ["sparkrun"],
-      automerge: false,
-      dependencyDashboardApproval: true,
-    },
-    {
       // external-dns v0.22.0 (chart 1.22.0) changed the default annotation
       // prefix with no fallback; the first `policy: sync` pass then deleted
       // every managed record in the zone (2026-09-19 incident). Any future
@@ -174,17 +162,6 @@
       matchFileNames: ["kubernetes/apps/iot/visionect/app/helmrelease.yaml"],
       matchPackageNames: ["docker.io/valkey/valkey"],
       allowedVersions: "<8.0.0",
-    },
-    {
-      // apt-metrics reads the host's apt and dpkg state, so its image must match
-      // the Sparks' Ubuntu release (DGX OS 7 is 24.04). Digest refreshes still
-      // flow. Revisit when the Sparks move to a new Ubuntu release, or when a
-      // different image release is qualified against the host's apt state.
-      description: "Spark apt helpers: hold the image at the hosts' Ubuntu release",
-      matchDatasources: ["docker"],
-      matchFileNames: ["sparks/monitoring/compose.yaml"],
-      matchPackageNames: ["docker.io/library/ubuntu"],
-      allowedVersions: "/^24\\.04$/",
     },
     {
       // Repository Validation checks each proposed minor against the pinned Kaniop release.

@@ -33,7 +33,6 @@ jobs:
       scripts_changed: ${{ steps.changed-files.outputs.scripts_any_changed || 'true' }}
       skills_changed: ${{ steps.changed-files.outputs.skills_any_changed || 'true' }}
       sops_changed: ${{ steps.changed-files.outputs.sops_any_changed || 'true' }}
-      sparkrun_changed: ${{ steps.changed-files.outputs.sparkrun_any_changed || 'true' }}
       synology_changed: ${{ steps.changed-files.outputs.synology_any_changed || 'true' }}
       talos_changed: ${{ steps.changed-files.outputs.talos_any_changed || 'true' }}
     steps:
@@ -139,10 +138,6 @@ jobs:
             skills:
               - '.github/workflows/repository-validation.yaml'
               - '.agents/skills/**'
-            sparkrun:
-              - '.github/workflows/repository-validation.yaml'
-              - '.mise.toml'
-              - 'sparks/inference/**'
             sops:
               - '.github/workflows/repository-validation.yaml'
               - '.mise.toml'
@@ -157,8 +152,6 @@ jobs:
               - '.mise.toml'
               - 'proxmox/monitoring/**'
               - 'proxmox/platform/**'
-              - 'sparks/monitoring/**'
-              - 'sparks/platform/**'
               - 'synology/monitoring/**'
               - 'scripts/ci/validate-host-monitoring.sh'
               - 'scripts/ci/test-validate-host-monitoring.sh'
@@ -792,51 +785,6 @@ jobs:
         if: needs.pre-job.outputs.docs_changed != 'true'
         run: echo "Markdown link validation is not required."
 
-  sparkrun:
-    name: SparkRun Lock and Contract Validation
-    needs: pre-job
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        if: needs.pre-job.outputs.sparkrun_changed == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install uv
-        if: needs.pre-job.outputs.sparkrun_changed == 'true'
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.15"
-          enable-cache: false
-
-      # The API access test loads its policy into network namespaces with the real nft.
-      - name: Install nftables
-        if: needs.pre-job.outputs.sparkrun_changed == 'true'
-        run: |
-          if ! command -v nft >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq --no-install-recommends nftables
-          fi
-
-      - name: Verify mod file checksums
-        if: needs.pre-job.outputs.sparkrun_changed == 'true'
-        run: |
-          for checker in sparks/inference/sparkrun/mods/*/prepare.py; do
-            python3 "$checker" --check
-          done
-
-      - name: Test SparkRun recipes and locks
-        if: needs.pre-job.outputs.sparkrun_changed == 'true'
-        run: >-
-          uv run --no-project --python 3.12
-          --with-requirements sparks/inference/sparkrun/requirements-test.txt
-          python -m pytest -q sparks/inference/sparkrun/tests
-
-      - name: No SparkRun changes
-        if: needs.pre-job.outputs.sparkrun_changed != 'true'
-        run: echo "SparkRun validation is not required."
-
   repository-config:
     name: Repository Configuration Validation
     runs-on: ubuntu-latest
@@ -909,7 +857,6 @@ jobs:
       - hosts
       - scripts
       - skills
-      - sparkrun
       - network
       - docs
     runs-on: ubuntu-latest

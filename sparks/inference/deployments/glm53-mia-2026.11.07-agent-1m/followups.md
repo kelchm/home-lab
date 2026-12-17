@@ -1,6 +1,6 @@
 # GLM qualification follow-ups — November 7–8, 2026
 
-The original receipt and experimental verdict in this report end with the FP8 kept-state resume window on November 8. The [November 15 replay decision](#november-15-replay-decision) separately reconciles later fork receipts without extending that sealed qualification. The restore checks below establish the recorded returns, not the current live recipe; see the [operational notes](../../sparkrun/README.md) for the November 14 check.
+The original receipt and experimental verdict in this report end with the FP8 kept-state resume window on November 8. The [November 15 replay decision](#november-15-replay-decision) separately reconciles later fork receipts without extending that sealed qualification. The restore checks below establish the recorded returns, not the current live recipe; see [`sparks/inference/k8s/README.md`](../../k8s/README.md) for current Talos/Kubernetes operations (the standalone SparkRun notes remain in Git history).
 
 The November 8 decision was to keep Python q4 dense/FP8 head P4. The native release's large-first-save and near-window cache-capture failures remained unresolved. The subsequent screens supported investigating message-start cache reuse, with an explicit cold-prefill and retained-state cost, while holding the full fixed-work replay campaign. The later [decision for #1497](#november-15-replay-decision) keeps Python and declines to resume that campaign for the recorded candidates; it preserves the independent native engineering and release work.
 

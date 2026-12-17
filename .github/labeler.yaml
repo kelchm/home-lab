@@ -28,7 +28,6 @@ area/sparks:
   - changed-files:
       - any-glob-to-any-file:
           - sparks/**
-          - .taskfiles/sparks/**
 area/synology:
   - changed-files:
       - any-glob-to-any-file:
@@ -65,7 +64,6 @@ area/observability:
       - any-glob-to-any-file:
           - kubernetes/apps/observability/**
           - proxmox/monitoring/**
-          - sparks/monitoring/**
 area/storage:
   - changed-files:
       - any-glob-to-any-file:

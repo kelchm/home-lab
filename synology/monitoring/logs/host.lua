@@ -3,7 +3,7 @@
 -- service.name, severity_number and severity_text, the message as the body,
 -- and the few journal fields worth querying. host.name and service.namespace
 -- are not set here: the ingest endpoint stamps them from the host's token.
--- Kept identical in proxmox/monitoring/logs and sparks/monitoring/logs.
+-- Kept identical in proxmox/monitoring/logs and synology/monitoring/logs.
 
 -- Syslog severities as the OpenTelemetry Collector's syslog parser maps them.
 local SYSLOG_SEVERITY = {

@@ -1,7 +1,6 @@
 #!/bin/sh
 # Writes this host's pending apt upgrades as node-exporter textfile metrics every 15 minutes. It reads the host's
 # package state, mounted read-only, and never refreshes the package lists: the host's own daily job does that.
-# Kept identical in proxmox/monitoring and sparks/monitoring.
 set -u
 while :; do
   if sim=$(apt-get -s -o Debug::NoLocking=1 -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= dist-upgrade 2>/dev/null) &&
