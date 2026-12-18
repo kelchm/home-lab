@@ -72,6 +72,24 @@ spec:
             target:
               kind: Deployment
               name: kustomize-controller
+          - # Match cluster convention (memory limit only) so --concurrent=20
+            # does not hit CFS throttling and fire CPUThrottlingHigh.
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: kustomize-controller
+              spec:
+                template:
+                  spec:
+                    containers:
+                      - name: manager
+                        resources:
+                          limits:
+                            cpu: null
+            target:
+              kind: Deployment
+              name: kustomize-controller
           - # Enable Helm repositories caching
             patch: |
               - op: add
