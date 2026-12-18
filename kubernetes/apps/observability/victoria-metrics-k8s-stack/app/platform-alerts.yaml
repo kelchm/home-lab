@@ -100,14 +100,30 @@ spec:
       labels:
         cluster: k8s-prod
       rules:
+        # Exclude DependencyNotReady cascades so a failing root dependency does
+        # not drag every downstream Kustomization or HelmRelease into its alert
+        # group. FluxDependencyNotReady covers orphaned blocks (broken dependsOn
+        # references or forgotten suspensions) after 30 minutes when no active
+        # unsuspended Kustomization/HelmRelease failure or progression explains them.
         - alert: FluxReconciliationFailed
-          expr: flux_resource_info{kind=~"Kustomization|HelmRelease",ready="False",suspended="False"} == 1
+          expr: flux_resource_info{kind=~"Kustomization|HelmRelease",ready="False",suspended="False",reason!="DependencyNotReady"} == 1
           for: 10m
           labels:
             severity: warning
           annotations:
             summary: Flux {{ $labels.kind }} {{ $labels.exported_namespace }}/{{ $labels.name }} is failing
             description: Flux has reported this unsuspended resource Ready=False for 10 minutes (reason={{ $labels.reason }}). Inspect the resource conditions and controller logs before retrying reconciliation.
+
+        - alert: FluxDependencyNotReady
+          expr: |
+            flux_resource_info{kind=~"Kustomization|HelmRelease",ready="False",suspended="False",reason="DependencyNotReady"} == 1
+            unless on () (flux_resource_info{kind=~"Kustomization|HelmRelease",ready!="True",suspended="False",reason!="DependencyNotReady"} == 1)
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: Flux {{ $labels.kind }} {{ $labels.exported_namespace }}/{{ $labels.name }} is blocked on a dependency
+            description: Flux has reported this unsuspended resource DependencyNotReady for 30 minutes with no active unsuspended root failure or reconciliation in progress. Check for a missing, renamed, cyclic, or suspended dependsOn target.
 
         - alert: FluxReconciliationStalled
           expr: flux_resource_info{kind=~"Kustomization|HelmRelease",ready="Unknown",suspended="False"} == 1

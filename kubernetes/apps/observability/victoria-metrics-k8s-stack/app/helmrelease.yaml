@@ -424,6 +424,18 @@ spec:
           enabled: false
         TooManyLogs:
           enabled: false
+        # vm_promscrape_scrapes_failed_total is a single global counter with no
+        # job label, so flaky tmobile-api scrapes (intentionally info via
+        # TMobileMetricsMissing) and routine pod rollouts paged Pushover through
+        # this rule. Dedicated TargetDown, ServiceDown and *MetricsMissing rules
+        # already cover every notifying target.
+        TooManyScrapeErrors:
+          enabled: false
+        # spark-inference pods are launched on demand and intentionally absent
+        # when idle, so zero targets on that pool is normal.
+        ScrapePoolHasNoTargets:
+          spec:
+            expr: sum(vm_promscrape_scrape_pool_targets{scrape_job!~"podScrape/inference/spark-inference/.*"}) without(status,instance,pod) == 0
         # DGX Spark GPU workers intentionally hold >95% of unified memory for
         # model weights and KV cache; NodeMemoryAvailableLow/Critical cover them.
         NodeMemoryHighUtilization:

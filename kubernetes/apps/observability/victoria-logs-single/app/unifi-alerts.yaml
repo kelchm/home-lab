@@ -42,7 +42,10 @@ spec:
         # Detected and Threat Detected and Blocked. Since Network 10.6.109
         # a detection on traffic through a WAN is marked
         # UNIFIdirection=outgoing and carries no src or dst, only the client,
-        # so the rule matches that marker as well as an external dst.
+        # so the rule matches that marker as well as an external dst. Group by
+        # client and signature rather than destination IP so traffic to rotating
+        # external addresses does not churn alert labels and trigger repeated
+        # group-update notifications every group_interval.
         - alert: UniFiIntrusionDetectedOutbound
           expr: >-
             _time:15m {cef.device_product="UniFi Network", cef.device_event_class_id=~"200|201"}
@@ -56,22 +59,18 @@ spec:
                 -cef.extension.dst:ipv4_range(224.0.0.0/4)))
             | format "<cef.extension.UNIFIsrcClientAlias>" as client
             | format if (client:"") "<cef.extension.src>" as client
-            | format "<cef.extension.dst>" as dst
-            | format if (dst:"") "an unrecorded external address" as dst
-            | stats by (client, dst, cef.extension.UNIFIipsSignature) count() as detections
+            | stats by (client, cef.extension.UNIFIipsSignature) count() as detections
             | filter detections:>0
             | rename cef.extension.UNIFIipsSignature as signature
           labels:
             severity: warning
           annotations:
-            summary: "Intrusion detection: {{ $labels.client }} to {{ $labels.dst }}"
+            summary: "Intrusion detection on {{ $labels.client }}: {{ $labels.signature }}"
             description: >-
-              The IDS matched "{{ $labels.signature }}" on traffic between
-              {{ $labels.client }} and {{ $labels.dst }} ({{ $value }} in 15
-              minutes). When the console did not record the address, look for
-              candidate flows from the client around that time on the UniFi /
-              Flows dashboard. Identify the client and the signature before
-              allowing it.
+              The IDS matched "{{ $labels.signature }}" on outbound traffic from
+              {{ $labels.client }} ({{ $value }} in 15 minutes). Inspect the
+              destinations in VictoriaLogs or on the UniFi / Flows dashboard,
+              and identify the client and signature before allowing it.
 
         # The honeypot answers only on otherwise unused addresses, so any
         # contact means a LAN device is probing. Class 202 names the client by

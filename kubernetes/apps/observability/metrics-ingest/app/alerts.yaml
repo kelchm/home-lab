@@ -217,11 +217,14 @@ spec:
             summary: "{{ $labels.instance }} has security updates to install"
             description: '{{ $value }} packages from a security archive have upgrades available on {{ $labels.instance }}, which had none waiting. They soak for two weeks; NodeSecurityUpdatesOverdue notifies if they are still waiting then. Install them sooner if one fixes a vulnerability being exploited.'
 
+        # Bridge brief scrape gaps and reboots with last_over_time(...[1h]) so a
+        # host with overdue updates does not flap out of and back into the alert
+        # group; patching to zero still resolves immediately on the next scrape.
         - alert: NodeSecurityUpdatesOverdue
           expr: |
-            apt_security_upgrades_pending{job=~"(pve|spark)-node"} > 0
+            last_over_time(apt_security_upgrades_pending{job=~"(pve|spark)-node"}[1h]) > 0
             and min_over_time(apt_security_upgrades_pending{job=~"(pve|spark)-node"}[14d]) > 0
-            and apt_security_upgrades_pending{job=~"(pve|spark)-node"} offset 14d > 0
+            and last_over_time(apt_security_upgrades_pending{job=~"(pve|spark)-node"}[1h] offset 14d) > 0
           labels:
             severity: warning
           annotations:
