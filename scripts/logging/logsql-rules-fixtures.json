@@ -774,7 +774,7 @@
   },
   {
    "rule": "UniFiIntrusionDetectedOutbound",
-   "name": "a detection to an external address fires",
+   "name": "detections to multiple external addresses aggregate by client and signature",
    "records": [
     {
      "fields": {
@@ -805,12 +805,12 @@
       "cef.name": "Threat Detected",
       "cef.severity": "7",
       "severity_number": 17,
-      "_msg": "A network intrusion attempt from 10.32.10.244 to 13.32.99.10 has been detected.",
+      "_msg": "A network intrusion attempt from 10.32.10.244 to 13.32.99.11 has been detected.",
       "cef.extension.UNIFIcategory": "Security",
       "cef.extension.UNIFIipsSignature": "ET SCAN Potential SSH Scan OUTBOUND",
       "cef.extension.src": "10.32.10.244",
-      "cef.extension.dst": "13.32.99.10",
-      "cef.extension.msg": "A network intrusion attempt from 10.32.10.244 to 13.32.99.10 has been detected."
+      "cef.extension.dst": "13.32.99.11",
+      "cef.extension.msg": "A network intrusion attempt from 10.32.10.244 to 13.32.99.11 has been detected."
      },
      "offset": -200
     }
@@ -819,7 +819,6 @@
     {
      "labels": {
       "client": "10.32.10.244",
-      "dst": "13.32.99.10",
       "signature": "ET SCAN Potential SSH Scan OUTBOUND"
      },
      "value": 2
@@ -947,7 +946,6 @@
     {
      "labels": {
       "client": "MacBookPro fe:95",
-      "dst": "an unrecorded external address",
       "signature": "ET DROP Dshield Block Listed Source group 1"
      },
      "value": 1

@@ -365,18 +365,19 @@ tests:
         alertname: NodeSecurityUpdatesAvailable
         exp_alerts: []
 
-  - name: Security updates waiting two weeks alert; ones installed sooner do not
-    interval: 1h
+  - name: Security updates waiting two weeks alert and survive brief scrape gaps; patching to zero clears immediately
+    interval: 15m
     input_series:
-      # More arrive partway through; the alert reports the count waiting now.
+      # More arrive partway through, a 30-minute scrape gap (reboot) occurs at sample 1352 (338h00m),
+      # and updates are installed to zero at sample 1359 (339h45m).
       - series: apt_security_upgrades_pending{instance="pve-sbx-1",platform="pve",job="pve-node"}
-        values: 24x200 30x200
+        values: 24x800 30x550 _ _ 30x4 0x10
       # Installed inside the two weeks.
       - series: apt_security_upgrades_pending{instance="spark-1",platform="spark",job="spark-node"}
-        values: 3x300 0x100
+        values: 3x1200 0x252
       # A host that starts reporting already behind waits two weeks like any other.
       - series: apt_security_upgrades_pending{instance="pve-sbx-2",platform="pve",job="pve-node"}
-        values: _x30 5x370
+        values: _x120 5x1332
     alert_rule_test:
       - eval_time: 335h
         alertname: NodeSecurityUpdatesOverdue
@@ -392,6 +393,22 @@ tests:
             exp_annotations:
               summary: pve-sbx-1 has had security updates waiting for two weeks
               description: 'Packages from a security archive have had upgrades available on pve-sbx-1 for two weeks without a break, the end of the soak; 30 are waiting now. Install them, then reboot the host if they need it. If one cannot be installed yet, hold it and record why, as the host-monitoring runbook describes.'
+      # Still firing across the 30-minute gap (samples 1352-1353 = 338h00m-338h15m) so the host does not flap out of the Alertmanager group.
+      - eval_time: 338h15m
+        alertname: NodeSecurityUpdatesOverdue
+        exp_alerts:
+          - exp_labels:
+              instance: pve-sbx-1
+              platform: pve
+              job: pve-node
+              severity: warning
+            exp_annotations:
+              summary: pve-sbx-1 has had security updates waiting for two weeks
+              description: 'Packages from a security archive have had upgrades available on pve-sbx-1 for two weeks without a break, the end of the soak; 30 are waiting now. Install them, then reboot the host if they need it. If one cannot be installed yet, hold it and record why, as the host-monitoring runbook describes.'
+      # Clears immediately on the first sample showing zero pending updates (sample 1359 = 339h45m).
+      - eval_time: 339h45m
+        alertname: NodeSecurityUpdatesOverdue
+        exp_alerts: []
 
   - name: Package lists not refreshed for two days alert
     interval: 1m

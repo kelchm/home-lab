@@ -476,3 +476,56 @@ tests:
         exp_samples:
           - labels: 'ALERTS{alertname="FluentBitCollectorTargetMissing",alertstate="firing",cluster="k8s-prod",node="k8s-prod-2",severity="warning"}'
             value: 1
+  - name: FluxReconciliationFailed fires on root failures and suppresses DependencyNotReady cascades
+    interval: 1m
+    input_series:
+      - series: flux_resource_info{cluster="k8s-prod",kind="Kustomization",exported_namespace="kube-system",name="multus",ready="False",suspended="False",reason="BuildFailed"}
+        values: 1x40
+      - series: flux_resource_info{cluster="k8s-prod",kind="Kustomization",exported_namespace="longhorn-system",name="longhorn",ready="False",suspended="False",reason="DependencyNotReady"}
+        values: 1x40
+      - series: flux_resource_info{cluster="k8s-prod",kind="HelmRelease",exported_namespace="network",name="traefik",ready="False",suspended="True",reason="ReconciliationFailed"}
+        values: 1x40
+    promql_expr_test:
+      - expr: ALERTS{alertname="FluxReconciliationFailed",alertstate="firing"}
+        eval_time: 9m
+        exp_samples: []
+      - expr: ALERTS{alertname="FluxReconciliationFailed",alertstate="firing"}
+        eval_time: 11m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FluxReconciliationFailed",alertstate="firing",cluster="k8s-prod",exported_namespace="kube-system",kind="Kustomization",name="multus",ready="False",reason="BuildFailed",severity="warning",suspended="False"}'
+            value: 1
+      - expr: ALERTS{alertname="FluxDependencyNotReady",alertstate="firing"}
+        eval_time: 35m
+        exp_samples: []
+
+  - name: FluxDependencyNotReady fires after 30 minutes when a dependency is missing or suspended
+    interval: 1m
+    input_series:
+      - series: flux_resource_info{cluster="k8s-prod",kind="Kustomization",exported_namespace="kube-system",name="multus",ready="False",suspended="True",reason="ReconciliationFailed"}
+        values: 1x40
+      - series: flux_resource_info{cluster="k8s-prod",kind="Kustomization",exported_namespace="longhorn-system",name="longhorn",ready="False",suspended="False",reason="DependencyNotReady"}
+        values: 1x40
+    promql_expr_test:
+      - expr: ALERTS{alertname="FluxReconciliationFailed",alertstate="firing"}
+        eval_time: 35m
+        exp_samples: []
+      - expr: ALERTS{alertname="FluxDependencyNotReady",alertstate="firing"}
+        eval_time: 29m
+        exp_samples: []
+      - expr: ALERTS{alertname="FluxDependencyNotReady",alertstate="firing"}
+        eval_time: 31m
+        exp_samples:
+          - labels: 'ALERTS{alertname="FluxDependencyNotReady",alertstate="firing",cluster="k8s-prod",exported_namespace="longhorn-system",kind="Kustomization",name="longhorn",ready="False",reason="DependencyNotReady",severity="warning",suspended="False"}'
+            value: 1
+
+  - name: FluxDependencyNotReady stays quiet while a root reconciliation is progressing
+    interval: 1m
+    input_series:
+      - series: flux_resource_info{cluster="k8s-prod",kind="Kustomization",exported_namespace="kube-system",name="multus",ready="Unknown",suspended="False",reason="Progressing"}
+        values: 1x40
+      - series: flux_resource_info{cluster="k8s-prod",kind="Kustomization",exported_namespace="longhorn-system",name="longhorn",ready="False",suspended="False",reason="DependencyNotReady"}
+        values: 1x40
+    promql_expr_test:
+      - expr: ALERTS{alertname="FluxDependencyNotReady",alertstate="firing"}
+        eval_time: 35m
+        exp_samples: []

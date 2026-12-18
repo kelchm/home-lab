@@ -9,27 +9,20 @@ spec:
       labels:
         cluster: k8s-prod
       rules:
+        # Runs every five minutes with a 120-second Job deadline (one retry).
+        # Alerting after twelve minutes without a success (plus a two-minute
+        # hold) absorbs a single transient 503 during a single-replica Recreate
+        # rollout even if the following run uses its retry, while still paging
+        # critical on two consecutive failed or missed runs.
         - alert: GrafanaMCPFunctionalProbeFailed
           expr: |
-            (
-              time() - kube_cronjob_status_last_successful_time{namespace="ai", cronjob="grafana-mcp-functional-probe"} > 600
-            )
-            or
-            (
-              (
-                kube_job_status_failed{namespace="ai", job_name=~"grafana-mcp-functional-probe-.*"} > 0
-                and on (namespace, job_name)
-                time() - kube_job_status_start_time{namespace="ai", job_name=~"grafana-mcp-functional-probe-.*"} < 600
-              )
-              unless on (namespace, job_name)
-              kube_job_status_succeeded{namespace="ai", job_name=~"grafana-mcp-functional-probe-.*"} > 0
-            )
+            time() - kube_cronjob_status_last_successful_time{namespace="ai", cronjob="grafana-mcp-functional-probe"} > 720
           for: 2m
           labels:
             severity: critical
           annotations:
             summary: MCPHub homelab-read check is failing
-            description: The five-minute gateway check failed or has no success in ten minutes. Check the grafana-mcp-functional-probe Job logs, its bearer key, the admin gateway route and MCPHub's Grafana backend.
+            description: The five-minute gateway check has had no success in twelve minutes. Check the grafana-mcp-functional-probe Job logs, its bearer key, the admin gateway route and MCPHub's Grafana backend.
 
         # last_successful_time does not exist until the first success and can
         # disappear if the CronJob or kube-state-metrics coverage is lost. Give
