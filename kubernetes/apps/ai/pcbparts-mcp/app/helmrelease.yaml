@@ -23,7 +23,7 @@ spec:
               # No semver tags published; pin the immutable main-<sha>-<date>
               # tag. amd64-only image — all k8s-prod nodes are amd64.
               repository: ghcr.io/averyy/pcbparts-mcp
-              tag: main-205de28-20261216@sha256:bac776fcfbc18a3a975310453ac2197065d68b71e50b5186abf25bf6f2d2e0d3
+              tag: main-ede055f-20261218@sha256:64d1bbcb1be5c86c6ef5c635e7ac865a4a6bc938a0a43739c3b40acb190a2c9f
             env:
               # Every client arrives from the single MCPHub pod IP, so the
               # per-IP limiter is one global bucket; raise it from the default.
