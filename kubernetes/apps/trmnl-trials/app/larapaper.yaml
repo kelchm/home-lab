@@ -19,7 +19,7 @@ spec:
           app:
             image:
               repository: ghcr.io/usetrmnl/larapaper
-              tag: 0.52.0@sha256:10547b2592b0d7471f89726dded7bcc1139109d0d5088f969b46694e11b302e7
+              tag: 0.52.1@sha256:4e09c2513df636ac50457245f3a3e0ef9fdc03c50f3ade24430ad405ddb8a856
             env:
               TZ: America/New_York
               APP_URL: https://larapaper.home.kelch.io
