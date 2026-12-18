@@ -306,25 +306,20 @@ Network 10.6.106 redirects the SD-WAN UI to Site Manager. To change the local en
 
 Threat Management runs in **Notify** mode, so a suppression costs alerting only.
 
-The gateway's routed inter-VLAN throughput in this mode has not been measured. The 1.09 Gb/s Spark-to-Main Wi-Fi result in the [Spark validation record](../../docs/runbooks/dgx-spark-bringup.md#validation-record) is a client baseline, not the gateway's ceiling. Measure it with `iperf3` between two wired hosts on different VLANs before a design depends on routed bandwidth, or before switching Threat Management to prevention ([#352](https://github.com/kelchm/home-lab/issues/352)). Suppressions are added from an alert's action menu (System Log → Security → open an event → `Suppress Signature`), not from `Detection Exclusions`, which takes an IP/network/subnet and can't reference a signature.
+The gateway's routed inter-VLAN throughput in this mode has not been measured. The 1.09 Gb/s Spark-to-Main Wi-Fi result in the [Spark validation record](../../docs/runbooks/dgx-spark-bringup.md#validation-record) is a client baseline, not the gateway's ceiling. Measure it with `iperf3` between two wired hosts on different VLANs before a design depends on routed bandwidth, or before switching Threat Management to prevention ([#352](https://github.com/kelchm/home-lab/issues/352)).
 
-| Signature | SID | Scope | Rationale |
-|---|---|---|---|
-| `ET SCAN Potential SSH Scan OUTBOUND` | 2003068 | Outgoing / Subnet `140.82.112.0/20` | Routine git-over-SSH trips the rule's 5-SYN-to-port-22-per-120s threshold — ~74 false positives/day, ~99% of Security log volume. |
+Routine Git over SSH can trip `ET SCAN Potential SSH Scan OUTBOUND` (SID 2003068), which looks for five TCP SYNs to port 22 in 120 seconds. The gateway applies the signature suppression to outbound traffic to these [published GitHub Git ranges](https://api.github.com/meta).
 
-`140.82.112.0/20` is GitHub's published `git` range (`api.github.com/meta`), which also lists `192.30.252.0/22`, `185.199.108.0/22`, and `143.55.64.0/20` — add those as further Subnet rows if detections reappear. Scoping beats `Target: Any`, which would suppress the signature for every host and destination.
+| Applied | Outgoing destination subnets |
+|---|---|
+| 2026-08-16 | `140.82.112.0/20` |
+| 2026-12-17 | `40.121.125.32/28`, `40.121.125.128/28`, `40.121.125.144/28`, `40.121.125.160/28`, `40.121.125.176/28`, `40.121.125.192/28`, `40.121.125.208/28`, `48.202.248.40/32` |
 
-Non-obvious behavior, confirmed by reading `ips_suppression` back from `GET .../rest/setting` after applying:
+On 2026-12-17, VictoriaLogs showed 777 outbound detections in 48 hours for this signature. The gateway had allowed SSH to eight destinations, each in one of the added Git ranges. After saving in UniFi OS 6.0.19 / Network 11.1.61, `GET .../rest/setting` returned all nine scopes for SID 2003068, an empty global exclusion list, and `ips_mode: ids`.
 
-- `Type: Subnet` accepts CIDR, so a netblock is one row rather than one per address.
-- `Traffic Direction` serializes to `src` / `dest` / `both` (Suricata `by_src` / `by_dst` / `by_either`). `Outgoing` writes `direction: "dest"` — not the `incoming`/`outgoing` enum region blocking uses.
-- `POST .../set/setting/ips_suppression` is a whole-object set; a hand-built POST that drops `whitelist` clobbers rather than merges. Prefer the UI.
+For another recurrence, verify the destination against the Meta API's `git` list and check that the event is allowed SSH with SID 2003068 before extending the scope. In Network 11.1, open **Settings → CyberSecure → Threat Management**, then click the entry under **Suppressed Signatures**. Add each verified CIDR with **Target → Specific**, **Traffic Direction → Outgoing**, and **Type → Subnet**. Apply changes in the signature panel and again on the settings page. A first suppression can be created from the matching event's action menu under **System Log → Security Detections**.
 
-Verified 2026-08-16 on UniFi OS 5.1.26 / Network 10.5.67 — signature silenced, Intrusion Prevention still enabled. To re-check, cross the threshold from a host behind the gateway and confirm no new `Threat Detected` entry appears:
-
-```sh
-seq 6 | xargs -I{} ssh -T -o BatchMode=yes git@github.com
-```
+Read back `ips_suppression` and verify the CIDRs are saved as `mode: subnet` and `direction: dest`. Verify with ordinary Git activity by checking that SSH flows to the scoped ranges continue and SID 2003068 detections for those destinations stop. If using the controller API, preserve the complete suppression object because `POST .../set/setting/ips_suppression` replaces it.
 
 ## Synthetic test (`bgp-test.yaml`)
 
