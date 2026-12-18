@@ -35,6 +35,16 @@ spec:
         - ports:
             - port: "8000"
               protocol: TCP
+    # Router ICMPv4 Destination Unreachable replies (e.g. Host Unreachable when
+    # a configured printer on VLAN 90 is powered off). Because the ICMP error
+    # comes from the VLAN 30 gateway rather than the printer address, Cilium
+    # evaluates it against ingress policy as reserved:world and drops it.
+    - fromCIDR:
+        - 10.32.30.1/32
+      icmps:
+        - fields:
+            - family: IPv4
+              type: 3
   egress:
     - toEndpoints:
         - matchLabels:
