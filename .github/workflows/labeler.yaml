@@ -3,13 +3,18 @@ name: "Labeler"
 
 on:
   workflow_dispatch:
-  pull_request_target:
-    branches: ["main"]
+  # Every pull request (including stacked PRs targeting another PR's branch).
+  # Use pull_request instead of pull_request_target because GitHub restricts
+  # pull_request_target on public repositories by default.
+  pull_request:
 
 jobs:
   labeler:
     name: Labeler
     runs-on: ubuntu-latest
+    # Fork PRs receive a read-only GITHUB_TOKEN on pull_request and cannot
+    # modify labels; skip them cleanly instead of failing with 403.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: read
       pull-requests: write
