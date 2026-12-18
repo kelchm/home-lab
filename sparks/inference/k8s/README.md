@@ -39,7 +39,7 @@ kubectl apply -f sparks/inference/k8s/glm53-native-tp2.yaml
 
 Wait for both ranks to pass `/usr/local/bin/tensorfold-health` (a single `ERROR: init 250 result=11` line at rank startup is benign in a pod). With `--api-key-file` enabled, unauthenticated `/health` returns only `{"status": "ok"}` without memory or model fields, so read device memory from `tensorfold:device_memory_bytes` on `/metrics`. Verify `/metrics` returns `401` unauthenticated, `403` with an inference-only key, and `200` with the `vmagent[read]` token, and verify `https://ai.home.kelch.io/v1/models` with a client key.
 
-To stop cleanly while preserving `--learn-conversations` disk state, wait until requests are idle and delete the manifest. The baked `/usr/local/bin/tensorfold-entrypoint` supervisor holds rank 1 up for `RANK1_FLUSH_GRACE_SECONDS` (`60s`) on concurrent `SIGTERM` so rank 0 can gather pages, flush pending imprints to `/var/lib/tensorfold/learn`, and exit `0` cleanly (bounded by `terminationGracePeriodSeconds: 120`):
+To stop cleanly, wait until requests are idle and delete the manifest. The baked `/usr/local/bin/tensorfold-entrypoint` supervisor holds rank 1 up for `RANK1_FLUSH_GRACE_SECONDS` (`60s`) on concurrent `SIGTERM` so rank 0 can drain in-flight requests cleanly (and flush pending `--learn-conversations` imprints on profiles where `GLM_LEARN_ENABLED=1`; `glm53-mia-2026.12.18` runs with `GLM_LEARN_ENABLED=0` and writes nothing to `/var/lib/tensorfold/learn`) and exit `0` within `terminationGracePeriodSeconds: 120`:
 
 ```bash
 kubectl delete -f sparks/inference/k8s/glm53-native-tp2.yaml

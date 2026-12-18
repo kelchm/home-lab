@@ -273,8 +273,8 @@ spec:
             env:
               - name: RANK
                 value: "1"
-              # Hold follower engine up while rank 0 gathers pages and commits
-              # pending --learn-conversations writes on concurrent SIGTERM.
+              # Hold follower engine up while rank 0 drains in-flight requests on
+              # concurrent SIGTERM (and flushes learn state on profiles with GLM_LEARN_ENABLED=1).
               - name: RANK1_FLUSH_GRACE_SECONDS
                 value: "60"
             resources:

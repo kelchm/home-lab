@@ -200,7 +200,7 @@
   "deviations_from_eval_baseline": [
     "Warm 167-170K decode improved +7.8% (114.4 vs 106.1 tok/s) and warm TTFT dropped -18.0% (0.993 vs 1.211 s), consistent with building for cortex_a725+aes-mte-perfmon+sha2+sha3+sm4-spe instead of zig cpu=baseline.",
     "SlopCodeBench improved +3.5 pts strict (79.5% vs 76.0%) and +10.5 pts core (66.7% vs 56.2%, with cfgpipe reaching 100.0% core).",
-    "Terminal-Bench 2.1 matched exactly at 12/16 (75.0%) with 0 infra errors; individual task variance swapped custom-memory-heap-crash (pass) for extract-elf (timeout).",
+    "Terminal-Bench 2.1 matched exactly at 12/16 (75.0%) with 0 infra errors. Individual task outcomes swapped custom-memory-heap-crash (pass) for extract-elf (timeout). Release recorded 4 AgentTimeoutError events (build-cython-ext, extract-elf, schemelike-metacircular-eval failed; git-multibranch timed out after completing edits and passed verification) vs 2 in the eval baseline (build-cython-ext and cancel-async-tasks, both failed; schemelike-metacircular-eval exited before timeout on baseline).",
     "Hermes 4-stream aggregate throughput landed within 1.3% of baseline (108.2 vs 109.6 tok/s median, 12/12 pass).",
     "Startup KV pool sized to 3,127 pages (10.38 GiB / 1.60M tokens) vs 3,191 pages on the temporary live eval-bin mount (within normal Linux page-cache variance)."
   ]
