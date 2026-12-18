@@ -1,0 +1,207 @@
+{
+  "schema": "glm53-release-qualification/v2",
+  "recorded_utc": "2026-12-18T18:50:00Z",
+  "qualification_date": "2026-12-18",
+  "release": "glm53-mia-2026.12.18",
+  "profile": "glm53-mia-2026.12.18-25bpw-tp2",
+  "qualification": "qualified",
+  "cluster": "k8s-prod (Talos Linux arm64, k8s-prod-spark-1 + k8s-prod-spark-2)",
+  "manifest": "sparks/inference/k8s/glm53-native-tp2.yaml",
+  "image": "ghcr.io/kelchm/spark-inference/glm53-mia@sha256:b83619e9dc604126a59c4379ceee3a2a470cff1a9555ad41fa8737535c7d4145",
+  "engine": {
+    "repository": "kelchm/TensorFold",
+    "commit": "2ddf8ee96198fc3309a8f1d02faf6c674b998cef",
+    "upstream": "ashhart/TensorFold@81de26f649677aa72ae0034d4af6e010cd947038",
+    "version": "1.3.0",
+    "zig_version": "0.17.0",
+    "zig_cpu": "cortex_a725+aes-mte-perfmon+sha2+sha3+sm4-spe",
+    "sm": "121"
+  },
+  "kit": {
+    "repository": "MiaAI-Lab/GLM-5.3-Flash-1210-DGX-Spark",
+    "revision": "ccfc2be6681f76d3dcd9bc1e83865cccc8ec5a00",
+    "patches": 96,
+    "patches_sha256": "59710a55aa7f362d9e0a816ae0d2250741a5d420a156b93eb7dab10550400e1a",
+    "eval_baseline_kit_match": true,
+    "eval_baseline_notes": "Eval binary BUILD-INFO confirmed identical 96 patches through 0096-glm-tp2-pair-respect-all-interior-marks.patch (raw patches_sha256 59710a55aa7f362d9e0a816ae0d2250741a5d420a156b93eb7dab10550400e1a), built with zig cpu=baseline rather than cortex_a725+aes-mte-perfmon+sha2+sha3+sm4-spe."
+  },
+  "weights": {
+    "repository": "Mia-AiLab/GLM-5.3-Flash-EXL3-2.5bpw",
+    "revision": "f286c77acef9b5bfe7db601b137a4c496afd6bd8",
+    "quant_path": "mul1 (dense: native-exl3)"
+  },
+  "drafter": {
+    "repository": "incoai/GLM-5.3-Flash-DFlash2",
+    "revision": "bf582e4eacc1810f76656d1811693ff6c6737d2a",
+    "bits": 4
+  },
+  "operational_gates": {
+    "both_ranks_ready": true,
+    "startup_load_s": 36.2,
+    "tensorfold_health_leader_ready_live": true,
+    "tensorfold_health_worker_ready_live": true,
+    "memguard_active": true,
+    "memguard_floor_gib": 2.5,
+    "roce_all_gather": "2 ranks, 2 HCAs (mlx5_2,mlx5_0), up to 4096 KiB",
+    "nccl_transport": "NET/IB (8 connections)",
+    "kv_pool_pages": 3127,
+    "kv_pool_gib": 10.38,
+    "kv_pool_capacity_tokens": 1601024,
+    "prompt_cache_gib": 10.0,
+    "device_memory_bytes": 82031239560,
+    "metrics_auth_http_codes": {
+      "unauthenticated": 401,
+      "inference_key": 403,
+      "vmagent_read_key": 200
+    },
+    "public_ingress_url": "https://ai.home.kelch.io",
+    "ingress_models_pass": true,
+    "ingress_text_smoke_pass": true,
+    "ingress_vision_png_smoke_pass": true,
+    "post_boot_mem_available_gib": {
+      "k8s-prod-spark-1": 36.15,
+      "k8s-prod-spark-2": 36.57,
+      "combined": 72.72
+    },
+    "post_14h_soak_mem_available_gib": {
+      "k8s-prod-spark-1": 35.56,
+      "k8s-prod-spark-2": 37.31,
+      "combined": 72.87
+    },
+    "pod_restarts_after_14h": 0,
+    "gpu_xids": 0,
+    "oom_events": 0
+  },
+  "functional_gates": {
+    "reasoning_matrix": {
+      "status": "pass",
+      "cases": {
+        "thinking_off": { "pass": true, "reasoning_tokens": 0 },
+        "effort_low": { "pass": true, "reasoning_tokens": 3 },
+        "effort_high": { "pass": true, "reasoning_tokens": 8 },
+        "effort_xhigh": { "pass": true, "reasoning_tokens": 9 }
+      }
+    },
+    "image_fork_no_aliasing": {
+      "status": "pass",
+      "notes": "Two divergent 4-quadrant 128x128 PNGs with identical prompt text decoded accurately (TOP_LEFT/BOTTOM_RIGHT verified) with no LD_LIBRARY_PATH override."
+    },
+    "pi_tool_call_and_reasoning_replay": {
+      "status": "pass",
+      "notes": "Emitted read_ledger tool call and answered accurately after exact assistant reasoning_content and tool_call_id replay."
+    }
+  },
+  "not_applicable_gates": {
+    "learn_conversations_and_learn_store": "N/A: GLM_LEARN_ENABLED=0; TensorFold 81de26f6 + Mia 1210 kit has no GLM-CUDA conversation disk store.",
+    "v1_imprint": "N/A: learning is disabled (endpoint returns 403 with inference-scoped key and is unsupported on this engine).",
+    "dense_sparse_restart_restore": "N/A: requires disk-backed --learn-conversations persistence.",
+    "image_durable_restart_restore": "N/A: requires disk-backed --learn-conversations persistence.",
+    "vision_video_input": "N/A: libtfvideo.so is intentionally omitted from the image; /v1/models advertises input_types=['text','image']."
+  },
+  "benchmarks": {
+    "track4_deep_context_and_hermes_c4": {
+      "release_2026_12_18": {
+        "cold_prompt_tokens": 165904,
+        "cold_ttft_s": 53.699,
+        "cold_prefill_tps": 3090,
+        "warm_ttft_median_s": 0.993,
+        "warm_decode_tps_median": 114.4,
+        "warm_cache_hit_pct": 98.95,
+        "deep_correct": "5/5",
+        "hermes_c4_agg_tps_median": 108.2,
+        "hermes_c4_pass": "12/12"
+      },
+      "eval_binary_baseline": {
+        "cold_prompt_tokens": 163994,
+        "cold_ttft_s": 55.005,
+        "cold_prefill_tps": 2981,
+        "warm_ttft_median_s": 1.211,
+        "warm_decode_tps_median": 106.13,
+        "warm_cache_hit_pct": 98.87,
+        "deep_correct": "5/5",
+        "hermes_c4_agg_tps_median": 109.58,
+        "hermes_c4_pass": "12/12"
+      },
+      "prior_prod_4bpw_baseline": {
+        "cold_prompt_tokens": 163989,
+        "cold_ttft_s": 85.634,
+        "cold_prefill_tps": 1915,
+        "warm_ttft_median_s": 1.116,
+        "warm_decode_tps_median": 80.89,
+        "warm_cache_hit_pct": 99.32,
+        "deep_correct": "5/5",
+        "hermes_c4_agg_tps_median": 75.4,
+        "hermes_c4_pass": "12/12"
+      }
+    },
+    "terminal_bench_2_1_16_tasks_pi_1_10_0": {
+      "release_2026_12_18": {
+        "passed": 12,
+        "total": 16,
+        "pct": 75.0,
+        "infra_errors": 0,
+        "agent_timeouts": 4,
+        "input_tokens": 2634472,
+        "cache_tokens": 2275328,
+        "output_tokens": 118674
+      },
+      "eval_binary_baseline": {
+        "passed": 12,
+        "total": 16,
+        "pct": 75.0,
+        "infra_errors": 0,
+        "agent_timeouts": 2
+      },
+      "prior_prod_4bpw_baseline": {
+        "passed": 11,
+        "total": 16,
+        "pct": 68.8,
+        "infra_errors": 0,
+        "agent_timeouts": 1
+      }
+    },
+    "slopcodebench_3_specs_pi_1_10_0": {
+      "release_2026_12_18": {
+        "strict_mean_pct": 79.5,
+        "core_mean_pct": 66.7,
+        "erosion_mean": 0.757,
+        "input_tokens": 21678221,
+        "cache_tokens": 20989952,
+        "cache_hit_pct": 96.8,
+        "output_tokens": 431798,
+        "specs": {
+          "cfgpipe": { "strict_pct": 87.9, "core_pct": 100.0 },
+          "log_query": { "strict_pct": 84.4, "core_pct": 40.0 },
+          "dynamic_config_service_api": { "strict_pct": 66.1, "core_pct": 60.0 }
+        }
+      },
+      "eval_binary_baseline": {
+        "strict_mean_pct": 76.0,
+        "core_mean_pct": 56.2,
+        "erosion_mean": 0.71,
+        "specs": {
+          "cfgpipe": { "strict_pct": 74.7, "core_pct": 52.4 },
+          "log_query": { "strict_pct": 84.4, "core_pct": 40.0 },
+          "dynamic_config_service_api": { "strict_pct": 68.8, "core_pct": 76.2 }
+        }
+      },
+      "prior_prod_4bpw_baseline": {
+        "strict_mean_pct": 63.7,
+        "core_mean_pct": 39.9,
+        "erosion_mean": 0.566,
+        "specs": {
+          "cfgpipe": { "strict_pct": 72.8, "core_pct": 50.0 },
+          "log_query": { "strict_pct": 93.8, "core_pct": 55.0 },
+          "dynamic_config_service_api": { "strict_pct": 24.5, "core_pct": 14.6 }
+        }
+      }
+    }
+  },
+  "deviations_from_eval_baseline": [
+    "Warm 167-170K decode improved +7.8% (114.4 vs 106.1 tok/s) and warm TTFT dropped -18.0% (0.993 vs 1.211 s), consistent with building for cortex_a725+aes-mte-perfmon+sha2+sha3+sm4-spe instead of zig cpu=baseline.",
+    "SlopCodeBench improved +3.5 pts strict (79.5% vs 76.0%) and +10.5 pts core (66.7% vs 56.2%, with cfgpipe reaching 100.0% core).",
+    "Terminal-Bench 2.1 matched exactly at 12/16 (75.0%) with 0 infra errors; individual task variance swapped custom-memory-heap-crash (pass) for extract-elf (timeout).",
+    "Hermes 4-stream aggregate throughput landed within 1.3% of baseline (108.2 vs 109.6 tok/s median, 12/12 pass).",
+    "Startup KV pool sized to 3,127 pages (10.38 GiB / 1.60M tokens) vs 3,191 pages on the temporary live eval-bin mount (within normal Linux page-cache variance)."
+  ]
+}

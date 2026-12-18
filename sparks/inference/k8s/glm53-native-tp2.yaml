@@ -1,12 +1,13 @@
 ---
-# Shared runtime environment for the glm53-kelchm-2026.11.29-agent-1m profile
+# Shared runtime environment for the glm53-mia-2026.12.18-25bpw-tp2 profile
 # (kept in one ConfigMap so leader and worker tuning flags cannot drift).
-# Mirrors sparks/inference/sparkrun/kelchm-tensorfold-glm53-native-tp2/glm53-kelchm-2026.11.29-agent-1m.yaml
-# against the image's baked /usr/local/bin/tensorfold-entrypoint contract (spark.runtime.contract=v1).
+# Targets ghcr.io/kelchm/spark-inference/glm53-mia (MiaAI-Lab/GLM-5.3-Flash-1210-DGX-Spark@ccfc2be,
+# 96 patches on TensorFold 81de26f6) against the baked /usr/local/bin/tensorfold-entrypoint
+# contract (spark.runtime.contract=v1).
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: glm53-kelchm-2026-11-29-env
+  name: glm53-mia-2026-12-18-env
   namespace: inference
 data:
   WORLD_SIZE: "2"
@@ -17,6 +18,8 @@ data:
   MASTER_PORT: "29500"
   # LWS passes the NCCL bootstrap port directly (tp_watch listens on port + 1).
   TF_TP_PORT_OFFSET: "0"
+  # TensorFold 81de26f6 uses TF_GLM_RANK/TF_GLM_WORLD rather than --tp/--rank flags (also baked in image).
+  TF_TP_LAUNCH_STYLE: "legacy"
   TF_ROCE: "1"
   # Talos exposes kernel RDMA HCA names rather than DGX OS udev names (#1400).
   # Verify /sys/class/net/<if>/device/infiniband per node (P2 rail first: enP2p1s0f0np0 -> mlx5_2, enp1s0f0np0 -> mlx5_0).
@@ -34,7 +37,7 @@ data:
   HF_HOME: "/cache/huggingface"
   HF_HUB_OFFLINE: "1"
   TF_RUNTIME_INPUTS_DIR: "/opt/tensorfold-runtime/inputs"
-  MODEL_PATH: "/cache/huggingface/hub/models--Mia-AiLab--GLM-5.3-Flash-EXL3-4bpw-TensorFold/snapshots/078455ffe6472f9a52fbc1139f58b9db2881b25c"
+  MODEL_PATH: "/cache/huggingface/hub/models--Mia-AiLab--GLM-5.3-Flash-EXL3-2.5bpw/snapshots/f286c77acef9b5bfe7db601b137a4c496afd6bd8"
   DRAFTER: "/cache/huggingface/hub/models--incoai--GLM-5.3-Flash-DFlash2/snapshots/bf582e4eacc1810f76656d1811693ff6c6737d2a"
   DRAFTER_BITS: "4"
   CHAT_TEMPLATE: "/opt/tensorfold-runtime/inputs/chat_template.jinja"
@@ -44,10 +47,12 @@ data:
   CONTEXT: "1048576"
   MAX_TOKENS: "32768"
   PARALLEL: "6"
-  PROMPT_CACHE_GIB: "12"
+  PROMPT_CACHE_GIB: "10"
   KV_CACHE: "fp8"
   TF_KV_PAGES: "on"
-  TENSORFOLD_MEMORY_RESERVE_GIB: "10.5"
+  # Leaves ~36 GiB MemAvailable on each Spark for co-scheduled Kubernetes workloads
+  # while keeping full 1M context, 10 GiB prompt cache, and >10 GiB shared KV pool.
+  TENSORFOLD_MEMORY_RESERVE_GIB: "36"
   # Image default (2.5 GiB): memguard.py tracks Linux MemAvailable plus parked
   # per-CPU zone pages (capped at MemTotal), because kubelet cannot see GB10 GPU
   # allocations. Sits below the recent 30-day native GLM-5.3-Flash low on DGX OS
@@ -61,54 +66,32 @@ data:
   THINKING_ENABLED: "1"
   REASONING_EFFORT: "xhigh"
   TF_GLM_CLEAR_THINKING: "0"
+  TF_GLM_DENSE_BITS: "8"
+  TF_GLM_HEAD_BITS: "16"
+  TF_GLM_CE_EXCHANGE: "0"
+  TF_GLM_ABSORB_MMA: "1"
+  TF_GLM_W8A8: "0"
+  TF_GLM_HOST_CACHE_GIB: "0"
+  TF_GLM_KV_SHARD: "0"
+  TF_GLM_L2PF: "1"
+  TF_GLM_L2PF_SITES: "nfo"
+  TF_EXTRA_EOS: "<|assistant|>"
+  TF_THINK_OFF_SPLIT: "0"
   DASHBOARD_ENABLED: "1"
   CUDA_DEVICE_ORDER: "PCI_BUS_ID"
   TENSORFOLD_NO_UPDATE_CHECK: "1"
   TENSORFOLD_NO_LIVE: "1"
-  GLM_LEARN_ENABLED: "1"
-  GLM_LEARN_ROOT: "/var/lib/tensorfold/learn"
-  GLM_LEARN_DIR: "/var/lib/tensorfold/learn/glm53-kelchm-2026.11.29-learn"
-  GLM_LEARN_GIB: "64"
-  GLM_LEARN_MIN_FREE_GIB: "50"
-  GLM_LEARN_DAILY_GIB: "1024"
+  # glm53-mia-2026.12.18 (81de26f6 + Mia 1210 kit) does not support GLM-CUDA --learn-conversations.
+  GLM_LEARN_ENABLED: "0"
   TF_GLM_KV_LIVE_HALF: "1"
-  TF_LEARN_MIN_TOKENS: "8192"
-  TF_LEARN_MIN_NEW_TOKENS: "16384"
-  TF_LEARN_MIN_TURNS: "12"
-  TF_GLM_DENSE_BITS: "4"
-  TF_GLM_HEAD_BITS: "8"
-  TF_GLM_DFLASH_ONLY: "1"
-  TF_GLM_DFLASH_Q4_DOWN: "1"
-  TF_GLM_DFLASH_SNAP_CONTEXT: "1"
-  TF_GLM_COPY_8_16: "1"
-  TF_GLM_DECODE_MLA_WIDE: "1"
-  TF_GLM_DECODE_TILE_RANGES: "1"
-  TF_GLM_L2PF_SHARED_FIRST: "1"
-  TF_GLM_EXL3_DECODE: "1"
-  TF_GLM_EXL3_N_MAJOR: "1"
-  TF_GLM_PACKED_PROMPT_S2: "1"
-  TF_GLM_PAIR_DFLASH: "1"
-  TF_GLM_MULTI_PREFILL: "1"
-  TF_GLM_ROCE_FUSE: "1"
-  TF_GLM_PRICED_WINDOWS: "0"
-  TF_GLM_REQUEST_STARTS: "marks"
-  TF_EXL3_PROMPT_GU: "pc"
-  TF_GLM_MM_FAST4: "1"
-  TF_GLM_SHARED_SLOT: "1"
-  TF_GLM_DENSE_PRUNE: "1"
-  TF_GLM_HC_FUSE: "1"
-  TF_GLM_ROUTER_FUSE: "1"
-  TF_GLM_CHUNK_SOLO: "4096"
-  TF_GLM_PROMPT_PAIR: "solo"
-  TF_IMPRINT_VERIFY: "0"
 ---
 # Manually applied LeaderWorkerSet for native Zig TensorFold GLM-5.3-Flash TP2
 # on k8s-prod-spark-1 (rank 0) and k8s-prod-spark-2 (rank 1). Kept outside kubernetes/apps/ so
 # Flux never auto-restarts an active inference session.
 #
 # Uses the container's baked /usr/local/bin/tensorfold-entrypoint supervisor
-# (PID-1 zombie reaping, rank-1 SIGTERM flush grace, MemGuard, oom_score_adj,
-# 3-way mount validation, canonical --tp/--rank/--master flags, NCCL defaults)
+# (PID-1 zombie reaping, rank-1 SIGTERM grace, MemGuard, oom_score_adj,
+# mount validation, legacy TF_GLM_RANK/TF_GLM_WORLD launch, NCCL defaults)
 # and /usr/local/bin/tensorfold-health probes.
 #
 # Prerequisites before `kubectl apply -f sparks/inference/k8s/glm53-native-tp2.yaml`:
@@ -141,7 +124,7 @@ spec:
           app.kubernetes.io/name: tensorfold
           inference.model: GLM-5.3-Flash
           inference.runtime: tensorfold
-          inference.recipe: glm53-kelchm-2026.11.29-agent-1m
+          inference.recipe: glm53-mia-2026.12.18-25bpw-tp2
           inference.rank: "0"
         annotations:
           resource.opentelemetry.io/service.name: inference
@@ -160,12 +143,12 @@ spec:
             effect: NoSchedule
         containers:
           - name: tensorfold
-            image: ghcr.io/kelchm/spark-inference/glm53-kelchm@sha256:63039e0b808f0b8b605d1c6d24999b7109e0e85f777c6859a0e0c25c307bb3dd
+            image: ghcr.io/kelchm/spark-inference/glm53-mia@sha256:b83619e9dc604126a59c4379ceee3a2a470cff1a9555ad41fa8737535c7d4145
             command:
               - /usr/local/bin/tensorfold-entrypoint
             envFrom:
               - configMapRef:
-                  name: glm53-kelchm-2026-11-29-env
+                  name: glm53-mia-2026-12-18-env
             env:
               - name: RANK
                 value: "0"
@@ -262,7 +245,7 @@ spec:
           app.kubernetes.io/name: tensorfold
           inference.model: GLM-5.3-Flash
           inference.runtime: tensorfold
-          inference.recipe: glm53-kelchm-2026.11.29-agent-1m
+          inference.recipe: glm53-mia-2026.12.18-25bpw-tp2
           inference.rank: "1"
         annotations:
           resource.opentelemetry.io/service.name: inference
@@ -281,12 +264,12 @@ spec:
             effect: NoSchedule
         containers:
           - name: tensorfold
-            image: ghcr.io/kelchm/spark-inference/glm53-kelchm@sha256:63039e0b808f0b8b605d1c6d24999b7109e0e85f777c6859a0e0c25c307bb3dd
+            image: ghcr.io/kelchm/spark-inference/glm53-mia@sha256:b83619e9dc604126a59c4379ceee3a2a470cff1a9555ad41fa8737535c7d4145
             command:
               - /usr/local/bin/tensorfold-entrypoint
             envFrom:
               - configMapRef:
-                  name: glm53-kelchm-2026-11-29-env
+                  name: glm53-mia-2026-12-18-env
             env:
               - name: RANK
                 value: "1"
