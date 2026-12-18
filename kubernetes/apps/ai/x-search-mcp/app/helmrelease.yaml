@@ -29,7 +29,7 @@ spec:
               # x-search-mcp publishes latest on every push to main.
               # Renovate tracks that tag and proposes digest updates. The node
               # pulls by digest, so Spegel cannot serve a stale latest.
-              tag: latest@sha256:0a035621f714c88161c7c8159353082aff05d4236da5348991335dbbbf178809
+              tag: latest@sha256:fa54c584fcd77bf4246c260ac63831a712163965b141a03b2c20f9a624ac79e4
             env:
               X_SEARCH_MCP_TRANSPORT: http
               X_SEARCH_MCP_HOST: "0.0.0.0"
