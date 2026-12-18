@@ -1,0 +1,14 @@
+# Disable transparent hugepages (512 MiB on 64K-page arm64 kernels) and restore
+# Linux's default vm.min_free_kbytes on the unified-memory DGX Spark workers.
+# With THP enabled (madvise), khugepaged holds vm.min_free_kbytes at 1441792
+# (1.38 GiB) and raises zone high/lowmem watermarks (~3.45 GiB/Spark out of
+# MemAvailable) even when zero AnonHugePages are allocated, shrinking
+# TensorFold's KV page pool and triggering futile 512 MiB kcompactd scans.
+# Both sysfs and sysctls are required: khugepaged re-raises min_free_kbytes
+# immediately whenever THP is enabled.
+machine:
+  sysfs:
+    kernel.mm.transparent_hugepage.enabled: never
+    kernel.mm.transparent_hugepage.defrag: never
+  sysctls:
+    vm.min_free_kbytes: "45381"
