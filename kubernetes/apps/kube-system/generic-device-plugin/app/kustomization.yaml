@@ -13,12 +13,12 @@ kind: Kustomization
 # render node (devic.es/dri) and ConnectX-7 RDMA nodes (devic.es/infiniband).
 resources:
   # Use the runtime release, not the separately versioned Helm chart tags.
-  # renovate: cni-source=squat/generic-device-plugin tag=0.2.0
-  - https://raw.githubusercontent.com/squat/generic-device-plugin/a3d6f47ddde5cbb24cc274f4ffd2f2cdc90f7b92/manifests/generic-device-plugin.yaml
+  # renovate: cni-source=squat/generic-device-plugin tag=0.3.0
+  - https://raw.githubusercontent.com/squat/generic-device-plugin/cbb54331757c74fcd10f8e3167c75d8507694c15/manifests/generic-device-plugin.yaml
 
 images:
   - name: squat/generic-device-plugin
-    newTag: 0.2.0@sha256:66c8d5c270eb2b721f1064c549b9b7898152a6d2f0163380a5d37dc7636c20ff
+    newTag: 0.3.0@sha256:6c3365006b4319e95ee76fd3bf0fab3230262843d4b6643575533b407756c598
 
 patches:
   - path: ./patches/devices.yaml
