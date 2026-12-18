@@ -8,19 +8,21 @@ The homelab operator owns every alert. `critical` means act as soon as the notif
 
 Alertmanager routes as follows:
 
-| Match | Receiver | Repeat | Resolution |
-|---|---|---:|---|
-| `severity="critical"` and `evaluator="vmalert"` | `k8s-prod Alerts` in Pushover, high priority | 12 hours | Quiet priority |
-| `alertname="NodeSecurityUpdatesOverdue"` and `evaluator="vmalert"` | `k8s-prod Alerts` in Pushover, normal priority | 5 days | Quiet priority |
-| `severity="warning"` and `evaluator="vmalert"` | `k8s-prod Alerts` in Pushover, normal priority | 12 hours | Quiet priority |
-| `alertname="Watchdog"` and `evaluator="vmalert"` | `healthchecks-watchdog` webhook to healthchecks.io | 1 minute | None |
-| Everything else | `null` | N/A | N/A |
+| Match | Receiver | Group interval | Repeat | Resolution |
+|---|---|---:|---:|---|
+| `severity="critical"` and `evaluator="vmalert"` | `k8s-prod Alerts` in Pushover, high priority | 5 minutes | 12 hours | Quiet priority |
+| `alertname="NodeSecurityUpdatesOverdue"` and `evaluator="vmalert"` | `k8s-prod Alerts` in Pushover, normal priority | 24 hours | 5 days | Quiet priority |
+| `alertname="NodeSecurityUpdatesAvailable"` and `evaluator="vmalert"` (`group_by: alertname, platform`) | `k8s-prod Alerts` in Pushover, normal priority | 12 hours | 12 hours | None |
+| `alertname="UniFiIntrusionDetectedOutbound"` and `evaluator="vmalert"` | `k8s-prod Alerts` in Pushover, normal priority | 5 minutes | 12 hours | None |
+| `severity="warning"` and `evaluator="vmalert"` | `k8s-prod Alerts` in Pushover, normal priority | 5 minutes | 12 hours | Quiet priority |
+| `alertname="Watchdog"` and `evaluator="vmalert"` | `healthchecks-watchdog` webhook to healthchecks.io | 1 minute | 1 minute | None |
+| Everything else | `null` | N/A | N/A | N/A |
 
 vmalert is the delivery authority and the cluster's only rule evaluator. It runs as two instances because each reads one datasource: `vmalert-victoria-metrics-k8s-stack` evaluates MetricsQL against VMSingle, and `vmalert-victoria-logs` evaluates LogsQL against VictoriaLogs. VMRules labelled `alerting.home.kelch.io/datasource=victorialogs` load only into the second; every other rule loads only into the first. Both write `ALERTS` and `ALERTS_FOR_STATE` to VMSingle, keyed by alert and group name, so a log rule may not share a name with a metrics rule; `scripts/ci/validate-alert-conventions.py` enforces this. Only the metrics vmalert reads that state back to restore `for` timers; log rules carry persistence in the expression. [Log alerts](logging.md#log-alerts) covers when to write one. Both use the notifier configuration from `vmalert.additionalNotifierConfigs`, which adds `evaluator=vmalert` to every alert they send to VMAlertmanager. The label exists only on notifications: vmalert does not write it to `ALERTS` or recording-rule output, so joins between raw and recorded series need no `ignoring(evaluator)`. `cluster` comes from each rule group, as described in [Cluster labels](#cluster-labels). The SOPS-encrypted `vmalertmanager-config` Secret owns VMAlertmanager routing, the Pushover application token/user key, and the healthchecks.io ping URL. Do not put any of these credentials in Helm values, shell history, issue comments, or screenshots.
 
 Use a source-specific Pushover application for each independent alert producer. Kubernetes uses `k8s-prod Alerts`; a separate Proxmox alert producer should use a separate application such as `pve-prod Alerts` rather than sharing this token. PVE backup completion notifications currently enter as metrics through the existing vmagent and are evaluated by the same vmalert producer, so their alerts reuse this application and watchdog. Both applications can deliver to the same Pushover user and devices while retaining distinct names, icons, quotas, audit history, and revocation boundaries.
 
-Firing critical alerts use Pushover priority `1`, which bypasses quiet hours but does not create emergency acknowledgements. Firing warnings use priority `0`; resolved notifications use quiet priority `-1`. Emergency priority `2` remains disabled until retry and acknowledgement behavior has been deliberately designed.
+Firing critical alerts use Pushover priority `1`, which bypasses quiet hours but does not create emergency acknowledgements. Firing warnings use priority `0`; resolved notifications use quiet priority `-1`. Emergency priority `2` remains disabled until retry and acknowledgement behavior has been deliberately designed. Pushover receivers use a concise custom template — summary and description for a single alert, or up to six summaries plus an overflow count for grouped alerts (and up to three resolved summaries when a firing group also contains resolved alerts), with a direct link to `https://alertmanager.home.kelch.io` — rather than Alertmanager's verbose default label dump, which exceeded Pushover's 1024-rune cap. Time-windowed notifications whose expiry does not indicate remediation (`NodeSecurityUpdatesAvailable` and `UniFiIntrusionDetectedOutbound`) disable resolved pushes (`send_resolved: false`). `NodeSecurityUpdatesAvailable` also groups by `(alertname, platform)` with a 12-hour `group_interval` so staggered daily `apt` refresh timers on one platform (such as `pve-sbx-1`–`pve-sbx-3`) fold into a single notification per update wave without blocking other platforms or losing per-host evaluation.
 
 ## Alert conventions
 
