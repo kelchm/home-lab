@@ -1,0 +1,107 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agentgateway-config
+data:
+  config.yaml: |
+    # Standalone LLM gateway behind https://ai.home.kelch.io/v1.
+    # Concrete backends stay internal and public model IDs are exposed in exact
+    # display order via virtualModels so Pi/T3's defaultProvider ("spark") always
+    # selects GLM-5.3-Flash first.
+    config:
+      adminAddr: "off"
+      statsAddr: 0.0.0.0:15020
+      readinessAddr: 0.0.0.0:15021
+      metrics:
+        fields:
+          add:
+            client: apiKey.client
+      modelCatalog:
+        - inline:
+            providers:
+              local:
+                models:
+                  GLM-5.3-Flash:
+                    limits:
+                      context: 1048576
+                    capabilities:
+                      reasoning: true
+                      toolCall: true
+                    reasoning:
+                      effort:
+                        - none
+                        - low
+                        - high
+                        - max
+                    modalities:
+                      input:
+                        - text
+                        - image
+                      output:
+                        - text
+    frontendPolicies:
+      http:
+        # Raised from the 32 MiB default to accommodate multi-image payloads,
+        # paired with a 1536Mi container limit for typical homelab concurrency.
+        maxBufferSize: 67108864
+    gateways:
+      default:
+        port: 8080
+    llm:
+      policies:
+        apiKey:
+          mode: strict
+          location:
+            # Accept both Anthropic-style x-api-key and OpenAI Authorization: Bearer.
+            expression: |-
+              "x-api-key" in request.headers ? request.headers["x-api-key"] : ("authorization" in request.headers && request.headers["authorization"].startsWith("Bearer ") ? request.headers["authorization"].substring(7) : "")
+          keys:
+            - key: $PI_KEY
+              metadata:
+                client: pi
+              allowedModels:
+                - GLM-5.3-Flash
+            - key: $HERMES_KEY
+              metadata:
+                client: hermes
+              allowedModels:
+                - spark
+                - GLM-5.3-Flash
+            - key: $ADMIN_KEY
+              metadata:
+                client: admin
+              allowedModels:
+                - GLM-5.3-Flash
+                - spark
+      models:
+        - name: GLM-5.3-Flash
+          visibility: internal
+          provider:
+            custom:
+              providerOverride: local
+              formats:
+                - type: completions
+                - type: messages
+                - type: responses
+          params:
+            baseUrl: http://tensorfold.inference.svc.cluster.local:8888/v1
+            apiKey: $TENSORFOLD_UPSTREAM_KEY
+          requestHeaders:
+            remove:
+              - x-api-key
+      virtualModels:
+        - name: GLM-5.3-Flash
+          routing:
+            weighted:
+              targets:
+                - model: GLM-5.3-Flash
+                  weight: 1
+        # Alias preserved for Hermes (proxmox/guests/hermes-1/managed/config.yaml),
+        # hidden from Pi's allowedModels so Pi never lists a duplicate default entry.
+        - name: spark
+          routing:
+            weighted:
+              targets:
+                - model: GLM-5.3-Flash
+                  weight: 1
