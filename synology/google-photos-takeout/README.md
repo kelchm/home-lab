@@ -42,10 +42,10 @@ A missing version marker with nonempty state, scratch or output is refused. The 
 
 ## Verification
 
-The focused harness executes the actual inline Compose command in the exact pinned image, with generated ZIPs, local read-only source, `--network none`, UID/GID 1026:100, dropped capabilities, read-only root and tmpfs token/config paths. Only the clock and selected I/O failures are injected. CI runs it in the Synology job. Local use with the authorized test context:
+The focused harness executes the actual inline Compose command in the exact pinned image, with generated ZIPs, local read-only source, `--network none`, UID/GID 1026:100, dropped capabilities, read-only root and tmpfs token/config paths. Only the clock and selected I/O failures are injected. CI runs it in the Synology job. Local use against an existing Docker/Colima context whose daemon shares the checkout at the same path (for example the default `colima` context, without creating a dedicated profile):
 
 ```sh
-python3 scripts/ci/test-google-photos-takeout.py --context colima-tf-build
+python3 scripts/ci/test-google-photos-takeout.py --context <context>
 ```
 
 Fixtures cover Photos parts, Unicode/trailing spaces, Timeline/mixed/unknown/index-only/lookalike layouts, ambiguous and unsafe members/source names, CRC failure/retry without destroying accepted colliding parts or changed same-name content, interrupted marker initialization, copy and state-write/rename failures, restart after commit, changed same-name content, invalid/lost/legacy state, old exports first processed today, the exact 40-day boundary, old-after-new, source removal, and malformed/future timestamps. Missing, encrypted and placeholder credentials cannot start the normal collector.

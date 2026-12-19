@@ -12,6 +12,7 @@ VictoriaLogs and vmalert versions the cluster runs.
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -117,7 +118,7 @@ def main():
                 if used - set(labels):
                     failures.append(f"{case['rule']} / {case['name']}: annotations use missing labels {sorted(used - set(labels))}")
     finally:
-        subprocess.run(docker + ['rm', '-f', name], capture_output=True)
+        subprocess.run(docker + ['rm', '-fv', name], capture_output=True)
         rules_path.unlink(missing_ok=True)
     if failures:
         print('\n'.join(failures), file=sys.stderr)
@@ -126,4 +127,5 @@ def main():
 
 
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     main()

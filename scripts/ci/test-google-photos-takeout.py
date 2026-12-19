@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the actual inline collector in its pinned image, offline, with tiny ZIPs.
 
-Local use: python3 scripts/ci/test-google-photos-takeout.py --context colima-tf-build
+Local use: python3 scripts/ci/test-google-photos-takeout.py --context <context> (or set DOCKER_CONTEXT).
 CI uses the default Docker context. No images are built; no credentials are read.
 """
 

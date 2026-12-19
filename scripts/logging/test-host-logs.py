@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -372,8 +373,8 @@ def test_task_logs(routes, fb_image, vl_image, memory, base):
         (work / 'token/token').write_text('test-token\n')
         (work / 'fluent-bit.yaml').write_text(test_config(route))
         (work / 'pve-tasks.yaml').write_text(test_config(route, TASKS / 'pve-tasks.yaml'))
-        docker('network', 'create', net)
         try:
+            docker('network', 'create', net)
             docker('run', '-d', '--name', f'{net}-vl', '--network', net, '--network-alias', 'vl', '-p', '127.0.0.1::9428', vl_image)
             port = docker('port', f'{net}-vl', '9428/tcp').stdout.split(':')[-1].strip()
             docker('run', '-d', '--name', f'{net}-tasks', '-v', f'{net}-tasks:/tasks', ALPINE_IMAGE, 'sleep', '900')
@@ -394,12 +395,14 @@ def test_task_logs(routes, fb_image, vl_image, memory, base):
                         break
                     time.sleep(2)
             except SystemExit as error:
+                if isinstance(error.code, int):
+                    raise
                 failures = [str(error)]
             if failures:
                 print(docker('logs', f'{net}-fb').stderr[-3000:], file=sys.stderr)
                 sys.exit('\n'.join(failures))
         finally:
-            subprocess.run(['docker', 'rm', '-f', f'{net}-fb', f'{net}-tasks', f'{net}-vl'], capture_output=True)
+            subprocess.run(['docker', 'rm', '-fv', f'{net}-fb', f'{net}-tasks', f'{net}-vl'], capture_output=True)
             subprocess.run(['docker', 'volume', 'rm', f'{net}-state', f'{net}-tasks'], capture_output=True)
             subprocess.run(['docker', 'network', 'rm', net], capture_output=True)
     print(f'PVE task logs: {sum(check.want.values())} records stored once each.')
@@ -555,13 +558,15 @@ def test_nas(routes, vl_image):
             if 'journal.db' not in state or 'storage' not in state:
                 failures.append(f'state volume holds {state}')
         except SystemExit as error:
+            if isinstance(error.code, int):
+                raise
             failures = [str(error)]
             want = {}
         if failures:
             print(docker('logs', f'{net}-fb').stderr[-3000:], file=sys.stderr)
             sys.exit('\n'.join(failures))
     finally:
-        subprocess.run(['docker', 'rm', '-f', f'{net}-fb', f'{net}-vl', f'{net}-journald'], capture_output=True)
+        subprocess.run(['docker', 'rm', '-fv', f'{net}-fb', f'{net}-vl', f'{net}-journald'], capture_output=True)
         subprocess.run(['docker', 'network', 'rm', net], capture_output=True)
         subprocess.run(['docker', 'run', '--rm', '-v', '/var/tmp:/var/tmp', ALPINE_IMAGE, 'rm', '-rf', root], capture_output=True)
     print(f'NAS journal: {len(want)} records from a systemd 219 journal stored once each.')
@@ -586,8 +591,8 @@ def main():
         (work / 'token').mkdir()
         (work / 'token/token').write_text('test-token\n')
         (work / 'fluent-bit.yaml').write_text(test_config(urllib.parse.urlencode(routes['pve-sbx-1'], doseq=True)))
-        docker('network', 'create', net)
         try:
+            docker('network', 'create', net)
             docker('run', '-d', '--name', f'{net}-vl', '--network', net, '--network-alias', 'vl', '-p', '127.0.0.1::9428', vl_image)
             port = docker('port', f'{net}-vl', '9428/tcp').stdout.split(':')[-1].strip()
             args, command = collector_args(net, work, memory, 'fluent-bit.yaml')
@@ -637,7 +642,7 @@ def main():
                 print(json.dumps(rows, indent=1), file=sys.stderr)
                 sys.exit('\n'.join(failures))
         finally:
-            subprocess.run(['docker', 'rm', '-f', f'{net}-fb', f'{net}-vl'], capture_output=True)
+            subprocess.run(['docker', 'rm', '-fv', f'{net}-fb', f'{net}-vl'], capture_output=True)
             subprocess.run(['docker', 'volume', 'rm', f'{net}-state'], capture_output=True)
             subprocess.run(['docker', 'network', 'rm', net], capture_output=True)
     print(f'Host logs: {len(routes)} log routes and {len(want)} journal records passed.')
@@ -652,6 +657,7 @@ def images():
 
 
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     if sys.argv[1:] == ['nas']:
         test_nas(log_routes()[0], pinned(ROOT / 'scripts/logging/test-logsql-rules.py', r"VL_IMAGE = '([^']+)'"))
     else:
