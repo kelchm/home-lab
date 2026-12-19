@@ -1,0 +1,32 @@
+---
+# Muse-Glimmer-1.5 serves purely from local NVMe snapshots and accepts traffic
+# only from agentgateway and vmagent on :8888. All outbound egress is denied.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: glimmer
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: glimmer
+  enableDefaultDeny:
+    ingress: true
+    egress: true
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: inference
+            app.kubernetes.io/name: agentgateway
+      toPorts:
+        - ports:
+            - port: "8888"
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: observability
+            app.kubernetes.io/name: vmagent
+      toPorts:
+        - ports:
+            - port: "8888"
+              protocol: TCP
+  egress: []

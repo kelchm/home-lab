@@ -1,0 +1,20 @@
+---
+# Routes internal agentgateway requests to the co-resident Muse-Glimmer-1.5 pod
+# running on k8s-prod-spark-2 (pod-networked on :8888). External clients reach
+# this model only through https://ai.home.kelch.io/v1 (agentgateway).
+apiVersion: v1
+kind: Service
+metadata:
+  name: glimmer
+  labels:
+    app.kubernetes.io/name: glimmer
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: glimmer
+    inference.model: Muse-Glimmer-1.5
+  ports:
+    - name: http
+      port: 8888
+      targetPort: 8888
+      protocol: TCP

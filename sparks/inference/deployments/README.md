@@ -2,9 +2,9 @@
 
 Chronological record of what the DGX Sparks (`k8s-prod-spark-1` and `k8s-prod-spark-2`) have served in production and how capacity or headroom changed over time.
 
-This log complements Git history, the 30-day VictoriaMetrics and VictoriaLogs retention window, and checked-in qualification records under this directory ([#722](https://github.com/kelchm/home-lab/issues/722)). Keeping a small hand-maintained log avoids adding an LLM gateway, extending metrics retention, or maintaining extra recording rules or exporters, while closing three gaps that Git and live metrics alone do not cover:
+This log complements Git history, the 30-day VictoriaMetrics and VictoriaLogs retention window, and checked-in qualification records under this directory ([#722](https://github.com/kelchm/home-lab/issues/722)). Keeping a small hand-maintained log avoids extending metrics retention or maintaining extra recording rules or exporters, while closing three gaps that Git and live metrics alone do not cover:
 
-- `sparks/inference/k8s/glm53-native-tp2.yaml` ([manifest](../k8s/glm53-native-tp2.yaml)) is applied manually outside Flux, so a PR merge date is not the date a configuration started serving.
+- `sparks/inference/k8s/glm53-native-tp2.yaml` ([GLM manifest](../k8s/glm53-native-tp2.yaml)) and `sparks/inference/k8s/glimmer15-llamacpp.yaml` ([Glimmer manifest](../k8s/glimmer15-llamacpp.yaml)) are applied manually outside Flux, so a PR merge date is not the date a configuration started serving.
 - A single `inference.recipe` label can span multiple flag and lane configurations, so select time windows from the table below when querying VictoriaMetrics rather than averaging metrics by `recipe`.
 - Spark host changes such as disabling transparent hugepages ([#1932](https://github.com/kelchm/home-lab/pull/1932)) change KV pool capacity without editing the inference manifest.
 
