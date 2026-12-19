@@ -140,7 +140,7 @@ Removing or moving many dashboards at once can leave stale files in the Grafana 
 | 90 | IoT | 10.32.90.0/24 | Household appliances and media devices |
 | 99 | Guest | 10.32.99.0/24 | Visitors (household devices are moving to IoT) |
 
-VLAN 40 (Lab Services) is being retired — it existed only to host node subinterfaces required by Cilium L2 announcements. Under BGP, LB IPs are routed (not bridged) so no node interface on the pool subnet is needed. The legacy L2 pools and node subinterfaces remain in place until the retirement in [#662](https://github.com/kelchm/home-lab/issues/662).
+VLAN 40 (`Services`) was retired on 2026-12-19 ([#662](https://github.com/kelchm/home-lab/issues/662)) — it existed only to host node subinterfaces required by Cilium L2 announcements. Under BGP, LB IPs are routed (not bridged), so no node interface on the pool subnet is needed.
 
 **Firewall principles:**
 
@@ -165,7 +165,7 @@ Zones are trust levels, not one per VLAN. A network joins the zone whose baselin
 | Untrusted | IoT, Cameras, Guest | Devices and visitors that are not managed here. Internet access (Cameras excepted) and named local services only; members are blocked from each other. |
 | Remote Admin | Remote Admin | NetBird routing peer with per-resource allows. |
 
-Storage, Services (VLAN 40), K8s Sandbox and the temporary SDR management VLAN are transitional and are not assigned a target zone: Storage loses its gateway once its routed dependencies are resolved, VLAN 40 retires through the Talos procedure, and the other two retire after dependency checks. Guest joins Untrusted once the household devices on it have moved to IoT and its shared key is replaced.
+Storage, K8s Sandbox and the temporary SDR management VLAN are transitional and are not assigned a target zone: Storage loses its gateway once its routed dependencies are resolved, and the other two retire after dependency checks (VLAN 40 / `Services` retired on 2026-12-19 in [#662](https://github.com/kelchm/home-lab/issues/662)). Guest joins Untrusted once the household devices on it have moved to IoT and its shared key is replaced.
 
 Home Assistant is the deliberate exception to the generic rules. Household clients reach it, and it initiates connections to devices across Untrusted, Main and the UPS servers, through its own named rule set ([#1365](https://github.com/kelchm/home-lab/issues/1365)).
 
@@ -463,8 +463,6 @@ Operator surfaces stay behind admin Traefik even when they have native auth — 
 - **2.5GbE NIC**: Storage (VLAN 25 access/native) — enslaved to `br-storage`, which owns the host address for NFS/iSCSI to Synology
 - Default route via K8s Prod interface only; Storage interface is same-subnet only
 
-(VLAN 40 subinterface remains plumbed pending teardown but binds nothing.)
-
 ## DNS Plan
 
 **Domain:** `home.kelch.io` (owned). The UniFi gateway is the client-facing
@@ -643,7 +641,7 @@ gitignored.
 
 ## Bootstrap Sequence
 
-1. **Network prep**: Configure DHCP reservations for all 6 NICs across the 3 nodes; apply the `k8s-node` access-30 profile to each 1GbE port and the `storage` access-25 profile to each 2.5GbE port; verify Synology has an interface on VLAN 25; configure UniFi BGP per [`network/unifi/`](../network/unifi/).
+1. **Network prep**: Configure DHCP reservations for all 6 NICs across the 3 nodes; apply the `Access - Lab Prod (30)` access-30 profile to each 1GbE port and the `Access - Lab Storage (25)` access-25 profile to each 2.5GbE port; verify Synology has an interface on VLAN 25; configure UniFi BGP per [`network/unifi/`](../network/unifi/).
 2. **Repo + tooling**: Install `talosctl`, `talhelper`, `kubectl`, `flux`, `sops`, `age`, `helm`, `kustomize` locally. Create git repo, generate age key, set up `.sops.yaml`.
 3. **Talos config**: Write `talconfig.yaml`, generate secrets with `talhelper gensecret`, encrypt with sops, commit.
 4. **Boot nodes**: Flash the Talos ISO for the [Image Factory](https://factory.talos.dev) schematic in [`talos/schematic.yaml`](../talos/schematic.yaml) (`amd-ucode`, `amdgpu`, `iscsi-tools` and `util-linux-tools` for Longhorn, `realtek-firmware`) from `https://factory.talos.dev/image/<schematic-id>/<talos-version>/metal-amd64.iso`. Boot all three nodes from USB. The schematic ID is content-derived: `talhelper genurl installer --customization-file talos/schematic.yaml --offline-mode -v <talos-version>` prints it without contacting the factory, and it must match every `talosImageURL` in `talos/talconfig.yaml`. The file is the factory's canonical form, so its SHA-256 is also the ID. After changing extensions, register the new schematic with `curl -X POST --data-binary @talos/schematic.yaml https://factory.talos.dev/schematics`, update all three `talosImageURL` entries, and roll the nodes with the `talos-rollout` skill.
