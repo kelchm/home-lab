@@ -1,8 +1,19 @@
 # Dependency updates
 
-Renovate proposes updates according to [`.renovaterc.json5`](../../.renovaterc.json5), and the [dependency-triage skill](../../.agents/skills/dependency-triage/SKILL.md) covers landing them. This page covers holding a dependency back on purpose: which mechanism to use, how to write an exact-content lock, what a lock records, and how to read a failed lookup. It also covers the [Renovate problems](#renovate-problems) alert.
+Renovate proposes updates according to [`.renovaterc.json5`](../../.renovaterc.json5), and the [dependency-triage skill](../../.agents/skills/dependency-triage/SKILL.md) covers landing them. This page covers holding a dependency back on purpose: which mechanism to use, how to write an exact-content lock, what a lock records, and how to read a failed lookup. It also covers how [security fixes](#security-fixes) reach the lab and the [Renovate problems](#renovate-problems) alert.
 
 Updates are allowed at any time on every day; their arrival depends on when the hosted Renovate bot processes the repository. The [`schedule` setting](https://docs.renovatebot.com/configuration-options/#schedule) permits updates rather than triggering a daily run.
+
+## Security fixes
+
+Renovate (`at any time`) plus upstream release-note triage is the sole security-fix signal for deployed components ([#1016](https://github.com/kelchm/home-lab/issues/1016), decided 2026-12-19). No image CVE scanner is deployed in-cluster (`trivy-operator`) or in scheduled CI.
+
+- **Measured baseline:** since the 2026-11-07 schedule change, 435 merged Renovate PRs landed at a 0.24d median and 1.8d p90, and 24 CVE/GHSA-citing PRs landed at a 1.3h median.
+- **Scanner tradeoffs:** sampling 29 live images with `grype` returned 2,037 fixable High/Critical matches across 23 images, 22 of which had no deployable upstream Renovate update, while still missing Traefik 3.8.3's 2026-12-17 high-severity advisories (not yet in the advisory database, and not reachable in this cluster because no Compress middleware, TCP/TLS routes, or ingress-nginx provider are configured). Running `trivy-operator` would also add up to 5 CPU / 5 GB scan bursts, ~25–35 MB of etcd report pressure, and cluster-wide secret access by default; Trivy also had a March 2026 supply-chain compromise (`GHSA-69fq-xp46-6x23`).
+- **GitHub Dependabot and OSV limits:** Dependabot alerts stay enabled on `kelchm/home-lab` at zero cost (0 alerts), but provide near-zero effective coverage: the dependency graph sees only the 12 GitHub Actions dependencies across the workflow files, all 12 are SHA-pinned, and GitHub generates Actions alerts only for semver-tagged actions. Do not unpin actions to chase alerts; Renovate already automerges Actions updates after 3 days. Renovate's `osvVulnerabilityAlerts` covers only language-package datasources, not Docker, Helm, or GitHub Releases.
+- **Queue-jump policy:** known-CVE fixes jump the triage queue in the [dependency-triage skill](../../.agents/skills/dependency-triage/SKILL.md#security-fixes) once their preconditions are confirmed; this adds no new automerge path for deployed components (merging deploys through Flux within seconds), while existing exceptions such as three-day GitHub Actions updates remain unchanged. No `security` label is added, because it cannot be applied reliably.
+- **Accepted blind spots:** chart- or operator-selected images (~60 of 121 live references, such as the Traefik chart pinning an older `appVersion`), deliberate freezes (Visionect, Kubernetes minors), approval-gated updates (`external-dns`), and untracked images (Spark Talos installer).
+- **Revisit triggers:** reconsider adding automated scanning or a separate security signal if a reachable fix is missed for more than 7 days, Renovate's p90 merge time exceeds 7 days, an app is exposed publicly without SSO, or a scanner can report only findings backed by a deployable update.
 
 ## Choose the narrowest mechanism
 
