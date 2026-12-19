@@ -97,7 +97,7 @@ It runs for every user with points; `untracked_only` makes it a no-op where trac
 
 ## Phone tracking
 
-The Dawarich iOS app connects with the server URL and the API key from Account → API access. Dawarich accepts the key as an `Authorization: Bearer` header or as `?api_key=`. Prefer a client that sends the header: the services gateway's access log keeps query strings, so a key in the URL is stored in VictoriaLogs until [#1422](https://github.com/kelchm/home-lab/issues/1422) redacts it. Confirm which form the iOS app uses from its first requests before relying on it. OwnTracks (`/api/v1/owntracks/points`) and Overland (`/api/v1/overland/batches`) also work. Uploads need NetBird connected when away; the app keeps unsent points and retries. Check that the queue survives a phone restart before relying on it, as described in #1419.
+The Dawarich iOS app connects with the server URL and the API key from Account → API access. Dawarich accepts the key as an `Authorization: Bearer` header or as `?api_key=`. Prefer a client that sends the header: `traefik-services` drops all query strings from its access logs at the source (so neither gateway pod logs nor VictoriaLogs store query parameters from it), and Fluent Bit still redacts `api_key` on `traefik-public`, failed-mapping raw lines, and Kubernetes events, but Dawarich's own application logs are not redacted. Confirm which form the iOS app uses from its first requests before relying on it. OwnTracks (`/api/v1/owntracks/points`) and Overland (`/api/v1/overland/batches`) also work. Uploads need NetBird connected when away; the app keeps unsent points and retries. Check that the queue survives a phone restart before relying on it, as described in #1419.
 
 ## Privacy notes
 

@@ -94,3 +94,9 @@ spec:
     accessLog:
       enabled: true
       format: json
+      # Drop all query parameters at Traefik so API keys and access tokens
+      # never reach raw pod stdout (which read-only Kubernetes MCP accounts
+      # can read). Benign query parameters are dropped too.
+      fields:
+        queryParameters:
+          defaultMode: drop

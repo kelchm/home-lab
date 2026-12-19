@@ -128,6 +128,12 @@ spec:
     accessLog:
       enabled: true
       format: json
+      # Drop all query parameters at Traefik so API keys and OAuth tokens
+      # never reach raw pod stdout (which read-only Kubernetes MCP accounts
+      # can read). Benign query parameters are dropped too.
+      fields:
+        queryParameters:
+          defaultMode: drop
 
     # CLIENT_SECRET keys from the kaniop-emitted Secrets, one per OIDC
     # client. Env-var names are namespaced so additional clients can be
