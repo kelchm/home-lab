@@ -61,6 +61,22 @@ A single-replica Fluent Bit, `fluent-bit-events`, watches the API server's event
 
 The `monitoring.coreos.com` CRDs are owned independently by `prometheus-operator-crds`, and the VictoriaMetrics operator converts third-party ServiceMonitors and shared PrometheusRules with owner references. VictoriaMetrics and VictoriaLogs are the only metric and log backends; kube-prometheus-stack, Loki, and OpenObserve are removed.
 
+### Internal telemetry trust boundary
+
+Cilium network policy remains the internal access boundary for VMSingle and VictoriaLogs. We trust every pod in `observability`, workloads with node privileges and authorized cluster operators with both stores. Clients in `observability` use plain HTTP without per-client credentials to reach VMSingle (ClusterIP, port 8428) and VictoriaLogs (headless Service, port 9428).
+
+- vmagent writes to VMSingle. Both vmalert instances query their respective stores, write alert state to VMSingle and notify VMAlertmanager. Only the metrics evaluator reads state back.
+- Both Fluent Bit collectors write OTLP to VictoriaLogs. `unifi-flows` writes flow records and queries VictoriaLogs for checkpoints.
+- Grafana proxies both stores and VMAlertmanager. `ai/grafana-mcp` uses a Grafana Viewer token.
+
+Ordinary pods in other namespaces need explicit exceptions. Cilium limits Homepage to `GET /api/v1/query` on VMSingle and `GET /api/v2/alerts` on VMAlertmanager. Human access through `traefik-admin` uses OIDC, and Cilium limits that gateway's VictoriaLogs access to GET and POST under `/select/`. VMAuth checks [per-host bearer tokens](runbooks/host-monitoring.md#change-pause-rotate-remove) at `metrics-ingest` for external writes. Fluent Bit's Talos and UniFi listeners rely on network restrictions alone.
+
+The [namespace policy](../kubernetes/apps/observability/default-deny/app/networkpolicy.yaml) allows all traffic between peers and all ingress from nodes, including host-network pods. Additional allow rules cannot narrow that access. A compromised pod in `observability` can read or alter telemetry through Service DNS or pod IPs. Kubernetes port-forward and API proxy access also require no further backend credentials. Internal labels alone cannot prove origin.
+
+Per-client routes could limit a compromised client's access only if direct paths were closed. Node privileges would still bypass the proxy. Rotating credentials risks [permanent log loss](runbooks/logging.md#host-delivery-and-gaps) because Fluent Bit discards OTLP batches rejected for authentication. A shared proxy outage could interrupt ingestion, [Watchdog delivery](runbooks/alerting.md) and log alerts together.
+
+Revisit this decision if a less-trusted workload needs to join `observability`, operators or tenants need different levels of access, security investigations require stronger proof of origin, or policy enforcement repeatedly fails.
+
 ### Dashboards
 
 A dashboard has one home, chosen by its subject: the thing whose state it shows. The subject is never the tool used to show it, and a panel showing something the subject depends on does not change its home. The first match decides:
