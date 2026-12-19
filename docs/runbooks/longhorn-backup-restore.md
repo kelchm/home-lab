@@ -46,7 +46,7 @@ Cron is evaluated in UTC, so the America/New_York wall time shifts an hour acros
 
 ## Group membership and opt-out
 
-**Policy: use recurring backups by default.** Longhorn adds `recurring-job-group.longhorn.io/default: enabled` to a volume with no recurring-job labels, so a PVC that says nothing is backed up. Opt-outs are limited to regenerable data and the owner-approved exceptions below. Declare exclusions in the claim manifest for managed PVCs. Record exemptions for retained claims in this table and apply the labels to those PVCs directly.
+**Policy: use recurring backups by default.** Longhorn adds `recurring-job-group.longhorn.io/default: enabled` to a volume with no recurring-job labels, so a new PVC that says nothing is backed up unless its volume still carries `no-backup` from an earlier opt-out (see below before removing opt-out labels). Opt-outs are limited to regenerable data and the owner-approved exceptions below. Declare exclusions in the claim manifest for managed PVCs. Record exemptions for retained claims in this table and apply the labels to those PVCs directly.
 
 Currently excluded:
 
