@@ -1,6 +1,7 @@
 ---
-# Routes inference traffic to whichever TensorFold rank-0 pod is currently
-# active in the inference namespace (hostNetwork: true on the leader GPU node).
+# Routes inference traffic to the active GLM-5.3-Flash TensorFold rank-0 pod in
+# the inference namespace (hostNetwork: true on the leader GPU node). Scoped by
+# inference.model so co-resident TensorFold models do not collide on this Service.
 apiVersion: v1
 kind: Service
 metadata:
@@ -11,6 +12,7 @@ spec:
   type: ClusterIP
   selector:
     app.kubernetes.io/name: tensorfold
+    inference.model: GLM-5.3-Flash
     inference.rank: "0"
   ports:
     - name: http

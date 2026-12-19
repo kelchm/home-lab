@@ -46,3 +46,7 @@ kubectl delete -f sparks/inference/k8s/glm53-native-tp2.yaml
 ```
 
 Before relaunching, confirm rank 0 logged `shutting down (SIGTERM)` and `shutting down: drained`, and verify both pods have terminated and both GPUs are idle.
+
+## Co-residency guardrails
+
+`glm53-native-tp2.yaml` bounds GLM's startup CUDA pool with `TENSORFOLD_CUDA_MEMORY_LIMIT_GB: "78"` and `TENSORFOLD_MEMORY_RESERVE_GIB: "8"` (`PARALLEL: "10"`, `TF_KV_SHARE: "24"`, `PROMPT_CACHE_GIB: "6"`) so both ranks admit the same `~16.0 GiB` (`2.46M`-token, `2×` 1M-window) KV pool regardless of restart order behind a co-resident workload on `k8s-prod-spark-2`, leaving `~39–40 GiB` free per Spark when GLM runs solo. GLM pods run in `Burstable` QoS (`requests.memory: 8Gi`, `MEMGUARD_OOM_SCORE_ADJ: "950"`, `MEMGUARD_FLOOR_GIB: "2.5"`, 4 s sustain); any secondary GPU pod sharing a time-sliced Spark GPU should run `BestEffort` (`oom_score_adj: 1000`) with a higher, faster-reacting memory guard (e.g., `6.0 GiB` floor, 2 s sustain) so it sheds before GLM's `LeaderWorkerSet` restarts or `NodeMemoryAvailableLow` (`2 GiB`) fires.

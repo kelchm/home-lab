@@ -208,6 +208,19 @@ spec:
         - ports:
             - port: "8888"
               protocol: TCP
+    # Pod-networked inference backends and OpenAI model routers in namespace inference
+    # (8888: TensorFold / router, 8080: llama.cpp, 30000: SGLang).
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: inference
+      toPorts:
+        - ports:
+            - port: "8888"
+              protocol: TCP
+            - port: "8080"
+              protocol: TCP
+            - port: "30000"
+              protocol: TCP
     # Longhorn UI backend.
     - toEndpoints:
         - matchLabels:

@@ -17,6 +17,21 @@ spec:
     runtimeClassName: nvidia
     gfd:
       enabled: false
+    # Expose 2 time-sliced GPU slots per Spark so a secondary TP=1 specialist
+    # model (e.g., Muse Glimmer 1.5 on k8s-prod-spark-2) can coexist alongside
+    # GLM-5.3-Flash TP2. failRequestsGreaterThanOne prevents a single pod from
+    # claiming both virtual slots on one GB10.
+    config:
+      default: default
+      map:
+        default: |-
+          version: v1
+          sharing:
+            timeSlicing:
+              failRequestsGreaterThanOne: true
+              resources:
+                - name: nvidia.com/gpu
+                  replicas: 2
     # Schedule strictly on GPU workers labeled nvidia.com/gpu.present=true via
     # Talos machine.nodeLabels when Sparks are enrolled in #1722 (0/0 until join).
     nodeSelector:
