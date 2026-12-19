@@ -1,6 +1,7 @@
 ---
-# MCPHub receives only admin-gateway traffic and may resolve/reach only the
-# exact in-cluster MCP backends declared in its static settings file.
+# MCPHub receives only admin-gateway traffic and may resolve/reach only its
+# PostgreSQL store, Kanidm OIDC via traefik-services, and the exact in-cluster
+# MCP backends declared in its settings file.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -100,4 +101,24 @@ spec:
       toPorts:
         - ports:
             - port: "8000"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ai
+            cnpg.io/cluster: mcphub-db
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+    # auth.home.kelch.io resolves to the shared traefik-services LoadBalancer
+    # (matching existing OIDC relying parties such as bambuddy and grafana).
+    # Cilium evaluates L4 policy after Service translation, so allow Traefik's
+    # websecure port through the selected Service only.
+    - toServices:
+        - k8sService:
+            serviceName: traefik-services
+            namespace: network
+      toPorts:
+        - ports:
+            - port: "8443"
               protocol: TCP
