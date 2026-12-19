@@ -31,7 +31,7 @@ When committing the encrypted `secret-api-keys.sops.yaml`, uncomment both `./sec
 
 ## Launch and clean stop
 
-Stage the pinned Hugging Face snapshots (`f286c77acef9b5bfe7db601b137a4c496afd6bd8` for `Mia-AiLab/GLM-5.3-Flash-EXL3-2.5bpw` and `bf582e4eacc1810f76656d1811693ff6c6737d2a` for `incoai/GLM-5.3-Flash-DFlash2`) under `/var/mnt/spark-data/huggingface/` on both Sparks (mounted read-only; `glm53-mia-2026.12.18` runs with `GLM_LEARN_ENABLED=0` and leaves any prior `/var/mnt/spark-data/learn` data untouched), confirm `/sys/class/net/<if>/device/infiniband` still maps `enP2p1s0f0np0` -> `mlx5_2` and `enp1s0f0np0` -> `mlx5_0` on each node to match `TF_ROCE_HCA`, then apply:
+Stage the pinned Hugging Face snapshots (`f286c77acef9b5bfe7db601b137a4c496afd6bd8` for `Mia-AiLab/GLM-5.3-Flash-EXL3-2.5bpw` and `bf582e4eacc1810f76656d1811693ff6c6737d2a` for `incoai/GLM-5.3-Flash-DFlash2`) under `/var/mnt/spark-data/huggingface/` on both Sparks (mounted read-only; `glm53-mia-2026.12.18` runs with `GLM_LEARN_ENABLED=0` and leaves any prior `/var/mnt/spark-data/learn` data untouched; `/var/mnt/spark-data/tf-home` persists `HOME` on each node so checkpoint digest caches survive pod restarts and cut cold boot time from ~36.6 s to ~27 s), confirm `/sys/class/net/<if>/device/infiniband` still maps `enP2p1s0f0np0` -> `mlx5_2` and `enp1s0f0np0` -> `mlx5_0` on each node to match `TF_ROCE_HCA`, then apply:
 
 ```bash
 kubectl apply -f sparks/inference/k8s/glm53-native-tp2.yaml
