@@ -49,10 +49,11 @@ data:
   PORT: "8888"
   CONTEXT: "1048576"
   MAX_TOKENS: "32768"
-  # 4 spare admission lanes above a 12-agent swarm let interactive/short turns
-  # enter in-lane shortest-remaining-prefill scheduling immediately instead of
-  # waiting behind cold 125K prefills in the FIFO admission queue.
-  PARALLEL: "16"
+  # 4-6 spare admission lanes above our measured 4-6 agent hardware sweet spot
+  # let interactive/short turns enter in-lane shortest-remaining-prefill
+  # scheduling immediately while reclaiming ~1.92 GiB vs PARALLEL=16 for
+  # co-resident Spark workloads.
+  PARALLEL: "10"
   # With TF_KV_SHARE=24, PROMPT_CACHE_GIB only holds recurrent state slots
   # (~185 MiB each, ~4.4 GiB total); prompt KV pages stay in the shared pool.
   PROMPT_CACHE_GIB: "6"
@@ -62,17 +63,23 @@ data:
   # Caps chunked prefill to 50% of GPU wall time beside active decoders so
   # multi-agent prefill bursts do not starve warm replies below 10 tok/s.
   TENSORFOLD_PREFILL_SHARE: "0.50"
-  # Leaves ~34-36 GiB MemAvailable per Spark (~70 GiB combined) for co-scheduled
-  # Kubernetes workloads while keeping full 1M context and an 18.8 GiB (2.90M
-  # token, 2x 1M-window) shared KV pool. Lowering to "30" trades ~8 GiB host
-  # RAM for a 23.0 GiB (3.54M token, 3x 1M-window) pool.
-  TENSORFOLD_MEMORY_RESERVE_GIB: "34"
+  # Boot-order-independent per-process CUDA device ceiling (binary GiB in
+  # cuda_memory.zig) plus a modest host floor so GLM always admits the same
+  # ~16.0 GiB (4,814 pages / 2.46M tokens, 2x 1M windows) shared KV pool even
+  # when restarting behind a 28 GiB co-resident model on spark-2, while leaving
+  # ~39 GiB free on spark-1 and ~40 GiB free on spark-2 when solo.
+  TENSORFOLD_CUDA_MEMORY_LIMIT_GB: "78"
+  TENSORFOLD_MEMORY_RESERVE_GIB: "8"
   # Image default (2.5 GiB): memguard.py tracks Linux MemAvailable plus parked
   # per-CPU zone pages (capped at MemTotal), because kubelet cannot see GB10 GPU
   # allocations. Sits below the recent 30-day native GLM-5.3-Flash low on DGX OS
   # (3.06 GiB; the older 2.39 GiB note in alerts.yaml predates this engine) and
   # the 9.0 GiB Talos T1 floor, while acting before NodeMemoryAvailableLow (2.0 GiB).
   MEMGUARD_FLOOR_GIB: "2.5"
+  # Keeps tensorfold-native below BestEffort secondary pods (1000) while still
+  # above system daemons (0). Must be >= kubelet's Burstable baseline (~935 at
+  # requests.memory=8Gi on 123 GiB) so unprivileged preexec write succeeds.
+  MEMGUARD_OOM_SCORE_ADJ: "950"
   TOP_K: "20"
   VISION_ENABLED: "1"
   VISION_MAX_IMAGES: "50"
@@ -177,7 +184,13 @@ spec:
                 containerPort: 8888
                 protocol: TCP
             resources:
+              # Small CPU/memory requests place GLM in Burstable QoS (kubelet
+              # baseline oom_score_adj ~935; MEMGUARD_OOM_SCORE_ADJ pins child to
+              # 950) so secondary BestEffort GPU pods (1000) shed first under
+              # unified-memory pressure.
               requests:
+                cpu: "2"
+                memory: "8Gi"
                 nvidia.com/gpu: "1"
                 devic.es/infiniband: "1"
               limits:
@@ -300,7 +313,13 @@ spec:
               - name: RANK1_FLUSH_GRACE_SECONDS
                 value: "60"
             resources:
+              # Small CPU/memory requests place GLM in Burstable QoS (kubelet
+              # baseline oom_score_adj ~935; MEMGUARD_OOM_SCORE_ADJ pins child to
+              # 950) so secondary BestEffort GPU pods (1000) shed first under
+              # unified-memory pressure.
               requests:
+                cpu: "2"
+                memory: "8Gi"
                 nvidia.com/gpu: "1"
                 devic.es/infiniband: "1"
               limits:

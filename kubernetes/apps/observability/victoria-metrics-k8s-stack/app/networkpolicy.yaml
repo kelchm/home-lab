@@ -210,6 +210,14 @@ spec:
         - ports:
             - port: "443"
               protocol: TCP
+    # Pod-networked TensorFold inference pods in namespace inference (co-resident TP=1 models).
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: inference
+      toPorts:
+        - ports:
+            - port: "8888"
+              protocol: TCP
     # Node, control-plane, hostNetwork CNI/kubelet, and inference rank-0 metrics.
     # Control-plane nodes also carry the kube-apiserver entity (covered by
     # default-deny), so non-control-plane workers rely on this remote-node rule
