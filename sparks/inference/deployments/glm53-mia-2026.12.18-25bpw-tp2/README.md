@@ -7,7 +7,7 @@
 - **Image:** `ghcr.io/kelchm/spark-inference/glm53-mia@sha256:b83619e9dc604126a59c4379ceee3a2a470cff1a9555ad41fa8737535c7d4145`
 - **Engine:** `kelchm/TensorFold@2ddf8ee96198fc3309a8f1d02faf6c674b998cef` (upstream `ashhart/TensorFold@81de26f649677aa72ae0034d4af6e010cd947038` + 96 patches from `MiaAI-Lab/GLM-5.3-Flash-1210-DGX-Spark@ccfc2be6681f76d3dcd9bc1e83865cccc8ec5a00`, `patches_sha256` `59710a55aa7f362d9e0a816ae0d2250741a5d420a156b93eb7dab10550400e1a`, Zig `0.17.0` `cortex_a725+aes-mte-perfmon+sha2+sha3+sm4-spe`, `sm_121`)
 - **Weights & drafter:** `Mia-AiLab/GLM-5.3-Flash-EXL3-2.5bpw@f286c77acef9b5bfe7db601b137a4c496afd6bd8` (`mul1`, `dense: native-exl3`) + `incoai/GLM-5.3-Flash-DFlash2@bf582e4eacc1810f76656d1811693ff6c6737d2a` (4-bit)
-- **Manifest:** [`sparks/inference/k8s/glm53-native-tp2.yaml`](../../k8s/glm53-native-tp2.yaml) (`inference.recipe: glm53-mia-2026.12.18-25bpw-tp2`, `TENSORFOLD_MEMORY_RESERVE_GIB=36`, `PROMPT_CACHE_GIB=10`, `GLM_LEARN_ENABLED=0`, `TF_TP_LAUNCH_STYLE=legacy`)
+- **Manifest:** [`sparks/inference/k8s/glm53-native-tp2.yaml`](https://github.com/kelchm/home-lab/blob/ae7d5686/sparks/inference/k8s/glm53-native-tp2.yaml) (`inference.recipe: glm53-mia-2026.12.18-25bpw-tp2`, `TENSORFOLD_MEMORY_RESERVE_GIB=36`, `PROMPT_CACHE_GIB=10`, `GLM_LEARN_ENABLED=0`, `TF_TP_LAUNCH_STYLE=legacy`). Later tuning is in the [serving log](../README.md).
 
 The earlier eval binary's `BUILD-INFO` matched the exact same 96 patches (`ccfc2be6`, `patches_sha256` `59710a55aa7f362d9e0a816ae0d2250741a5d420a156b93eb7dab10550400e1a`, including `0096-glm-tp2-pair-respect-all-interior-marks.patch`), differing only in `zig_cpu` (`baseline` vs `cortex_a725+aes-mte-perfmon+sha2+sha3+sm4-spe`).
 
