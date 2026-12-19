@@ -1,6 +1,6 @@
 # Kubernetes Inference Workloads
 
-Manually applied `LeaderWorkerSet` manifests for the DGX Spark GPU workers in `k8s-prod` (namespace `inference`). These live outside `kubernetes/apps/` so Flux never auto-restarts an active inference deployment.
+Manually applied `LeaderWorkerSet` manifests for the DGX Spark GPU workers in `k8s-prod` (namespace `inference`). These live outside `kubernetes/apps/` so Flux never auto-restarts an active inference deployment. External clients reach served models through the unified `agentgateway` deployment behind `https://ai.home.kelch.io/v1` (`kubernetes/apps/inference/agentgateway/`).
 
 ## Chat template ConfigMap (`inference/tensorfold-chat-template`)
 
@@ -27,7 +27,9 @@ kubectl -n inference create secret generic tensorfold-api-keys \
   > kubernetes/apps/inference/ingress/app/secret-api-keys.sops.yaml
 ```
 
-When committing the encrypted `secret-api-keys.sops.yaml`, uncomment both `./secret-api-keys.sops.yaml` and `./podmonitor.yaml` together in [kustomization.yaml](../../../kubernetes/apps/inference/ingress/app/kustomization.yaml); if applying `Secret/tensorfold-api-keys` out-of-band without committing that file, uncomment only `./podmonitor.yaml` so Kustomize does not reference a missing file. Rank 0 mounts `keys` via `subPath: keys` with `defaultMode: 0400` so TensorFold's `O_NOFOLLOW` and mode check pass; key rotation requires restarting the `LeaderWorkerSet` until symlink-safe `SIGHUP` reload is added in `kelchm/spark-inference`.
+When committing the encrypted `secret-api-keys.sops.yaml`, uncomment both `./secret-api-keys.sops.yaml` and `./podmonitor.yaml` together in [kustomization.yaml](../../../kubernetes/apps/inference/ingress/app/kustomization.yaml); if applying `Secret/tensorfold-api-keys` out-of-band without committing that file, uncomment only `./podmonitor.yaml` so Kustomize does not reference a missing file. Rank 0 mounts `keys` via `subPath: keys` with `defaultMode: 0400` so TensorFold's `O_NOFOLLOW` and mode check pass; key rotation on TensorFold itself requires restarting the `LeaderWorkerSet` until symlink-safe `SIGHUP` reload is added in `kelchm/spark-inference`.
+
+External client keys (`PI_KEY`, `HERMES_KEY`, `ADMIN_KEY`) are enforced at `agentgateway` from `kubernetes/apps/inference/agentgateway/app/secret.sops.yaml` (accepting both `Authorization: Bearer` and `x-api-key`, with Reloader rolling `agentgateway` automatically on Secret updates). Rotating `HERMES_KEY` or `ADMIN_KEY` only requires updating `agentgateway/app/secret.sops.yaml` (and `/srv/hermes/.env` for Hermes). Note that `TENSORFOLD_UPSTREAM_KEY` in `agentgateway/app/secret.sops.yaml` currently reuses the `pi[inference]` key from `tensorfold-api-keys` so no LWS restart was required for gateway cutover: rotating Pi's external client key only requires updating `PI_KEY` in `agentgateway/app/secret.sops.yaml` (plus Pi clients), whereas revoking or changing the underlying `pi[inference]` entry in `tensorfold-api-keys` must update `TENSORFOLD_UPSTREAM_KEY` in `agentgateway/app/secret.sops.yaml` in step with restarting the TensorFold `LeaderWorkerSet` (or add a dedicated gateway entry to `tensorfold-api-keys` first).
 
 ## Launch and clean stop
 

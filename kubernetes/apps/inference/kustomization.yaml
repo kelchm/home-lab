@@ -8,4 +8,5 @@ components:
 
 resources:
   - ./namespace.yaml
+  - ./agentgateway/ks.yaml
   - ./ingress/ks.yaml

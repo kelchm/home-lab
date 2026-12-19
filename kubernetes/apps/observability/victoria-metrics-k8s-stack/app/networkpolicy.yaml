@@ -210,13 +210,22 @@ spec:
         - ports:
             - port: "443"
               protocol: TCP
-    # Pod-networked TensorFold inference pods in namespace inference (co-resident TP=1 models).
+    # Pod-networked inference backends in namespace inference.
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: inference
       toPorts:
         - ports:
             - port: "8888"
+              protocol: TCP
+    # agentgateway Prometheus metrics in namespace inference.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: inference
+            app.kubernetes.io/name: agentgateway
+      toPorts:
+        - ports:
+            - port: "15020"
               protocol: TCP
     # Node, control-plane, hostNetwork CNI/kubelet, and inference rank-0 metrics.
     # Control-plane nodes also carry the kube-apiserver entity (covered by

@@ -1,0 +1,50 @@
+---
+# agentgateway accepts inference traffic only from the internal Traefik admin
+# gateway on :8080 and metrics scrapes only from vmagent on :15020. Egress is
+# restricted to CoreDNS and the configured local inference backends.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: agentgateway
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: agentgateway
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: network
+            app.kubernetes.io/instance: traefik-admin-network
+            app.kubernetes.io/name: traefik
+            io.cilium.k8s.policy.serviceaccount: traefik-admin
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: observability
+            app.kubernetes.io/name: vmagent
+      toPorts:
+        - ports:
+            - port: "15020"
+              protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+    # TensorFold GLM-5.3-Flash rank-0 backend (hostNetwork: true on Spark GPU
+    # worker nodes, reached via inference/tensorfold Service on :8888).
+    - toEntities:
+        - remote-node
+      toPorts:
+        - ports:
+            - port: "8888"
+              protocol: TCP
