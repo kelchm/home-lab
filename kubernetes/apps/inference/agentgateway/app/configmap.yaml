@@ -40,6 +40,24 @@ data:
                         - image
                       output:
                         - text
+                  Muse-Glimmer-1.5:
+                    limits:
+                      context: 524288
+                    capabilities:
+                      reasoning: true
+                      toolCall: true
+                    reasoning:
+                      effort:
+                        - low
+                        - medium
+                        - high
+                        - xhigh
+                    modalities:
+                      input:
+                        - text
+                        - image
+                      output:
+                        - text
     frontendPolicies:
       http:
         # Raised from the 32 MiB default to accommodate multi-image payloads,
@@ -62,6 +80,7 @@ data:
                 client: pi
               allowedModels:
                 - GLM-5.3-Flash
+                - Muse-Glimmer-1.5
             - key: $HERMES_KEY
               metadata:
                 client: hermes
@@ -73,6 +92,7 @@ data:
                 client: admin
               allowedModels:
                 - GLM-5.3-Flash
+                - Muse-Glimmer-1.5
                 - spark
       models:
         - name: GLM-5.3-Flash
@@ -90,12 +110,31 @@ data:
           requestHeaders:
             remove:
               - x-api-key
+        - name: Muse-Glimmer-1.5
+          visibility: internal
+          provider:
+            custom:
+              providerOverride: local
+              formats:
+                - type: completions
+          params:
+            baseUrl: http://glimmer.inference.svc.cluster.local:8888/v1
+            apiKey: $GLIMMER_UPSTREAM_KEY
+          requestHeaders:
+            remove:
+              - x-api-key
       virtualModels:
         - name: GLM-5.3-Flash
           routing:
             weighted:
               targets:
                 - model: GLM-5.3-Flash
+                  weight: 1
+        - name: Muse-Glimmer-1.5
+          routing:
+            weighted:
+              targets:
+                - model: Muse-Glimmer-1.5
                   weight: 1
         # Alias preserved for Hermes (proxmox/guests/hermes-1/managed/config.yaml),
         # hidden from Pi's allowedModels so Pi never lists a duplicate default entry.

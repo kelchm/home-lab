@@ -1,0 +1,218 @@
+---
+# Muse Glimmer 1.5 (30B dense multimodal + DFlash-2) co-resident on k8s-prod-spark-2
+# alongside GLM-5.3-Flash TP=2 rank 1 via nvidia-device-plugin GPU time-slicing.
+#
+# Manually applied outside Flux (see sparks/inference/k8s/README.md) so Flux never
+# auto-restarts an active inference workload.
+#
+# Co-residency guardrails:
+# - BestEffort QoS (no CPU/memory requests or limits -> oom_score_adj=1000, strictly
+#   above GLM's Burstable 950), a pre-launch wait-for-memory init container (requires
+#   >=34 GiB MemAvailable so shed restarts never reload back into memory pressure), and
+#   a 6.0 GiB / 2.0 s userspace MemGuard wrapper so Glimmer sheds in <1 s before GLM's
+#   2.5 GiB / 4.0 s guard or NodeMemoryAvailableLow.
+# - --sleep-idle-seconds 300 unloads weights and KV after 5 min idle (reclaiming
+#   ~22-31 GiB on spark-2 while keeping /v1/models and /health responsive; wakes to
+#   first token in ~4.9 s on demand).
+# - Native CUDA 13.5 (sm_121a-real) server-cuda13-b13499 with persistent CUDA_CACHE_PATH
+#   under /var/mnt/spark-data/llamacpp-cuda13-cache eliminates PTX JIT stalls.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: glimmer15-llamacpp
+  namespace: inference
+  labels:
+    app.kubernetes.io/name: glimmer
+    inference.model: Muse-Glimmer-1.5
+    inference.runtime: llama-cpp
+    inference.recipe: glimmer15-llamacpp-2026.12.19-512k
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: glimmer
+      inference.model: Muse-Glimmer-1.5
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: glimmer
+        inference.model: Muse-Glimmer-1.5
+        inference.runtime: llama-cpp
+        inference.recipe: glimmer15-llamacpp-2026.12.19-512k
+    spec:
+      runtimeClassName: nvidia
+      terminationGracePeriodSeconds: 30
+      nodeSelector:
+        kubernetes.io/hostname: k8s-prod-spark-2
+        nvidia.com/gpu.present: "true"
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      # Wait until spark-2 has enough headroom for the loaded model (~26-28 GiB) plus
+      # the 6 GiB MemGuard floor before launching llama-server, preventing a reload
+      # loop after a MemGuard exit 73 while memory pressure persists. Kept in an init
+      # container (no CPU/memory requests to preserve BestEffort QoS) so startupProbe
+      # only runs once loading begins.
+      initContainers:
+        - name: wait-for-memory
+          image: ghcr.io/ggml-org/llama.cpp@sha256:48b1b70584dddab6823b23d9cb7c1dc6ecf4559ba44d30ae6fc623bf6009e4f3
+          env:
+            - name: MEMGUARD_LAUNCH_MIN_GIB
+              value: "34"
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              trap 'exit 0' TERM INT
+              MIN_KB=$((MEMGUARD_LAUNCH_MIN_GIB * 1024 * 1024))
+              while true; do
+                AVAIL_KB=$(awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo)
+                if (( AVAIL_KB >= MIN_KB )); then
+                  printf '[wait-for-memory] ok avail=%.2f GiB (>=%s GiB)\n' "$(awk "BEGIN{print ${AVAIL_KB}/1048576}")" "${MEMGUARD_LAUNCH_MIN_GIB}"
+                  exit 0
+                fi
+                printf '[wait-for-memory] waiting avail=%.2f GiB (<%s GiB)\n' "$(awk "BEGIN{print ${AVAIL_KB}/1048576}")" "${MEMGUARD_LAUNCH_MIN_GIB}"
+                sleep 5 &
+                wait $! || true
+              done
+      containers:
+        - name: glimmer
+          # ghcr.io/ggml-org/llama.cpp:server-cuda13-b13499 (linux/arm64, CUDA 13.5, native sm_121a-real)
+          image: ghcr.io/ggml-org/llama.cpp@sha256:48b1b70584dddab6823b23d9cb7c1dc6ecf4559ba44d30ae6fc623bf6009e4f3
+          env:
+            - name: CUDA_CACHE_PATH
+              value: /cache/cuda
+            - name: CUDA_CACHE_MAXSIZE
+              value: "2147483648"
+            - name: MEMGUARD_FLOOR_GIB
+              value: "6"
+          ports:
+            - name: http
+              containerPort: 8888
+              protocol: TCP
+          # Keep CPU and memory requests/limits unset so the pod runs in BestEffort QoS
+          # (oom_score_adj=1000) and always sheds ahead of Burstable GLM (oom_score_adj=950).
+          resources:
+            requests:
+              nvidia.com/gpu: "1"
+            limits:
+              nvidia.com/gpu: "1"
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              SRV_PID=""
+              forward_term() {
+                if [ -n "${SRV_PID}" ]; then
+                  kill -TERM "${SRV_PID}" 2>/dev/null || true
+                  wait "${SRV_PID}" 2>/dev/null || true
+                fi
+                exit 0
+              }
+              trap forward_term TERM INT
+
+              GGUF_DIR="/cache/huggingface/hub/models--meta-models--Muse-Glimmer-1.5-30B-GGUF/snapshots/916bf4e6737f6e99751310a7d4c569f21da516aa"
+              /app/llama-server \
+                --host 0.0.0.0 \
+                --port 8888 \
+                --api-key-file /run/secrets/glimmer-api-keys/keys \
+                -m "${GGUF_DIR}/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf" \
+                --alias Muse-Glimmer-1.5 \
+                --mmproj "${GGUF_DIR}/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf" \
+                --image-max-tokens 4096 \
+                --model-draft "${GGUF_DIR}/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf" \
+                --spec-type draft-dflash \
+                --spec-draft-n-max 15 \
+                -ngld 999 \
+                -ngl 999 \
+                -fa on \
+                -c 524288 \
+                -np 2 \
+                --kv-unified \
+                -ctk q8_0 \
+                -ctv q8_0 \
+                -ub 1024 \
+                -n 32768 \
+                --metrics \
+                --sleep-idle-seconds 300 &
+              SRV_PID=$!
+
+              FLOOR_KB=$((MEMGUARD_FLOOR_GIB * 1024 * 1024))
+              LOW_TICKS=0
+              # Poll MemAvailable every 0.2 s; 10 consecutive ticks = 2.0 s below floor.
+              while kill -0 "${SRV_PID}" 2>/dev/null; do
+                AVAIL_KB=$(awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo)
+                if (( AVAIL_KB < FLOOR_KB )); then
+                  LOW_TICKS=$((LOW_TICKS + 1))
+                  if (( LOW_TICKS == 1 )); then
+                    printf '[memguard] armed avail=%.2f GiB (<%s GiB)\n' "$(awk "BEGIN{print ${AVAIL_KB}/1048576}")" "${MEMGUARD_FLOOR_GIB}"
+                  fi
+                  if (( LOW_TICKS >= 10 )); then
+                    printf '[memguard] shedding pid=%d avail=%.2f GiB (SIGTERM)\n' "${SRV_PID}" "$(awk "BEGIN{print ${AVAIL_KB}/1048576}")"
+                    kill -TERM "${SRV_PID}" 2>/dev/null || true
+                    for _ in 1 2 3 4 5 6 7 8 9 10; do
+                      kill -0 "${SRV_PID}" 2>/dev/null || break
+                      sleep 0.1
+                    done
+                    if kill -0 "${SRV_PID}" 2>/dev/null; then
+                      printf '[memguard] SIGTERM slow, escalating SIGKILL\n'
+                      kill -KILL "${SRV_PID}" 2>/dev/null || true
+                    fi
+                    wait "${SRV_PID}" 2>/dev/null || true
+                    exit 73
+                  fi
+                else
+                  LOW_TICKS=0
+                fi
+                sleep 0.2
+              done
+              wait "${SRV_PID}"
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: hf-cache
+              mountPath: /cache/huggingface
+              readOnly: true
+            - name: cuda-cache
+              mountPath: /cache/cuda
+            - name: api-keys
+              mountPath: /run/secrets/glimmer-api-keys
+              readOnly: true
+      volumes:
+        - name: hf-cache
+          hostPath:
+            path: /var/mnt/spark-data/huggingface
+            type: Directory
+        - name: cuda-cache
+          hostPath:
+            path: /var/mnt/spark-data/llamacpp-cuda13-cache
+            type: DirectoryOrCreate
+        - name: api-keys
+          secret:
+            secretName: glimmer-api-keys
+            defaultMode: 0400
+            items:
+              - key: keys
+                path: keys

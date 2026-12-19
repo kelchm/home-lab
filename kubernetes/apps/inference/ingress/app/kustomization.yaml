@@ -3,6 +3,9 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ./service.yaml
+  - ./service-glimmer.yaml
   - ./httproute.yaml
   - ./secret-api-keys.sops.yaml
+  - ./secret-glimmer-api-keys.sops.yaml
+  - ./networkpolicy-glimmer.yaml
   - ./podmonitor.yaml
