@@ -2,23 +2,6 @@
 machine:
   network:
     interfaces:
-      - deviceSelector:
-          hardwareAddr: "b0:0c:d1:59:da:2b"
-          physical: true
-        dhcp: false
-        addresses:
-          - "10.32.30.13/24"
-        routes:
-          - gateway: "10.32.30.1"
-            network: 0.0.0.0/0
-        mtu: 1500
-        vip:
-          ip: "10.32.30.8"
-        vlans:
-          - vlanId: 40
-            mtu: 1500
-            addresses:
-              - "10.32.40.13/24"
       # 2.5GbE storage NIC — enslaved to br-storage by MAC via bridgePort (no IP).
       - deviceSelector:
           hardwareAddr: "00:e0:4c:68:05:04"
