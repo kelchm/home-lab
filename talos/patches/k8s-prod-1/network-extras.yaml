@@ -1,38 +1,10 @@
-# talhelper renders the primary NIC from talconfig.yaml as multi-document
-# network config. This legacy interfaces entry describes the same NIC a
-# second time, in the older format, to attach the VLAN 40 sub-interface; the
-# two descriptions coexist in the rendered config and are not merged.
-#
-# `physical: true` on the selector is critical: VLAN sub-interfaces inherit
-# the parent's MAC. Without it, the selector matches the physical NIC AND any
-# VLAN sub-interfaces of it, causing Talos to recursively apply the `vlans:`
-# block to each match and stack more sub-interfaces on every reconcile.
+# Attaches the 2.5GbE VLAN 25 storage NIC to `br-storage` by MAC and assigns
+# the node's storage IP to the bridge. The primary VLAN 30 NIC and Kubernetes
+# API VIP are rendered solely from talos/talconfig.yaml as multi-document
+# LinkAliasConfig, LinkConfig, and Layer2VIPConfig resources.
 machine:
   network:
     interfaces:
-      # 1GbE primary on VLAN 30 (native/untagged). VIP for K8s API at .8.
-      # VLAN 40 subinterface carries a node IP so Cilium's kube-proxy-replacement
-      # TC ingress programs attach to it; without a connected route on the
-      # announcement interface, inbound LB traffic to 10.32.40.0/24 isn't
-      # intercepted before kernel routing and ends up bouncing out the default
-      # route. No default route on this sub-interface — VLAN 30 stays primary.
-      - deviceSelector:
-          hardwareAddr: "80:e8:2c:22:6a:33"
-          physical: true
-        dhcp: false
-        addresses:
-          - "10.32.30.11/24"
-        routes:
-          - gateway: "10.32.30.1"
-            network: 0.0.0.0/0
-        mtu: 1500
-        vip:
-          ip: "10.32.30.8"
-        vlans:
-          - vlanId: 40
-            mtu: 1500
-            addresses:
-              - "10.32.40.11/24"
       # 2.5GbE storage NIC on VLAN 25 — enslaved to br-storage by MAC through
       # bridgePort below (no IP of its own, and no dependency on a kernel
       # interface name). The IP moves to br-storage so the host shares an L2
