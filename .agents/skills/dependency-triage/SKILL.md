@@ -56,6 +56,14 @@ Rate a PR by what changes on the running system, not by its semver label.
 - Render with `flate diff all --path kubernetes/flux/cluster --path-orig <primary-checkout>/kubernetes/flux/cluster -o github`. Leaving out `--path-orig` has produced an empty diff. flate is pinned in `.mise.toml`; the diff is of rendered output, not a git patch.
 - CI's Flate PR Diff comments are not a full diff. They strip chart and version labels by default and are omitted when empty, so a missing comment doesn't mean nothing changed. The job summary holds the same diff.
 
+## Security fixes
+
+Renovate plus release-note triage is the lab's security-fix signal ([Security fixes](../../../docs/runbooks/dependency-updates.md#security-fixes)); security fixes jump the triage queue without automerging.
+
+- Read the application's own release notes and advisories, not just Renovate's excerpt; handle security fixes first and note whether the advisory applies in this cluster.
+- When a security fix ships for an app whose image is selected by a Helm chart, check the actual running version; override the image tag if the chart lags and the flaw is reachable, or record why it can wait.
+- If a reachable security fix cannot land, open an issue with `priority/high` or `priority/critical` (plus `hold` if blocked).
+
 ## Merge
 
 - Merge inert pins first, then routine single-app updates as a group. Merge everything else one PR at a time, verifying between merges.
