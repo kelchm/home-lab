@@ -35,6 +35,9 @@ data:
   NCCL_CROSS_NIC: "1"
   NCCL_IGNORE_CPU_AFFINITY: "1"
   HF_HOME: "/cache/huggingface"
+  # Persists TensorFold's checkpoint SHA-256 digest cache across pod restarts so
+  # both ranks skip rehashing ~99 GiB of weights on boot (~36.6s -> ~26.5-27.0s).
+  HOME: "/var/lib/tensorfold/home"
   HF_HUB_OFFLINE: "1"
   TF_RUNTIME_INPUTS_DIR: "/opt/tensorfold-runtime/inputs"
   MODEL_PATH: "/cache/huggingface/hub/models--Mia-AiLab--GLM-5.3-Flash-EXL3-2.5bpw/snapshots/f286c77acef9b5bfe7db601b137a4c496afd6bd8"
@@ -46,13 +49,24 @@ data:
   PORT: "8888"
   CONTEXT: "1048576"
   MAX_TOKENS: "32768"
-  PARALLEL: "6"
-  PROMPT_CACHE_GIB: "10"
+  # 4 spare admission lanes above a 12-agent swarm let interactive/short turns
+  # enter in-lane shortest-remaining-prefill scheduling immediately instead of
+  # waiting behind cold 125K prefills in the FIFO admission queue.
+  PARALLEL: "16"
+  # With TF_KV_SHARE=24, PROMPT_CACHE_GIB only holds recurrent state slots
+  # (~185 MiB each, ~4.4 GiB total); prompt KV pages stay in the shared pool.
+  PROMPT_CACHE_GIB: "6"
   KV_CACHE: "fp8"
   TF_KV_PAGES: "on"
-  # Leaves ~36 GiB MemAvailable on each Spark for co-scheduled Kubernetes workloads
-  # while keeping full 1M context, 10 GiB prompt cache, and >10 GiB shared KV pool.
-  TENSORFOLD_MEMORY_RESERVE_GIB: "36"
+  TF_KV_SHARE: "24"
+  # Caps chunked prefill to 50% of GPU wall time beside active decoders so
+  # multi-agent prefill bursts do not starve warm replies below 10 tok/s.
+  TENSORFOLD_PREFILL_SHARE: "0.50"
+  # Leaves ~34-36 GiB MemAvailable per Spark (~70 GiB combined) for co-scheduled
+  # Kubernetes workloads while keeping full 1M context and an 18.8 GiB (2.90M
+  # token, 2x 1M-window) shared KV pool. Lowering to "30" trades ~8 GiB host
+  # RAM for a 23.0 GiB (3.54M token, 3x 1M-window) pool.
+  TENSORFOLD_MEMORY_RESERVE_GIB: "34"
   # Image default (2.5 GiB): memguard.py tracks Linux MemAvailable plus parked
   # per-CPU zone pages (capped at MemTotal), because kubelet cannot see GB10 GPU
   # allocations. Sits below the recent 30-day native GLM-5.3-Flash low on DGX OS
@@ -72,6 +86,8 @@ data:
   TF_GLM_ABSORB_MMA: "1"
   TF_GLM_W8A8: "0"
   TF_GLM_HOST_CACHE_GIB: "0"
+  # Keep TF_GLM_KV_SHARD=0: sharded KV breaks prompt-cache prefix reuse (0% hit
+  # rate with TF_KV_SHARE) and slows cold prefill by ~7% on this build.
   TF_GLM_KV_SHARD: "0"
   TF_GLM_L2PF: "1"
   TF_GLM_L2PF_SITES: "nfo"
@@ -209,6 +225,8 @@ spec:
                 readOnly: true
               - name: learn-store
                 mountPath: /var/lib/tensorfold/learn
+              - name: tf-home
+                mountPath: /var/lib/tensorfold/home
               - name: dshm
                 mountPath: /dev/shm
               # subPath yields a regular file rather than Kubernetes's ..data
@@ -230,6 +248,10 @@ spec:
           - name: learn-store
             hostPath:
               path: /var/mnt/spark-data/learn
+              type: DirectoryOrCreate
+          - name: tf-home
+            hostPath:
+              path: /var/mnt/spark-data/tf-home
               type: DirectoryOrCreate
           - name: dshm
             emptyDir:
@@ -326,6 +348,8 @@ spec:
                 readOnly: true
               - name: learn-store
                 mountPath: /var/lib/tensorfold/learn
+              - name: tf-home
+                mountPath: /var/lib/tensorfold/home
               - name: dshm
                 mountPath: /dev/shm
         volumes:
@@ -339,6 +363,10 @@ spec:
           - name: learn-store
             hostPath:
               path: /var/mnt/spark-data/learn
+              type: DirectoryOrCreate
+          - name: tf-home
+            hostPath:
+              path: /var/mnt/spark-data/tf-home
               type: DirectoryOrCreate
           - name: dshm
             emptyDir:
