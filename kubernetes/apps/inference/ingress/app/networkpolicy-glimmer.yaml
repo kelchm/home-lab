@@ -29,4 +29,9 @@ spec:
         - ports:
             - port: "8888"
               protocol: TCP
-  egress: []
+  # Explicit egressDeny activates egress enforcement (policy-enabled: both) in a
+  # namespace without a namespace-wide default-deny policy; an empty `egress: []`
+  # list does not enable egress enforcement in Cilium.
+  egressDeny:
+    - toEntities:
+        - all
