@@ -8,11 +8,10 @@ x-service: &service
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   restart: unless-stopped
+  # To the host's journal, which fluent-bit sends to VictoriaLogs. journald bounds its own
+  # size, and Docker rejects max-size and max-file with this driver.
   logging:
-    driver: json-file
-    options:
-      max-size: 10m
-      max-file: "3"
+    driver: journald
 
 services:
   node-exporter:
@@ -89,6 +88,13 @@ services:
     # are www-data:root 0640, through their group.
     user: "0:0"
     command: ["-c", "/fluent-bit/etc/pve-tasks.yaml"]
+    # Not journald like the rest: fluent-bit reads the journal, so during an outage it could
+    # collect its own delivery errors, fail to send them, and log more.
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     volumes:
       - ./logs/fluent-bit.yaml:/fluent-bit/etc/fluent-bit.yaml:ro
       - ./logs/host.lua:/fluent-bit/etc/host.lua:ro
