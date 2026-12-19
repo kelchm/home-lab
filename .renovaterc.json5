@@ -217,6 +217,14 @@
       enabled: false,
     },
     {
+      // Flux does not apply talos/; merging updates only the repository pin.
+      description: "Talos and Kubernetes pins: merging stages the version for manual rollout",
+      matchFileNames: ["talos/talenv.yaml"],
+      prBodyNotes: [
+        "Flux does not apply `talos/`; merging this PR updates only the repository pin. Follow the `talos-rollout` skill (`.agents/skills/talos-rollout/SKILL.md`) to roll out the change manually: `task talos:upgrade-node IP=<node-ip>` one node at a time for Talos (updating `sparkTalosVersion`/`sparkTalosDigest` when a matching Kindling Spark build is ready), or `task talos:upgrade-k8s` for Kubernetes.",
+      ],
+    },
+    {
       // A PostgreSQL major upgrade is a data migration, not an image bump.
       description: "CloudNativePG PostgreSQL: offer minor releases only",
       matchDatasources: ["docker"],

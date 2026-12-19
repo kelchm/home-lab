@@ -1,6 +1,6 @@
 ---
 name: talos-rollout
-description: Safely upgrade or reboot Talos nodes in the k8s-prod homelab cluster. Use for Talos version rollouts, node restarts, post-reboot validation, moving a database primary off a node before draining it, or recovery from a stuck reboot, failed drain, unhealthy Longhorn volume, or missing Longhorn lhnet1 storage-network attachment.
+description: Safely upgrade or reboot Talos nodes and upgrade Kubernetes in the k8s-prod homelab cluster. Use for Talos version rollouts, Kubernetes upgrades (task talos:upgrade-k8s), node restarts, post-reboot validation, moving a database primary off a node before draining it, or recovery from a stuck reboot, failed drain, unhealthy Longhorn volume, or missing Longhorn lhnet1 storage-network attachment.
 ---
 
 # Talos rollout
@@ -126,6 +126,41 @@ Every pod has now been created after its node's agent started, so this is expect
 The rollout is not complete until every temporary change is reversed: database topologies restored with no leftover PVCs, Longhorn volumes, or inactive replication slots; and no Flux Kustomization left suspended. Preflight lists suspended Kustomizations for exactly this reason.
 
 Report the node order, target version, etcd snapshot path, any drain, database, or storage intervention, what was temporarily changed and how it was restored, and final cluster health.
+
+## Kubernetes upgrade (`task talos:upgrade-k8s`)
+
+Flux does not apply `talos/`. Confirm the `kubernetesVersion` change in `talos/talenv.yaml` is merged to `main` and pulled locally. When upgrading both Talos and Kubernetes in the same maintenance window, finish rolling Talos on all nodes first so every node runs a Talos release that supports the target Kubernetes version; minor and major Kubernetes upgrades are paired manually with a compatible Talos upgrade.
+
+`task talos:upgrade-k8s` reads `.kubernetesVersion` from `talos/talenv.yaml` and runs `talosctl upgrade-k8s` via `talhelper gencommand`, updating the control-plane static pods (`kube-apiserver`, `kube-controller-manager`, `kube-scheduler`) and kubelet across all nodes in place without rebooting them. Unlike `task talos:upgrade-node`, it does not run `preflight.sh` automatically, and it requires `talos/clusterconfig/talosconfig` to exist (run `task talos:generate-config` first if this checkout does not have it yet).
+
+1. Run cluster preflight to confirm Talos health, etcd quorum, Ready and uncordoned nodes, Longhorn volume and `lhnet1` health, and no unexpected Flux suspensions:
+
+   ```bash
+   .agents/skills/talos-rollout/scripts/preflight.sh
+   ```
+
+2. Save an off-cluster etcd snapshot to a local path outside the repository and verify it at that path before modifying the control plane:
+
+   ```bash
+   talosctl -n <healthy-control-plane-ip> etcd snapshot <snapshot-path>
+   ```
+
+3. Run the Kubernetes upgrade:
+
+   ```bash
+   task talos:upgrade-k8s
+   ```
+
+4. Verify node versions, control-plane pods on all three control-plane nodes, cluster health, and Cilium policy enforcement:
+
+   ```bash
+   kubectl get nodes -o wide
+   kubectl -n kube-system get pods -l tier=control-plane -o wide
+   .agents/skills/talos-rollout/scripts/preflight.sh
+   .agents/skills/talos-rollout/scripts/policy-enforcement.sh
+   ```
+
+   Confirm every node reports the target `kubernetesVersion`, every control-plane pod (`kube-apiserver`, `kube-controller-manager`, `kube-scheduler` on `k8s-prod-1`–`k8s-prod-3`) is Running and Ready on the target image, `preflight.sh` passes, and `policy-enforcement.sh` reports zero unenforced or `PENDING` endpoints. Stop and investigate any failure before continuing other maintenance.
 
 ## Recover safely
 
