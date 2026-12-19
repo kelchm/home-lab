@@ -62,7 +62,7 @@ Renovate plus release-note triage is the lab's security-fix signal ([Security fi
 
 - Read the application's own release notes and advisories, not just Renovate's excerpt; handle security fixes first and note whether the advisory applies in this cluster.
 - When a security fix ships for an app whose image is selected by a Helm chart, check the actual running version; override the image tag if the chart lags and the flaw is reachable, or record why it can wait.
-- If a reachable security fix cannot land, open an issue with `priority/high` or `priority/critical` (plus `hold` if blocked).
+- If a reachable security fix cannot land, open an issue with the applicable `area/*` label(s) and `priority/high` or `priority/critical` (plus `hold` if blocked).
 
 ## Merge
 
