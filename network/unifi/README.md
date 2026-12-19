@@ -11,7 +11,7 @@ of truth and changes are applied manually.
 - `bgp-test.yaml` — disposable echo Service for the BGP migration synthetic
   test. Applied via `kubectl`, not Flux. See "Synthetic test" below.
 
-The "Firewall zones applied state" and "IDS/IPS signature suppression" sections below distinguish applied state from intent for configuration that lives only in the UniFi UI; no exportable artifact lives in this repo.
+The "Firewall zones applied state", "Controller operations", and "IDS/IPS signature suppression" sections below distinguish applied state from intent for configuration that lives only in the UniFi UI; no exportable artifact lives in this repo.
 
 The [local NTP runbook](../../docs/runbooks/local-ntp.md) covers the applied Pi NTP firewall exception and DHCP option 42 advertisements on seven networks. All three Talos nodes on VLAN 30 have demonstrated fresh Pi synchronization; DHCP-client adoption after natural renewal, client failover and WAN-outage acceptance remain pending in [#1031](https://github.com/kelchm/home-lab/issues/1031).
 
@@ -303,6 +303,16 @@ The Workloads, K8s Prod and Visionect blocks do not log.
 Site Magic is disabled (`magic_site_to_site_vpn.enabled: false`) for this single-site deployment. No UniFi VPN servers or Site-to-Site VPNs are configured; remote management remains enabled.
 
 Network 10.6.106 redirects the SD-WAN UI to Site Manager. To change the local enable flag, use the authenticated controller API: read `GET /proxy/network/api/s/default/rest/setting`, select `key: magic_site_to_site_vpn`, and post that complete object with only `enabled` changed to `POST /proxy/network/api/s/default/set/setting/magic_site_to_site_vpn`. Use the `x-csrf-token` response header from `GET /api/users/self`, preserve all other fields, and read the flag back after saving. The object contains private key material; do not log or commit it.
+
+## Controller operations
+
+Verified live on 2026-12-19 on `Gateway DMP` (UniFi OS `6.0.19`, Network `11.1.61`, Protect `7.4.119`, InnerSpace `1.4.3`) under [#352](https://github.com/kelchm/home-lab/issues/352):
+
+- **Backups:** Control Plane Automatic Backups are enabled weekly (Sunday 21:00 EST / Monday ~02:58 UTC) to both local console storage (10-backup retention limit; 6 local backups verified through 2026-12-14, ~798 KB) and Ubiquiti Cloud (`account.ui.com/backups`; 21 encrypted `v2.tar.crypted` backups verified through 2026-12-14), covering UniFi OS, Network, Protect, InnerSpace, and Users. Legacy `unpoller_controller_autobackup_enabled == 0` is expected because Control Plane System Backups replaced Network-app auto-backups. Manual offline `.unifi` exports are taken via **Settings → Control Plane → Backups → Download Backup** before major changes; no automated NAS pull is configured.
+- **Auto-updates:** Intentionally left enabled on the `Official` release channel at 03:00 daily for UniFi OS, Network, Protect, InnerSpace, and adopted device firmware (`auto_upgrade: true`, `auto_upgrade_hour: 3`).
+- **Admin and service accounts:** Five active accounts are intentionally retained: the Owner account, one household `Protect (View Only)` account, and three `View Only` service accounts (including `unpoller-sa`, shared by `unpoller` and `unifi-flows`).
+- **Protect stream encryption:** Enabled on 2026-12-19 (`streamEncryptionEnabled: true`) under **Protect → Settings → General → Stream Encryption**. Both compatible UniFi cameras (`UVC G5 Turret Ultra` and `UVC G4 Instant`) remained `CONNECTED` and recording; third-party ONVIF test cameras are unaffected.
+- **Threat Management:** Confirmed in **Notify** (`ids`) mode and intentionally kept there rather than prevention mode (see [IDS/IPS signature suppression](#idsips-signature-suppression)).
 
 ## IDS/IPS signature suppression
 
