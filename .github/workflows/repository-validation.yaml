@@ -85,6 +85,7 @@ jobs:
               - 'scripts/ci/validate-network-alerts.sh'
               - 'scripts/monitoring/unifi-alerts.test.yaml'
               - 'scripts/monitoring/cilium-alerts.test.yaml'
+              - 'scripts/monitoring/coredns-alerts.test.yaml'
               - 'scripts/monitoring/host-network-alerts.test.yaml'
               - 'scripts/monitoring/traefik-alerts.test.yaml'
               - 'scripts/ci/validate-host-alerts.sh'

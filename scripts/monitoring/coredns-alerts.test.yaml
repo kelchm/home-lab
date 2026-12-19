@@ -1,0 +1,89 @@
+rule_files:
+  - coredns.yaml
+evaluation_interval: 1m
+tests:
+  - name: Normal dish-reboot noise of 5-10 SERVFAILs in 15m does not alert
+    interval: 1m
+    input_series:
+      - series: coredns_dns_responses_total{cluster="k8s-prod",job="core-dns",zone=".",rcode="SERVFAIL",pod="coredns-a"}
+        values: 0x10 2 5x30
+      - series: coredns_dns_responses_total{cluster="k8s-prod",job="core-dns",zone=".",rcode="SERVFAIL",pod="coredns-b"}
+        values: 0x10 1 4x30
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: CoreDNSExternalServfailHigh
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: CoreDNSExternalServfailHigh
+        exp_alerts: []
+
+  - name: A short transient burst that clears before 10m does not alert
+    interval: 1m
+    input_series:
+      # Mirrors a ~2m gateway/WAN blip of ~70 SERVFAILs that stops immediately.
+      - series: coredns_dns_responses_total{cluster="k8s-prod",job="core-dns",zone=".",rcode="SERVFAIL",pod="coredns-a"}
+        values: 0x10 23 29x30
+      - series: coredns_dns_responses_total{cluster="k8s-prod",job="core-dns",zone=".",rcode="SERVFAIL",pod="coredns-b"}
+        values: 0x10 4 30 41x29
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: CoreDNSExternalServfailHigh
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: CoreDNSExternalServfailHigh
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: CoreDNSExternalServfailHigh
+        exp_alerts: []
+
+  - name: Sustained external SERVFAILs over 20 in 15m fire after 10m and clear after recovery
+    interval: 1m
+    input_series:
+      # Each pod adds 1 SERVFAIL/min (30 total per 15m across both pods) for 25 minutes, then stops.
+      - series: coredns_dns_responses_total{cluster="k8s-prod",job="core-dns",zone=".",rcode="SERVFAIL",pod="coredns-a"}
+        values: 0x5 1+1x24 25x20
+      - series: coredns_dns_responses_total{cluster="k8s-prod",job="core-dns",zone=".",rcode="SERVFAIL",pod="coredns-b"}
+        values: 0x5 1+1x24 25x20
+    alert_rule_test:
+      # 0x5 produces 6 zero samples (t=0..5m), then 1/min/pod from t=6m..30m.
+      # At t=16m, 15m increase first exceeds 20 (22 -> pending at t=16m), so
+      # for: 10m fires at t=26m with 30 SERVFAILs across both pods.
+      - eval_time: 25m
+        alertname: CoreDNSExternalServfailHigh
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: CoreDNSExternalServfailHigh
+        exp_alerts:
+          - exp_labels:
+              cluster: k8s-prod
+              severity: warning
+            exp_annotations:
+              summary: CoreDNS recorded 30 external SERVFAIL responses in 15 minutes
+              description: >-
+                CoreDNS zone "." returned more than 20 SERVFAIL responses over 15
+                minutes with errors continuing in the last 5 minutes. Check
+                unifi-flows for Starlink UDP/53 zero-reply loss to 1.1.1.1 (see
+                #1604); if Starlink to 1.1.1.1 is dropping replies, reorder
+                1.0.0.1 ahead of 1.1.1.1 in
+                talos/patches/global/machine-network.yaml (applies without
+                reboot) or pin 1.1.1.1:53 to T-Mobile in UniFi.
+      # Errors stop after t=30m; 5m increase drops to 0 by t=36m so the alert resolves promptly.
+      - eval_time: 36m
+        alertname: CoreDNSExternalServfailHigh
+        exp_alerts: []
+
+  - name: Non-CoreDNS jobs, internal zones, non-SERVFAIL rcodes, and other clusters are ignored
+    interval: 1m
+    input_series:
+      - series: coredns_dns_responses_total{cluster="k8s-prod",job="k8s-gateway",zone=".",rcode="SERVFAIL",pod="k8s-gateway-a"}
+        values: 0+5x40
+      - series: coredns_dns_responses_total{cluster="k8s-prod",job="core-dns",zone="home.kelch.io.",rcode="SERVFAIL",pod="coredns-a"}
+        values: 0+5x40
+      - series: coredns_dns_responses_total{cluster="k8s-prod",job="core-dns",zone=".",rcode="NXDOMAIN",pod="coredns-a"}
+        values: 0+5x40
+      - series: coredns_dns_responses_total{cluster="other",job="core-dns",zone=".",rcode="SERVFAIL",pod="coredns-a"}
+        values: 0+5x40
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: CoreDNSExternalServfailHigh
+        exp_alerts: []

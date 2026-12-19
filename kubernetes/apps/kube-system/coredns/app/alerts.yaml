@@ -1,0 +1,36 @@
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: coredns
+spec:
+  groups:
+    - name: coredns
+      labels:
+        cluster: k8s-prod
+      rules:
+        # Quiet-by-default alert for sustained external DNS SERVFAILs (see #1604).
+        # Scheduled Starlink dish reboots produce ~2-6 SERVFAILs in 15m, and a
+        # brief gateway blip can spike once and clear immediately; requiring
+        # >20 SERVFAILs over 15m with failures continuing in the last 5m for 10m
+        # catches sustained upstream loss without paging on short blips.
+        # Scoped to job="core-dns" and zone="." so k8s-gateway and internal
+        # home.kelch.io lookups are excluded.
+        - alert: CoreDNSExternalServfailHigh
+          expr: |
+            sum(increase(coredns_dns_responses_total{cluster="k8s-prod",job="core-dns",zone=".",rcode="SERVFAIL"}[15m])) > 20
+            and
+            sum(increase(coredns_dns_responses_total{cluster="k8s-prod",job="core-dns",zone=".",rcode="SERVFAIL"}[5m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: CoreDNS recorded {{ printf "%.0f" $value }} external SERVFAIL responses in 15 minutes
+            description: >-
+              CoreDNS zone "." returned more than 20 SERVFAIL responses over 15
+              minutes with errors continuing in the last 5 minutes. Check
+              unifi-flows for Starlink UDP/53 zero-reply loss to 1.1.1.1 (see
+              #1604); if Starlink to 1.1.1.1 is dropping replies, reorder
+              1.0.0.1 ahead of 1.1.1.1 in
+              talos/patches/global/machine-network.yaml (applies without
+              reboot) or pin 1.1.1.1:53 to T-Mobile in UniFi.
