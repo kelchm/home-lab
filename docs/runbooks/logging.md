@@ -313,7 +313,9 @@ Each PVE node, Pi and the NAS sends its systemd journal, kernel messages include
 
 Each Pi runs the same configuration as a NixOS `fluent-bit` service from rpi-nixos's [`modules/profiles/logs`](https://github.com/kelchm/rpi-nixos/tree/main/modules/profiles/logs), with the same `host.lua` byte for byte, so a change to the mapping needs the same change there. A Pi keeps its journal in RAM (`/run/log/journal`, at most 16 MB), so its collector keeps its cursor and a 16 MiB buffer in RAM as well.
 
-Docker puts a container's output in the journal only when the container uses the `journald` log driver. Every container on these hosts uses `json-file`, so container output stays in `docker logs` for now; [#914](https://github.com/kelchm/home-lab/issues/914) tracks switching the driver. The mapping already handles those records.
+Docker puts a container's output in the journal only when the container uses the `journald` log driver. On the PVE nodes, the [`monitoring`](../../proxmox/monitoring/compose.yaml) and [`doco-cd`](../../proxmox/platform/doco-cd/compose.yaml) Compose files select it for every container except `fluent-bit`, so their output is meant to reach VictoriaLogs with the rest of the journal, under a `service.name` such as `doco-cd` or `monitoring-vmagent-1`. `docker logs` still works, and journald's own limits bound the size: Docker rejects `max-size` and `max-file` with this driver. Delivery from the live nodes has not been verified yet; [#914](https://github.com/kelchm/home-lab/issues/914) tracks it.
+
+`fluent-bit` stays on `json-file`, capped at three 10 MB files, because it reads the journal: during an endpoint outage it could collect its own delivery errors, fail to send them, and log more. Read its output with `docker logs monitoring-fluent-bit-1` on the node. Containers on the NAS don't use `journald`, so their output stays in `docker logs`.
 
 ### Host fields
 

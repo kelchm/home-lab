@@ -27,11 +27,9 @@ services:
     security_opt:
       - apparmor=unconfined
     mem_limit: 256m
+    # To the host's journal, which the monitoring project's fluent-bit sends to VictoriaLogs.
     logging:
-      driver: json-file
-      options:
-        max-size: 10m
-        max-file: "3"
+      driver: journald
     healthcheck:
       test: ["CMD", "/healthcheck"]
       interval: 30s
