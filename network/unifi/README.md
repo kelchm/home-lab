@@ -151,7 +151,7 @@ allocates from it.
 
 Rules are configured manually in the UniFi UI; this section records the applied state because there is no readable firewall export. A Control Plane backup is the recovery baseline. The target model and naming conventions are in [`docs/architecture.md`](../../docs/architecture.md#firewall-zones). Progress is tracked in [#348](https://github.com/kelchm/home-lab/issues/348).
 
-Zone membership, applied on 2026-11-07 in UniFi Network 10.6.109:
+Zone membership (initially applied on 2026-11-07 in UniFi Network 10.6.109; updated on 2026-12-19 in Network 11.1.61 when `Services` retired):
 
 | Zone | Networks |
 |---|---|
@@ -251,7 +251,7 @@ Guest is still in Internal, because household devices on it depend on local serv
 | `Guest to Lab Networks` | Internal; network Guest | Internal; networks Infra Mgmt, Workloads, Storage, K8s Prod, K8s Sandbox | Block; new only; logged |
 | `Guest to Admin Prod` | Internal; network Guest | External; list Admin Prod Pool | Block; new only; logged |
 
-On 2026-12-19 (`Gateway DMP`, Network `11.1.61`), VLAN 40 (`Services`, `10.32.40.0/24`) was retired under [#662](https://github.com/kelchm/home-lab/issues/662) after a pre-change Network backup and JSON snapshot verified zero active clients, reservations, WLAN/PPSK bindings, static DNS entries, content filters, or other policies depended on it. Lab Switch ports 4–6 (`k8s-prod-1`–`k8s-prod-3`) moved one port at a time from `Trunk - Lab Prod (30+40)` to the new `Access - Lab Prod (30)` profile (`native: K8s Prod (30)`, `tagged_vlan_mgmt: block_all`, `poe_mode: off`), `Trunk - Lab Prod (30+40)` was deleted, `Guest to Legacy Services` was deleted, and the `Services` network was deleted (emptying the `DMZ` zone and auto-pruning its residual IPS/port-profile references). Post-change readback confirmed zero semantic changes to the remaining 31 custom firewall policies, continuous 3/3 BGP sessions, healthy etcd/Longhorn, and uninterrupted Main reachability to all BGP load-balancer VIPs.
+On 2026-12-19 (`Gateway DMP`, Network `11.1.61`), VLAN 40 (`Services`, `10.32.40.0/24`) was retired under [#662](https://github.com/kelchm/home-lab/issues/662) after a pre-change Network backup and JSON snapshot verified zero active clients, reservations, WLAN/PPSK bindings, static DNS entries, or content filters, and no firewall policies other than `Guest to Legacy Services`, depended on it. Lab Switch ports 4–6 (`k8s-prod-1`–`k8s-prod-3`) moved one port at a time from `Trunk - Lab Prod (30+40)` to the new `Access - Lab Prod (30)` profile (`native: K8s Prod (30)`, `tagged_vlan_mgmt: block_all`, `poe_mode: off`), `Trunk - Lab Prod (30+40)` was deleted, `Guest to Legacy Services` was deleted, and the `Services` network was deleted (emptying the `DMZ` zone and auto-pruning its residual IPS/port-profile references). Post-change readback confirmed zero semantic changes to the remaining 31 custom firewall policies, continuous 3/3 BGP sessions, healthy etcd/Longhorn, and uninterrupted Main reachability to all BGP load-balancer VIPs.
 
 Guest still reaches Main, Default (including Home Assistant) and `services-prod`. Closing those paths waits for the household devices to move off Guest.
 
