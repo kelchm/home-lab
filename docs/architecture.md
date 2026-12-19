@@ -45,6 +45,14 @@ coupling every control plane.
 reserved for a future second Kubernetes cluster. It may run as one Talos VM per
 PVE host or on later bare metal; no implementation is selected.
 
+### Inter-node pod encryption
+
+Cilium WireGuard transparent encryption remains disabled on `k8s-prod`, and per-workload mTLS sidecars are not adopted (concluded 2026-12-19 in [#450](https://github.com/kelchm/home-lab/issues/450) on the five-node Talos `v1.14.8` / Cilium `v1.20.6` cluster running native routing, `Host: BPF`, `endpointRoutes`, `kubeProxyReplacement`, `bpf.masquerade`, and Multus `br-storage`). Workloads that require backend confidentiality (`kanidm`, `kube-apiserver`, `etcd`, and `talosctl`) already enforce TLS natively.
+
+Although kernel WireGuard is built in on both `amd64` and `arm64-64k`, L2 UDP 51871 is open on VLAN 30, and estimated CPU overhead is under 1%, VLAN 30 is already a closed Talos-only L2 network with no household, IoT, guest, or PVE hosts. Pod-to-pod WireGuard (`nodeEncryption: false`) defends solely against passive rack/switch eavesdropping between two uncompromised Talos nodes while leaving higher-value paths unencrypted: `hostNetwork` inference (`traefik-admin` → `glm53-native-tp2-0`), same-node pods co-located on `k8s-prod-1`, and shared VLAN 25 Multus storage. Enabling it would also lower the route MTU to `1405` bytes, cause rollout and rollback stream resets, and expose the cluster to the open Cilium `v1.20.6` DNS-proxy UDP fragmentation bug ([cilium/cilium#43431](https://github.com/cilium/cilium/issues/43431)).
+
+Revisit this decision if non-Talos or untrusted devices join VLAN 30 or traffic crosses multi-site or untrusted transit; if a specific workload requires passive-L2 confidentiality (enabling backend TLS directly instead when `hostNetwork` or same-node confidentiality is also needed); or if [cilium/cilium#43431](https://github.com/cilium/cilium/issues/43431) is resolved upstream alongside stable `nodeEncryption` on combined control-plane/worker clusters.
+
 ## Observability
 
 Grafana is the single operator-facing UI and uses VictoriaMetrics as its default metrics datasource. The VictoriaMetrics k8s stack owns VMSingle storage, vmagent ingestion, vmalert evaluation, VMAlertmanager delivery, kube-state-metrics, node-exporter and kubelet scrapes across all five Talos nodes, and CoreDNS, API-server, controller-manager, scheduler, and etcd scrapes on the three control-plane nodes. node-exporter's `instance` on k8s-prod is the Kubernetes node name. vmagent's default scrape class and each rule group supply `cluster=k8s-prod`, and vmalert adds `evaluator=vmalert` to the alerts it sends but not to the series it writes; VMAlertmanager alone matches that evaluator for warning and critical Pushover delivery.
