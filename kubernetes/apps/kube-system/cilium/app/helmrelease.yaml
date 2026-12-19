@@ -35,9 +35,9 @@ spec:
       automount:
         enabled: false
       hostRoot: /sys/fs/cgroup
-    # eno+ covers the physical NIC; eno+.40 includes the VLAN 40 sub-interface so Cilium
-    # selects it for L2 announcements (address-less interfaces are skipped by auto-discovery).
-    devices: "eno+ eno+.40"
+    # x86 nodes match eno+ (primary VLAN 30 NIC); arm64 DGX Sparks override
+    # devices to "enP7s7.30" via CiliumNodeConfig/arm64-gpu-workers.
+    devices: "eno+"
     dashboards:
       enabled: true
       annotations:
@@ -69,7 +69,7 @@ spec:
     kubeProxyReplacement: true
     kubeProxyReplacementHealthzBindAddr: 0.0.0.0:10256
     l2announcements:
-      enabled: true
+      enabled: false
     loadBalancer:
       algorithm: maglev
       mode: "snat"
