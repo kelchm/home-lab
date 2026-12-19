@@ -139,28 +139,30 @@ Flux does not apply `talos/`. Confirm the `kubernetesVersion` change in `talos/t
    .agents/skills/talos-rollout/scripts/preflight.sh
    ```
 
-2. Save an off-cluster etcd snapshot to a local path outside the repository and verify it at that path before modifying the control plane:
+2. For any minor or major Kubernetes upgrade (skip for patch bumps), verify no workload or manifest uses an API removed in the target release and preview the upgrade plan before taking the snapshot: query `max_over_time(apiserver_requested_deprecated_apis{removed_release!=""}[30d])` in VictoriaMetrics, check the target Kubernetes release's removed APIs against the rendered cluster manifests (and `kubeconform` schemas for the target version), and run `(cd talos && ../scripts/talos/run-gencommand.sh upgrade-k8s --extra-flags "--to '$(yq .kubernetesVersion talenv.yaml)' --dry-run")`. Do not proceed until every API removed in the target release has zero active consumers.
+
+3. Save an off-cluster etcd snapshot to a local path outside the repository and verify it at that path before modifying the control plane:
 
    ```bash
    talosctl -n <healthy-control-plane-ip> etcd snapshot <snapshot-path>
    ```
 
-3. Run the Kubernetes upgrade:
+4. Run the Kubernetes upgrade:
 
    ```bash
    task talos:upgrade-k8s
    ```
 
-4. Verify node versions, control-plane pods on all three control-plane nodes, cluster health, and Cilium policy enforcement:
+5. Verify node versions, control-plane pods and images on all three control-plane nodes, cluster health, and Cilium policy enforcement:
 
    ```bash
    kubectl get nodes -o wide
-   kubectl -n kube-system get pods -l tier=control-plane -o wide
+   kubectl -n kube-system get pods -l tier=control-plane -o custom-columns='NAME:.metadata.name,READY:.status.containerStatuses[*].ready,STATUS:.status.phase,NODE:.spec.nodeName,IMAGE:.status.containerStatuses[*].image'
    .agents/skills/talos-rollout/scripts/preflight.sh
    .agents/skills/talos-rollout/scripts/policy-enforcement.sh
    ```
 
-   Confirm every node reports the target `kubernetesVersion`, every control-plane pod (`kube-apiserver`, `kube-controller-manager`, `kube-scheduler` on `k8s-prod-1`–`k8s-prod-3`) is Running and Ready on the target image, `preflight.sh` passes, and `policy-enforcement.sh` reports zero unenforced or `PENDING` endpoints. Stop and investigate any failure before continuing other maintenance.
+   Confirm every node reports the target `kubernetesVersion`, every control-plane pod (`kube-apiserver`, `kube-controller-manager`, `kube-scheduler` on `k8s-prod-1`–`k8s-prod-3`) reports `READY=true`, `STATUS=Running`, and the target `IMAGE` tag, `preflight.sh` passes, and `policy-enforcement.sh` reports zero unenforced or `PENDING` endpoints. Stop and investigate any failure before continuing other maintenance.
 
 ## Recover safely
 
