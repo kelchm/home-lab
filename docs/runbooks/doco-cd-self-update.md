@@ -1,6 +1,6 @@
 # doco-cd self-update
 
-The definitions enable native self-update on the three PVE nodes, two Sparks, and Athena. After the one-time migration below, merging a doco-cd image or configuration change to `main` deploys it like another declared project. Images stay pinned by tag and digest.
+The definitions enable native self-update on the three PVE nodes and Athena. (Both DGX Sparks retired `doco-cd` when migrating to Talos Linux on 2026-12-16, [#1722](https://github.com/kelchm/home-lab/issues/1722).) After the one-time migration below, merging a doco-cd image or configuration change to `main` deploys it like another declared project. Images stay pinned by tag and digest.
 
 Verified:
 
@@ -23,11 +23,7 @@ This strategy fits the fixed container name, published ports, and PVE host netwo
 | pve-sbx-1 | `kelchm@10.32.20.21` | `proxmox/monitoring/.doco-cd.yml` | `/opt/doco-cd` |
 | pve-sbx-2 | `kelchm@10.32.20.22` | Same as pve-sbx-1 | `/opt/doco-cd` |
 | pve-sbx-3 | `kelchm@10.32.20.23` | Same as pve-sbx-1 | `/opt/doco-cd` |
-| spark-1 | `kelchm@10.32.21.31` | `sparks/monitoring/.doco-cd.spark-1.yml` | `/opt/doco-cd` |
-| spark-2 | `kelchm@10.32.21.32` | `sparks/monitoring/.doco-cd.spark-2.yml` | `/opt/doco-cd` |
 | Athena | `kelchm@10.32.20.5` | `synology/.doco-cd.yml` | `/volume1/docker/doco-cd` |
-
-Both Sparks use the same Compose file and poll the shared monitoring configuration plus their own host target. Each self target sets `environment.SPARK_HOST` to its host name; native interpolation supplies the host-specific poll during takeover and later updates. Manual applies supply the same value on the command line. The variable is required, with no default or host `.env` file. The `spark-1` target still deploys both sparkDash and doco-cd.
 
 ## Bootstrap or migrate
 
@@ -38,15 +34,13 @@ In 0.125.1, a failed first takeover can repeat: the manually started predecessor
 The edit has different scope on each platform:
 
 - PVE: remove the self document from `proxmox/monitoring/.doco-cd.yml`, retaining `monitoring`. This pauses self-updates on **all three PVE nodes**, including already-migrated nodes; their running deployers remain in place.
-- `spark-1`: remove the self document from `sparks/monitoring/.doco-cd.spark-1.yml`, retaining `sparkdash` and the existing poll configuration.
 - Athena: remove the self document from `synology/.doco-cd.yml`, retaining every workload document.
-- `spark-2`: its `sparks/monitoring/.doco-cd.spark-2.yml` contains only the self document, so remove that file temporarily. The dedicated `spark-2` poll will report a missing target until it is restored; the separate shared monitoring poll continues. Do not leave an empty target file, which 0.125.1 also rejects.
 
-Restore the removed self document or file after correcting the definition and completing recovery, then repeat takeover checks on affected instances. Do not remove the shared PVE, `spark-1`, or Athena target file, or drop their polls to stop a self-update loop.
+Restore the removed self document after correcting the definition and completing recovery, then repeat takeover checks on affected instances. Do not remove the shared PVE or Athena target file, or drop their polls to stop a self-update loop.
 
-Repeated refusals can raise `NodeDeployFailing` on PVE and the Sparks while migration or a recovery override is pending. Diagnose the refused self target rather than changing collector containers; finish the migration or fix the self definition. Athena is not covered by that host alert rule.
+Repeated refusals can raise `NodeDeployFailing` on PVE while migration or a recovery override is pending. Diagnose the refused self target rather than changing collector containers; finish the migration or fix the self definition. Athena is not covered by that host alert rule.
 
-Record the baseline before applying: doco-cd's image and health, recent logs, and workload container IDs, images, start times, restart counts, and deployment revisions. For PVE and the Sparks, substitute the address above:
+Record the baseline before applying: doco-cd's image and health, recent logs, and workload container IDs, images, start times, restart counts, and deployment revisions. For PVE, substitute the address above:
 
 ```sh
 ssh kelchm@HOST 'sudo -n docker inspect --format "{{.Config.Image}} {{json .State.Health}}" doco-cd; sudo -n docker logs --tail 20 doco-cd; sudo -n docker ps -a --no-trunc'
@@ -55,10 +49,9 @@ ssh kelchm@HOST 'sudo -n docker ps -aq | xargs sudo -n docker inspect --format "
 
 Use `/usr/local/bin/docker` on Athena. Do not include environment variables or secret contents in receipts.
 
-On the Sparks and Athena, also record the host Compose version and labels of the existing `doco-cd_default` network before applying:
+On Athena, also record the host Compose version and labels of the existing `doco-cd_default` network before applying:
 
 ```sh
-ssh kelchm@HOST 'sudo -n docker compose version; sudo -n docker network inspect --format "{{.Name}} {{json .Labels}}" doco-cd_default'
 ssh kelchm@10.32.20.5 'sudo -n /usr/local/bin/docker-compose version; sudo -n /usr/local/bin/docker network inspect --format "{{.Name}} {{json .Labels}}" doco-cd_default'
 ```
 
@@ -71,15 +64,6 @@ scp proxmox/platform/doco-cd/compose.yaml kelchm@HOST:/tmp/doco-cd.yaml
 ssh kelchm@HOST 'set -e; sudo -n install -D -m 0644 /tmp/doco-cd.yaml /opt/doco-cd/compose.yaml; cd /opt/doco-cd; sudo -n docker compose up -d'
 ```
 
-For either Spark, substitute its address for `HOST` and `spark-1` or `spark-2` for `SPARK_NAME`:
-
-```sh
-scp sparks/platform/doco-cd/compose.yaml kelchm@HOST:/tmp/doco-cd.yaml
-ssh kelchm@HOST 'set -e; sudo -n install -D -m 0644 /tmp/doco-cd.yaml /opt/doco-cd/compose.yaml; cd /opt/doco-cd; sudo -n env SPARK_HOST=SPARK_NAME docker compose -f compose.yaml up -d'
-```
-
-Always name `compose.yaml` explicitly on a Spark. This ignores older bootstrap override files still on the host. No host identity file is created; Git's self target supplies the identity for native updates.
-
 For Athena, use [Bootstrap or migrate](../../synology/platform/doco-cd/README.md#bootstrap-or-migrate). Confirm that the data directory, age-key file, and Docker socket already exist; DSM refuses missing bind sources. Preserve existing state and the key.
 
 The manual apply enables self-update. Allow the first repository poll to take over the stack from Git. The applier will recreate doco-cd even when its image is unchanged. Use `up -d` here: `up --wait` can fail with `No such container` when takeover replaces the container that host Compose is waiting on. Capture the manually applied predecessor's logs during takeover, including `self-update: strategy selected` and its `reasons`, before it is removed; attach `sudo -n docker logs --follow --timestamps doco-cd` immediately after the apply and retain the output (on Athena, use `sudo -n /usr/local/bin/docker logs --follow --timestamps doco-cd`). Verify the final container after handover; the manual apply's first healthy result alone does not prove takeover.
@@ -90,8 +74,8 @@ On each migrated host, verify:
 
 - The final container runs the image pinned on `main`, `/healthcheck` exits 0, and Docker reports `healthy` with no failing streak.
 - Its labels include `cd.doco.deployment.name=doco-cd` and the migration revision in `cd.doco.deployment.target.sha`, proving takeover from Git.
-- Retain the takeover strategy and reasons from the predecessor log. `a project network must be recreated` identifies the unrehearsed network-recreation path; on Sparks/Athena, compare the final network labels with the baseline and confirm helper completion.
-- Logs show `self-update finalised` followed by at least two successful completed polls. An initial poll can finish before handover finalization, so count only later polls. On each Spark, both the shared and host-specific polls must pass twice after finalization.
+- Retain the takeover strategy and reasons from the predecessor log. `a project network must be recreated` identifies the unrehearsed network-recreation path; on Athena, compare the final network labels with the baseline and confirm helper completion.
+- Logs show `self-update finalised` followed by at least two successful completed polls. An initial poll can finish before handover finalization, so count only later polls.
 - Workload IDs, images, start times, restart counts, and revision labels match the baseline when their Git definitions have not changed. Completed one-shot services retain their prior state.
 - The temporary helper has finished, one deployer remains running, and no open handover record remains (see [Recovery](#recovery)).
 
@@ -100,14 +84,6 @@ ssh kelchm@HOST 'sudo -n docker inspect --format "{{.Config.Image}} {{json .Stat
 ```
 
 Use `/usr/local/bin/docker` on Athena. Warnings about undecryptable secrets outside the host's scope are expected; check severity and the final job result. A newer-release notification does not change the pin.
-
-After `spark-1` passes the takeover checks above, archive its legacy `/opt/doco-cd/compose.override.yaml` poll override so a later apply without `-f` cannot silently load it. Inspect the file first and confirm it is the old `spark-1` poll override; stop if it contains other local changes. Keep the archive for rollback; numbered backups preserve any earlier archive.
-
-```sh
-ssh kelchm@10.32.21.31 'set -e; cd /opt/doco-cd; if [ -f compose.override.yaml ]; then sudo -n mv --backup=numbered compose.override.yaml compose.override.yaml.pre-self-update; fi'
-```
-
-Continue to use the explicit Compose files and required `SPARK_HOST` when applying manually. Archiving the legacy override does not change the running container.
 
 After migration, a normal Renovate image PR triggers self-update. Read its release notes and verify handover. A version change can replace the deployer twice on each host, as in the 0.125.1 to 0.129.0 update; a third replacement on the same host at the same commit is a loop, so check container start times as well as health. The local Compose copies are for bootstrap/recovery and are not rewritten by doco-cd; refresh them from a known-good Git revision before a later manual apply. Git and the running container's labels are authoritative.
 
@@ -121,7 +97,7 @@ A failed self-update should restore the predecessor automatically. Capture logs 
 
 Manual recovery is only appropriate after native recovery has completed and no open handover journal remains. A newly created container can be classified as the successor of an open record and finalize it, even with self-update disabled. Manual interruption of such a record has not been rehearsed here: if a helper is stuck or a record remains open, preserve the evidence and diagnose native recovery before replacing containers. Do not delete the journal to bypass this gate.
 
-The journal directory is `/var/lib/doco-cd/self-update` on PVE/Sparks and `/volume1/docker/doco-cd/data/self-update` on Athena. Open records are the per-handover JSON files; `poison.json`, snapshots, and quarantined files are not open records. Confirm helper state with `docker ps -a --filter label=cd.doco.self.stack=doco-cd`, and inspect record state without exposing snapshot environment variables.
+The journal directory is `/var/lib/doco-cd/self-update` on PVE and `/volume1/docker/doco-cd/data/self-update` on Athena. Open records are the per-handover JSON files; `poison.json`, snapshots, and quarantined files are not open records. Confirm helper state with `docker ps -a --filter label=cd.doco.self.stack=doco-cd`, and inspect record state without exposing snapshot environment variables.
 
 ```sh
 ssh kelchm@HOST 'sudo -n ls -A /var/lib/doco-cd/self-update'
@@ -130,7 +106,7 @@ ssh kelchm@10.32.20.5 'sudo -n ls -A /volume1/docker/doco-cd/data/self-update'
 
 Any non-hidden `*.json` other than `poison.json` or `*.snapshot.json` is an open record, even if its state says `failed` or `rolled_back`. `*.json.corrupt` files are quarantined. An absent directory means no journal has been created; any other listing error needs investigation before proceeding.
 
-When there is no open handover, stage a known-good base as `compose.yaml` in the local bootstrap directory. On a Spark, supply its `SPARK_HOST` value when applying. Save this separate recovery override as `compose.recovery.yaml` while repairing `main`:
+When there is no open handover, stage a known-good base as `compose.yaml` in the local bootstrap directory. Save this separate recovery override as `compose.recovery.yaml` while repairing `main`:
 
 ```yaml
 services:
@@ -144,8 +120,6 @@ With no active helper or open handover, stop doco-cd and apply the explicit file
 ```sh
 # PVE, after staging known-good files in /opt/doco-cd:
 ssh kelchm@HOST 'set -e; if sudo -n docker inspect doco-cd >/dev/null 2>&1; then sudo -n docker stop doco-cd; fi; cd /opt/doco-cd; sudo -n docker compose -f compose.yaml -f compose.recovery.yaml up -d --wait --wait-timeout 180'
-# Either Spark, substituting its address and SPARK_NAME (spark-1 or spark-2):
-ssh kelchm@HOST 'set -e; if sudo -n docker inspect doco-cd >/dev/null 2>&1; then sudo -n docker stop doco-cd; fi; cd /opt/doco-cd; sudo -n env SPARK_HOST=SPARK_NAME docker compose -f compose.yaml -f compose.recovery.yaml up -d --wait --wait-timeout 180'
 # Athena, after staging known-good files in /volume1/docker/doco-cd:
 ssh kelchm@10.32.20.5 'set -e; if sudo -n /usr/local/bin/docker inspect doco-cd >/dev/null 2>&1; then sudo -n /usr/local/bin/docker stop doco-cd; fi; cd /volume1/docker/doco-cd; sudo -n /usr/local/bin/docker-compose -f compose.yaml -f compose.recovery.yaml up -d --wait'
 ```
