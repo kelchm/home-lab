@@ -70,6 +70,9 @@ spec:
                   failureThreshold: 3
               readiness: *probes
             securityContext:
+              # readOnlyRootFilesystem: true is intentionally omitted: upstream Averyy/pcbparts-mcp opens
+              # bundled /app/data/components.db (~1.1 GB) with PRAGMA journal_mode=WAL, needing writable
+              # -wal/-shm sidecars in /app/data (emptyDir copy per start rejected; revisit on RO/immutable DB mode).
               allowPrivilegeEscalation: false
               capabilities: { drop: ["ALL"] }
             resources:
