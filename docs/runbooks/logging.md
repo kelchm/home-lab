@@ -1,6 +1,6 @@
 # Logging
 
-Kubernetes application and control-plane container stdout/stderr is collected into VictoriaLogs, which is the only log backend. Fluent Bit runs on every node, enriches each record from the Kubernetes API, maps it onto the OpenTelemetry log data model and sends it to VictoriaLogs over OTLP; see [Log schema](#log-schema). Fluent Bit also receives each Talos node's service and kernel logs, and syslog from the UniFi console and its devices, and stores them in the same schema; see [Talos node logs](#talos-node-logs) and [UniFi console logs](#unifi-console-logs). A separate Fluent Bit collector stores Kubernetes events; see [Kubernetes events](#kubernetes-events). The PVE nodes, Sparks and NAS send their journals through the host ingest endpoint; see [Host logs](#host-logs). The [schema and collector evaluation](../evaluations/log-schema-and-collector.md) records why the schema and collector look the way they do.
+Kubernetes application and control-plane container stdout/stderr is collected into VictoriaLogs, which is the only log backend. Fluent Bit runs on every node, enriches each record from the Kubernetes API, maps it onto the OpenTelemetry log data model and sends it to VictoriaLogs over OTLP; see [Log schema](#log-schema). Fluent Bit also receives each Talos node's service and kernel logs, and syslog from the UniFi console and its devices, and stores them in the same schema; see [Talos node logs](#talos-node-logs) and [UniFi console logs](#unifi-console-logs). A separate Fluent Bit collector stores Kubernetes events; see [Kubernetes events](#kubernetes-events). The PVE nodes, Pis and NAS send their journals through the host ingest endpoint; see [Host logs](#host-logs) (both DGX Sparks cut over to Talos Linux on 2026-12-16 and ship their kernel, service and container logs through the in-cluster Fluent Bit DaemonSet). The [schema and collector evaluation](../evaluations/log-schema-and-collector.md) records why the schema and collector look the way they do.
 
 Collection covers kubelet-managed container logs, including init containers, native sidecars and static control-plane pods. Talos service and kernel logs are a separate source with their own gaps; see [Delivery and gaps](#delivery-and-gaps). Application files outside stdout/stderr are not collected. Quiet or empty containers do not establish a collection failure: compare Kubernetes inventory, node log files and stored records before declaring a source missing.
 
@@ -313,7 +313,7 @@ Each PVE node, Pi and the NAS sends its systemd journal, kernel messages include
 
 Each Pi runs the same configuration as a NixOS `fluent-bit` service from rpi-nixos's [`modules/profiles/logs`](https://github.com/kelchm/rpi-nixos/tree/main/modules/profiles/logs), with the same `host.lua` byte for byte, so a change to the mapping needs the same change there. A Pi keeps its journal in RAM (`/run/log/journal`, at most 16 MB), so its collector keeps its cursor and a 16 MiB buffer in RAM as well.
 
-Docker puts a container's output in the journal only when the container uses the `journald` log driver. On the PVE nodes, the [`monitoring`](../../proxmox/monitoring/compose.yaml) and [`doco-cd`](../../proxmox/platform/doco-cd/compose.yaml) Compose files select it for every container except `fluent-bit`, so their output is meant to reach VictoriaLogs with the rest of the journal, under a `service.name` such as `doco-cd` or `monitoring-vmagent-1`. `docker logs` still works, and journald's own limits bound the size: Docker rejects `max-size` and `max-file` with this driver. Delivery from the live nodes has not been verified yet; [#914](https://github.com/kelchm/home-lab/issues/914) tracks it.
+Docker puts a container's output in the journal only when the container uses the `journald` log driver. On the PVE nodes, the [`monitoring`](../../proxmox/monitoring/compose.yaml) and [`doco-cd`](../../proxmox/platform/doco-cd/compose.yaml) Compose files select it for every container except `fluent-bit`, so their output reaches VictoriaLogs with the rest of the journal, under a `service.name` such as `doco-cd` or `monitoring-vmagent-1`. `docker logs` still works, and journald's own limits bound the size: Docker rejects `max-size` and `max-file` with this driver. Live delivery from `pve-sbx-1`, `pve-sbx-2` and `pve-sbx-3` was verified on 2026-12-19 and 2026-12-20 ([#914](https://github.com/kelchm/home-lab/issues/914)): `doco-cd`, `monitoring-node-exporter-1`, `monitoring-smartctl-exporter-1` and `monitoring-vmagent-1` arrive under `service.namespace=pve` with zero `fluent-bit` feedback loop and zero dropped records.
 
 `fluent-bit` stays on `json-file`, capped at three 10 MB files, because it reads the journal: during an endpoint outage it could collect its own delivery errors, fail to send them, and log more. Read its output with `docker logs monitoring-fluent-bit-1` on the node. Containers on the NAS don't use `journald`, so their output stays in `docker logs`.
 
@@ -323,7 +323,7 @@ The mapping is [`host.lua`](../../proxmox/monitoring/logs/host.lua). The `pipeli
 
 | Field | Content |
 | --- | --- |
-| `host.name`, `service.namespace` | The host (`pve-sbx-1`, `spark-2`, `nas`, `ups-office`) and its platform (`pve`, `spark`, `synology`, `pi`), from its token: the same values as its metrics' `instance` and `platform`. `host.name` is a stream field. |
+| `host.name`, `service.namespace` | The host (`pve-sbx-1`, `nas`, `ups-office`) and its platform (`pve`, `synology`, `pi`, plus historical `spark` rows from before the Talos cutover), from its token: the same values as its metrics' `instance` and `platform`. `host.name` is a stream field. |
 | `service.name` | `kernel` for kernel messages; a service's systemd unit without `.service`, such as `pveproxy`, `ssh` or `docker`; otherwise the syslog identifier or program, such as `sudo` in a login session; or a container's name for a container on the `journald` driver. Stream field. |
 | `severity_number`, `severity_text` | The journal priority, mapped as for [UniFi syslog](#fields): `err` 17, `warning` 13, `info` 9. Container lines have none (0), because Docker's driver writes stdout as `info` and stderr as `err` whatever the line says. |
 | `_msg` | The journal's `MESSAGE`. An entry that repeats `MESSAGE` keeps every value, one per line, and a NUL byte in a binary message is written as `\0`, because OTLP strings end at one. |
@@ -347,7 +347,7 @@ The mapping is [`host.lua`](../../proxmox/monitoring/logs/host.lua). The `pipeli
 
 ### PVE task logs
 
-The journal has only a task's start and end; a task's output is in its own file under `/var/log/pve/tasks/`. [`proxmox/monitoring/task-logs/`](../../proxmox/monitoring/task-logs/) adds a `tail` input for those files to the node's collector. It includes the shared configuration unchanged, so the journal input, the Sparks and the Pis are untouched, and sends through the same token and log route with an output and 256 MiB buffer of its own.
+The journal has only a task's start and end; a task's output is in its own file under `/var/log/pve/tasks/`. [`proxmox/monitoring/task-logs/`](../../proxmox/monitoring/task-logs/) adds a `tail` input for those files to the node's collector. It includes the shared configuration unchanged, so the journal input, Athena and the Pis are untouched, and sends through the same token and log route with an output and 256 MiB buffer of its own.
 
 - **Files:** each task writes `<last hex digit of its start time>/UPID:...`. The input reads only that shape, so `index`, `active` and `.active.lock` beside those directories are left out.
 - **Access:** task files are `www-data:root 0640` under `root:root 0755` directories, so the collector reads them through its root group, with no capability or host change. A task file in another group, none of 166 on pve-sbx-3 on October 30, 2026, stays unread, and `docker logs` shows `cannot open` at every scan until it ages out.
@@ -397,7 +397,7 @@ Structured fields extracted from TensorFold request, thermal-guard, and disk-cac
 | `inference.disk_cache.tokens`, `inference.disk_cache.mib`, `inference.disk_cache.ms` | Token count, state size in MiB and latency in ms from native Zig `imprint:` disk-cache read/write lines (`tokens` and `error.type` on `TF_IMPRINT_VERIFY=1` read-back verification failures). |
 | `http.request.method`, `url.path`, `http.response.status_code` | From the Zig server's line for each HTTP request. A successful request for `/metrics`, `/v1/metrics`, `/health`, `/stats` or `/v1/load` is dropped, since the metrics already show polling. |
 | `_msg` | The line as the engine printed it. |
-| `_time` | When Docker read the line, to the millisecond. Leading UTC timestamps emitted under native Zig `TENSORFOLD_LOG_TIME=1` are stripped before matching while `_msg` keeps the original line. |
+| `_time` | When the container runtime recorded the line, to the millisecond. Leading UTC timestamps emitted under native Zig `TENSORFOLD_LOG_TIME=1` are stripped before matching while `_msg` keeps the original line. |
 
 Which timings a recipe has depends on its engine:
 
@@ -411,7 +411,7 @@ All other lines, such as model loading, `prompt cache:` summaries and tracebacks
 
 ### Athena journal
 
-Athena's `fluent-bit` runs in the [`monitoring`](../../synology/monitoring/) project, with the pipeline, mapping and image a PVE node or Spark runs, and reads only the journal. DSM's text logs repeat it, because syslog-ng reads `systemd-journal()`, so nothing tails `/var/log`. Direct package logs and Docker's `json-file` output stay out. It is one container of at most 128 MiB, a buffer of at most 256 MiB on `/volume1` and no new token or account. The journal held about 8 MiB and 63 minutes on October 30, 2026, so it sends at most about 180 MiB a day before VictoriaLogs compresses it.
+Athena's `fluent-bit` runs in the [`monitoring`](../../synology/monitoring/) project, with the same pipeline, mapping and image a PVE node runs, and reads only the journal. DSM's text logs repeat it, because syslog-ng reads `systemd-journal()`, so nothing tails `/var/log`. Direct package logs and Docker's `json-file` output stay out. It is one container of at most 128 MiB, a buffer of at most 256 MiB on `/volume1` and no new token or account. The journal held about 8 MiB and 63 minutes on October 30, 2026, so it sends at most about 180 MiB a day before VictoriaLogs compresses it.
 
 - **Configuration:** `publish` copies `fluent-bit.yaml` and `host.lua` into `/volume1/docker/monitoring/config`, and the collector starts only after `publish` succeeds. doco-cd's checkouts can't be mounted by a long-running service; see the [project contract](../../synology/README.md#project-contract).
 - **Access:** it runs as UID 0 and GID 19, DSM's `log` group, with no capabilities. It reads the root-only token as owner, and the journal as owner or through the group. Host files are not changed.
@@ -457,13 +457,13 @@ On Home, **Logs from** on a machine in the PVE, Spark, Athena or devices tab's *
 Host records carry no Kubernetes namespace, so filter on `host.name` or `service.namespace`. Explore and VMUI take LogsQL such as:
 
 - One host's services: `host.name:=pve-sbx-1 | stats by (service.name) count()`
-- Kernel warnings and worse on the Sparks: `service.namespace:=spark service.name:=kernel severity_number:>=13`
-- GPU Xid errors on a Spark: `service.namespace:=spark service.name:=kernel "Xid"`
-- GPU memory failures on a Spark: `service.namespace:=spark service.name:=kernel "NV_ERR_NO_MEMORY"`
+- Kernel warnings and worse on the Sparks (Talos): `service.namespace:=talos k8s.node.name:~"^k8s-prod-spark-" service.name:=kernel severity_number:>=13` (use `service.namespace:=spark` for pre-cutover DGX OS history)
+- GPU Xid errors on a Spark: `service.namespace:=talos k8s.node.name:~"^k8s-prod-spark-" service.name:=kernel "Xid"`
+- GPU memory failures on a Spark: `service.namespace:=talos k8s.node.name:~"^k8s-prod-spark-" service.name:=kernel "NV_ERR_NO_MEMORY"`
 - Undervoltage on the Pis: `service.namespace:=pi service.name:=kernel "Undervoltage"`
 - AirPlay sessions on the streamer, each start, stop and its playing time: `host.name:=streamer-basement-workbench service.name:=shairport-sync "Connection"`
-- SSH logins: `service.namespace:in(pve, spark, synology, pi) "Accepted"`
-- Errors on every host: `service.namespace:in(pve, spark, synology, pi) severity_number:>=17`
+- SSH logins: `service.namespace:in(pve, synology, pi) "Accepted"`
+- Errors on every host: `service.namespace:in(pve, synology, pi) severity_number:>=17`
 - Failed PVE tasks: `service.name:=pve-task "TASK ERROR"`
 - A whole task, from a UPID in the journal or a line above: `pve.task.upid:="UPID:..."`
 - Requests per recipe: `service.name:=inference event.name:=inference.request.done | stats by (inference.recipe) count()`
@@ -472,11 +472,11 @@ Host records carry no Kubernetes namespace, so filter on `host.name` or `service
 - How requests ended: `service.name:=inference inference.finish:* | stats by (inference.finish) count()`
 - Failed and refused requests: `service.name:=inference inference.finish:in(error, refused)`
 
-`python3 scripts/logging/test-host-logs.py` runs the host configuration on the machine's own journal and checks what a pinned VictoriaLogs stores: a syslog line at two levels, a container's stdout and stderr through the `journald` driver, a kernel message, and a client header that tries to rename the host. It also checks that every host's log route stamps the identity its metrics route does, and runs the [task log](#pve-task-logs) overlay on synthetic task files through a first start with old history and index files, a running task with a half-written line, a restart, a reused inode, a silent task that resumes and an overlong line, checking that each record is stored once. It sends each engine's request lines through the [inference overlay](#spark-inference-logs) with Docker's `fluentd` driver and the adapter's own options, and checks the fields each is read into; `python3 scripts/logging/test-host-logs.py inference` runs that part alone on any Docker daemon. It needs a Docker daemon that logs to journald, such as a GitHub runner or an existing Colima VM (`DOCKER_CONTEXT=<context>`). Reuse an existing Colima context rather than creating a dedicated profile; if a disposable profile is ever created, delete it with `colima delete -p <profile> --data` so its Lima `datadisk` is not orphaned. CI runs it with the host monitoring checks. It ends with the [NAS journal test](#athena-journal), which `python3 scripts/logging/test-host-logs.py nas` runs alone on any Docker daemon.
+`python3 scripts/logging/test-host-logs.py` runs the host configuration on the machine's own journal and checks what a pinned VictoriaLogs stores: a syslog line at two levels, a container's stdout and stderr through the `journald` driver, a kernel message, and a client header that tries to rename the host. It also checks that every host's log route stamps the identity its metrics route does, and runs the [task log](#pve-task-logs) overlay on synthetic task files through a first start with old history and index files, a running task with a half-written line, a restart, a reused inode, a silent task that resumes and an overlong line, checking that each record is stored once. It needs a Docker daemon that logs to journald, such as a GitHub runner or an existing Colima VM (`DOCKER_CONTEXT=<context>`). Reuse an existing Colima context rather than creating a dedicated profile; if a disposable profile is ever created, delete it with `colima delete -p <profile> --data` so its Lima `datadisk` is not orphaned. CI runs it with the host monitoring checks. It ends with the [NAS journal test](#athena-journal), which `python3 scripts/logging/test-host-logs.py nas` runs alone on any Docker daemon. ([Spark inference log](#spark-inference-logs) normalization lives in the in-cluster Fluent Bit pipeline and is tested by `python3 scripts/logging/test-fluent-bit.py`.)
 
 ### Verify a host
 
-After a deploy, on each host: `up{job=~"(pve|spark|synology|pi)-fluent-bit"}` is 1, `fluentbit_output_retries_total` stays flat, `host.name:=<host> | stats by (service.name) count()` lists services written since it started, and `host.name:=<host> (pipeline.normalize_error:* OR pipeline.severity_unmapped:*)` is empty.
+After a deploy, on each host: `up{job=~"(pve|synology|pi)-fluent-bit"}` is 1, `fluentbit_output_retries_total` stays flat, `host.name:=<host> | stats by (service.name) count()` lists services written since it started, and `host.name:=<host> (pipeline.normalize_error:* OR pipeline.severity_unmapped:*)` is empty.
 
 ## Source inventory
 
@@ -519,9 +519,9 @@ For `KanidmSignInsRejected`, `{k8s.namespace.name="identity", service.name="kani
 
 The ADS-B receiver's `ADSBReceiverStalling` and `ADSBFeedSilent` are `info`; see [ADS-B](host-monitoring.md#ads-b).
 
-`NodeGPUMemoryExhausted` warns when a Spark's kernel logs `NV_ERR_NO_MEMORY` in the last 15 minutes, because the engine may report nothing. None were stored in the 30 days to October 31, 2026. Other pairs have logged one or two isolated lines with no harm; repeats mean the engine is failing. List them with `service.namespace:=spark service.name:=kernel "NV_ERR_NO_MEMORY"`.
+`NodeGPUMemoryExhausted` warns when a Spark's kernel logs `NV_ERR_NO_MEMORY` in the last 15 minutes, because the engine may report nothing. None were stored in the 30 days to October 31, 2026. Other pairs have logged one or two isolated lines with no harm; repeats mean the engine is failing. List them with `service.namespace:=talos k8s.node.name:~"^k8s-prod-spark-" service.name:=kernel "NV_ERR_NO_MEMORY"` (or `service.namespace:=spark` for pre-cutover DGX OS history).
 
-`InferenceDiskCacheVerifyFailed` warns when native Zig TensorFold logs an `imprint verify:` read-back mismatch or failure (`event.name:=inference.disk_cache.verify_failed`) in the last 15 minutes while `--learn-conversations` is active. List them with `service.namespace:=spark service.name:=inference event.name:=inference.disk_cache.verify_failed`.
+`InferenceDiskCacheVerifyFailed` warns when native Zig TensorFold logs an `imprint verify:` read-back mismatch or failure (`event.name:=inference.disk_cache.verify_failed`) in the last 15 minutes while `--learn-conversations` is active. List them with `k8s.namespace.name:=inference service.name:=inference event.name:=inference.disk_cache.verify_failed` (or `service.namespace:=spark` for pre-cutover DGX OS history).
 
 To add a log alert, put a VMRule labelled `alerting.home.kelch.io/datasource: victorialogs` in the VictoriaLogs app, which `vmalert-victoria-logs` reads, using `type: vlogs`, a `_time` window in the expression, a stream filter on `service.name` and `k8s.namespace.name`, `k8s.cluster.name:=k8s-prod` and the group label `cluster: k8s-prod`. Rename dotted fields in the result (`| rename k8s.pod.name as pod`), because alert labels cannot contain dots. Add cases to [logsql-rules-fixtures.json](../../scripts/logging/logsql-rules-fixtures.json): `python3 scripts/logging/test-logsql-rules.py`, run in CI by `scripts/ci/validate-logging.sh`, fails when a rule has no cases. It has vmalert parse the rules, evaluates each expression in VictoriaLogs at each case's time less vmalert's 30-second evaluation delay and checks the result labels, the values and the labels the annotations use. It does not exercise `for`, so express persistence in the expression, as `KanidmReplicationFailing` counts minutes with errors.
 

@@ -1202,7 +1202,7 @@ tests:
           severity: warning
         exp_annotations:
           summary: spark-1 has 1.5GiB of memory available
-          description: 'Available memory on spark-1 has been under the 2 GiB stop line for ten minutes, and GPU allocations share it. The engine is likely holding memory it will not return. Finish what is running, then restart the model with the clean stop in sparks/inference/k8s/README.md (or sparks/inference/sparkrun/README.md on legacy DGX OS), which keeps its prompt states.'
+          description: 'Available memory on spark-1 has been under the 2 GiB stop line for ten minutes, and GPU allocations share it. The engine is likely holding memory it will not return. Finish what is running, then restart the model with the clean stop in sparks/inference/k8s/README.md, which keeps its prompt states.'
 
   - name: A dip under 2 GiB that recovers within ten minutes stays quiet
     interval: 1m
@@ -1236,7 +1236,7 @@ tests:
           severity: critical
         exp_annotations:
           summary: spark-1 is nearly out of memory, with 1GiB available
-          description: 'Available memory on spark-1 has been under 1.25 GiB for two minutes. Restart the model now, with the clean stop in sparks/inference/k8s/README.md (or sparks/inference/sparkrun/README.md on legacy DGX OS) if the engine still answers, before an allocation fails or the Spark freezes.'
+          description: 'Available memory on spark-1 has been under 1.25 GiB for two minutes. Restart the model now, with the clean stop in sparks/inference/k8s/README.md if the engine still answers, before an allocation fails or the Spark freezes.'
 
   - name: A Talos Spark on node-exporter fires Spark memory and board temperature alerts while x86 nodes stay quiet
     interval: 1m
@@ -1261,7 +1261,7 @@ tests:
           severity: critical
         exp_annotations:
           summary: k8s-prod-spark-1 is nearly out of memory, with 1GiB available
-          description: 'Available memory on k8s-prod-spark-1 has been under 1.25 GiB for two minutes. Restart the model now, with the clean stop in sparks/inference/k8s/README.md (or sparks/inference/sparkrun/README.md on legacy DGX OS) if the engine still answers, before an allocation fails or the Spark freezes.'
+          description: 'Available memory on k8s-prod-spark-1 has been under 1.25 GiB for two minutes. Restart the model now, with the clean stop in sparks/inference/k8s/README.md if the engine still answers, before an allocation fails or the Spark freezes.'
     - eval_time: 16m
       alertname: NodeMemoryAvailableLow
       exp_alerts:
@@ -1273,7 +1273,7 @@ tests:
           severity: warning
         exp_annotations:
           summary: k8s-prod-spark-1 has 1GiB of memory available
-          description: 'Available memory on k8s-prod-spark-1 has been under the 2 GiB stop line for ten minutes, and GPU allocations share it. The engine is likely holding memory it will not return. Finish what is running, then restart the model with the clean stop in sparks/inference/k8s/README.md (or sparks/inference/sparkrun/README.md on legacy DGX OS), which keeps its prompt states.'
+          description: 'Available memory on k8s-prod-spark-1 has been under the 2 GiB stop line for ten minutes, and GPU allocations share it. The engine is likely holding memory it will not return. Finish what is running, then restart the model with the clean stop in sparks/inference/k8s/README.md, which keeps its prompt states.'
     - eval_time: 6m
       alertname: NodeBoardTemperatureCritical
       exp_alerts:

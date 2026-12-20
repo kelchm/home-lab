@@ -24,7 +24,7 @@ Renovate may open PRs at any time; they arrive whenever the hosted bot processes
 | Path | On merge |
 | --- | --- |
 | `kubernetes/` | Flux applies it within seconds |
-| A project listed in `synology/.doco-cd.yml`, `proxmox/monitoring/.doco-cd.yml` or `sparks/monitoring/.doco-cd*.yml` | doco-cd deploys it within about three minutes |
+| A project listed in `synology/.doco-cd.yml` or `proxmox/monitoring/.doco-cd.yml` | doco-cd deploys it within about three minutes |
 | `*/platform/doco-cd` | doco-cd replaces itself on every host that lists it; more than two replacements of one host means a loop |
 | `talos/` | Nothing until nodes are rolled with the `talos-rollout` skill |
 | `bootstrap/` | Nothing; only a cluster rebuild reads it |
