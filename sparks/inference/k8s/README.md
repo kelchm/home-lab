@@ -51,21 +51,24 @@ kubectl delete -f sparks/inference/k8s/glm53-native-tp2.yaml
 
 Before relaunching, confirm rank 0 logged `shutting down (SIGTERM)` and `shutting down: drained`, and verify both pods have terminated and both GPUs are idle.
 
-## Co-resident `Muse-Glimmer-1.5` (`sparks/inference/k8s/glimmer15-llamacpp.yaml`)
+## Co-resident `Muse-Glimmer-1.5` (`sparks/inference/k8s/glimmer15-mia.yaml`)
 
-`glimmer15-llamacpp.yaml` runs `meta-models/Muse-Glimmer-1.5-30B-GGUF` (`Q4_K` + DFlash-2 draft + `mmproj` ViT-G/14) on `k8s-prod-spark-2` alongside GLM rank 1 via `nvidia-device-plugin` GPU time-slicing (`replicas: 2`). Stage snapshot `916bf4e6737f6e99751310a7d4c569f21da516aa` under `/var/mnt/spark-data/huggingface/` on `k8s-prod-spark-2` and verify Flux has reconciled `Secret/glimmer-api-keys`, `Service/glimmer`, and `CiliumNetworkPolicy/glimmer` before applying:
-
-```bash
-kubectl apply -f sparks/inference/k8s/glimmer15-llamacpp.yaml
-```
-
-The pod runs `ghcr.io/ggml-org/llama.cpp:server-cuda13-b13499` (native `sm_121a-real`, `524,288`-token unified `Q8_0` KV, `--sleep-idle-seconds 300`, persistent `/var/mnt/spark-data/llamacpp-cuda13-cache`) in `BestEffort` QoS with a `wait-for-memory` init container (holding launch until `MemAvailable >= 34 GiB` so a shed restart never reloads back into memory pressure) and a `6.0 GiB` / `2.0 s` userspace `MemGuard` wrapper so it sheds cleanly in `<1 s` ahead of Burstable GLM's `2.5 GiB` / `4.0 s` guard. On idle, `--sleep-idle-seconds 300` unloads weights and KV back to `~35–37 GiB` free on `spark-2` and wakes on the next request in `~4.9 s`. `Service/glimmer` is internal-only; `agentgateway` routes `model: Muse-Glimmer-1.5` to it using `GLIMMER_UPSTREAM_KEY` from `Secret/agentgateway-secrets` (`kubernetes/apps/inference/agentgateway/app/secret.sops.yaml`), paired with the matching entry in `Secret/glimmer-api-keys` (`keys` also includes the shared `vmagent-token` from `Secret/tensorfold-api-keys` so `PodMonitor/spark-inference` scrapes `/metrics` on `:8888`).
-
-To stop cleanly:
+`glimmer15-mia.yaml` runs `meta-models/Muse-Glimmer-1.5-30B-NVFP4` + `W4A16_NVFP4` DFlash-2 (`kelchm/spark-inference` release `glimmer15-mia-2026.12.21`) via native Zig TensorFold on `k8s-prod-spark-2` alongside GLM rank 1 via `nvidia-device-plugin` GPU time-slicing (`replicas: 2`). Stage snapshots `10be8b0abc62ea899ac715f7d9ad29517b203604` (`Muse-Glimmer-1.5-30B-NVFP4`) and `29586efd3008f8df8f0c6fd573ec283e3cd85e43` (`Muse-Glimmer-1.5-30B-NVFP4-assistant`) under `/var/mnt/spark-data/huggingface/` on `k8s-prod-spark-2` and verify Flux has reconciled `Secret/glimmer-api-keys` (with `keys-tensorfold`), `Service/glimmer`, and `CiliumNetworkPolicy/glimmer` before cutting over. Because `k8s-prod-spark-2` exposes two GPU slots total (one held by GLM rank 1) and `glimmer15-llamacpp`'s broader selector (`app.kubernetes.io/name: glimmer`, `inference.model: Muse-Glimmer-1.5`) also matches `glimmer15-mia` pods, always delete the previous Glimmer Deployment before applying the other (~15 s swap window):
 
 ```bash
-kubectl delete -f sparks/inference/k8s/glimmer15-llamacpp.yaml
+kubectl delete -f sparks/inference/k8s/glimmer15-llamacpp.yaml --ignore-not-found
+kubectl apply -f sparks/inference/k8s/glimmer15-mia.yaml
 ```
+
+The pod runs `ghcr.io/kelchm/spark-inference/glimmer15-mia` (`524,288`-token window, `PARALLEL=2`, `824K`-token per-32 dynamic FP8 E4M3 paged KV via baked `TF_MG_KV_FP8=1` with `KV_CACHE=bf16`, `PROMPT_CACHE_GIB=2`, `IDLE_UNLOAD=300`, `TENSORFOLD_CUDA_MEMORY_LIMIT_GB=29`, `TENSORFOLD_MEMORY_RESERVE_GIB=8`, NVMe `HOME` under `/var/mnt/spark-data/tf-home-glimmer`) in `BestEffort` QoS with a `wait-for-memory` init container (holding launch until `MemAvailable >= 34 GiB`) and baked `MemGuard` (`6.0 GiB` / `2.0 s` sustain, `2 s` `SIGTERM`→`SIGKILL` grace, clean `SIGTERM` exit in `~1.31 s` ahead of Burstable GLM's `2.5 GiB` / `4.0 s` guard). On idle, `IDLE_UNLOAD=300` unloads weights and KV back to `~39.6 GiB` free on `spark-2` and wakes on the next request in `~12.8 s`; `tensorfold-health` confirms sleeping `/health` `503` responses via authenticated `/v1/load` (`parked: true`) + `/v1/models` (`200`) using `Secret/tensorfold-api-keys:vmagent-token` without waking the engine. `Service/glimmer` is internal-only; `agentgateway` routes `model: Muse-Glimmer-1.5` (OpenAI completions and Anthropic messages) to it using `GLIMMER_UPSTREAM_KEY` from `Secret/agentgateway-secrets` (`kubernetes/apps/inference/agentgateway/app/secret.sops.yaml`), paired with the `agentgateway[inference]` entry in `Secret/glimmer-api-keys:keys-tensorfold` (`keys-tensorfold` also includes `vmagent[read]` so `PodMonitor/spark-inference` scrapes `/metrics` on `:8888`, mounted via `subPath` with `defaultMode: 0400` for TensorFold's `O_NOFOLLOW` check).
+
+To stop cleanly (or roll back to `llama.cpp`, delete `glimmer15-mia.yaml` first and then apply `glimmer15-llamacpp.yaml`):
+
+```bash
+kubectl delete -f sparks/inference/k8s/glimmer15-mia.yaml
+```
+
+The prior `llama.cpp` GGUF manifest ([glimmer15-llamacpp.yaml](glimmer15-llamacpp.yaml), using `Secret/glimmer-api-keys:keys`) is retained as an offline rollback option if a workload requires constrained decoding (`tool_choice: "required"` or `response_format: json_schema`).
 
 ## Co-residency guardrails
 

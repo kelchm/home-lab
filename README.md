@@ -40,7 +40,7 @@ Public visibility is also a runtime dependency: Flux on `k8s-prod` and the `doco
 
 Kubernetes workloads are organized one namespace per concern under [`kubernetes/apps/`](kubernetes/apps):
 
-- **`inference`** (with GPU manifests in [`sparks/inference/k8s/`](sparks/inference/k8s/README.md)) — local LLM serving on the two DGX Sparks behind `agentgateway` at `ai.home.kelch.io`: `GLM-5.3-Flash` across both GPUs via `LeaderWorkerSet` over ConnectX-7 RoCE, plus co-resident `Muse-Glimmer-1.5` (`llama.cpp`) via GPU time-slicing.
+- **`inference`** (with GPU manifests in [`sparks/inference/k8s/`](sparks/inference/k8s/README.md)) — local LLM serving on the two DGX Sparks behind `agentgateway` at `ai.home.kelch.io`: `GLM-5.3-Flash` across both GPUs via `LeaderWorkerSet` over ConnectX-7 RoCE, plus co-resident `Muse-Glimmer-1.5` (`TensorFold` NVFP4) via GPU time-slicing.
 - **`ai`** — MCPHub as a file-backed MCP gateway with capability groups and workload-scoped bearer keys, fronting nine backend MCP servers in six groups (homelab read, automotive/electronics reference, weather, public research, and DigiKey lists), plus `scrobl` for nightly Last.fm history sync. See the [MCPHub guide](kubernetes/apps/ai/mcphub/README.md).
 - **`media`** — the *arr suite (Sonarr, Radarr, Lidarr, Bazarr, Prowlarr), Seerr for requests, download clients (qBittorrent, SABnzbd), helpers (Unpackerr, Recyclarr, Flaresolverr), Jellyfin, and exporters, all fed off Athena over NFS with per-app NAS identities and NFSv4 ACL isolation.
 - **`personal`** — Dawarich for a private location-history archive, paired with a self-hosted Photon reverse geocoder (US index, with no internet egress from Dawarich).

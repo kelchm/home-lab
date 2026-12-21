@@ -117,6 +117,7 @@ data:
               providerOverride: local
               formats:
                 - type: completions
+                - type: messages
           params:
             baseUrl: http://glimmer.inference.svc.cluster.local:8888/v1
             apiKey: $GLIMMER_UPSTREAM_KEY
