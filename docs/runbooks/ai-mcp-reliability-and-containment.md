@@ -107,7 +107,11 @@ kubectl -n ai delete job grafana-mcp-manual-probe
 
 ### X Search rollout check
 
-`x-search-mcp` starts Ready (`/healthz` returns 200) and lists `x-search-x_search` and `x-search-x_read_thread` through MCPHub before OAuth credentials exist. After Flux reconciles `x-search-mcp` and `mcphub`, run the interactive device login (`kubectl exec -it -n ai deploy/x-search-mcp -- x-search-mcp login`), confirm `kubectl exec -n ai deploy/x-search-mcp -- x-search-mcp status` reports valid credentials, and verify a live `x-search-x_search` call through `https://mcphub.home.kelch.io/mcp/research` with an authorized principal.
+`x-search-mcp` starts Ready (`/healthz` returns 200) and lists `x-search-x_search`, `x-search-x_read_thread`, and `x-search-x_search_result` through MCPHub before OAuth credentials exist. After Flux reconciles `x-search-mcp` and `mcphub`, confirm `kubectl exec -n ai deploy/x-search-mcp -- x-search-mcp status` reports valid credentials. Run the interactive device login (`kubectl exec -it -n ai deploy/x-search-mcp -- x-search-mcp login`) if credentials are missing or expired.
+
+Use an authorized principal on `https://mcphub.home.kelch.io/mcp/research`. Run a `quick` search and check that it returns citations and usage counters (`x_search_calls` and `x_posts_fetched`). Run a `deep` search and, if it hands off after 45 seconds, poll `x-search-x_search_result` with the returned `job_id` until it finishes. The Deployment uses one replica and `Recreate` because search jobs live in pod memory and are lost when the pod restarts.
+
+Upstream SSE streaming is enabled by default. If the terminal SSE response omits citations or usage, set `X_SEARCH_MCP_STREAM: "false"` in the HelmRelease to restore upstream JSON responses on the next rollout, then repeat the checks.
 
 ## Alerts and memory monitoring
 

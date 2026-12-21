@@ -19,17 +19,15 @@ spec:
   values:
     controllers:
       x-search-mcp:
-        # RWO PVC + single replica: old pod must release the volume
-        # before the new one attaches.
+        replicas: 1
+        # One pod owns the in-memory search jobs and the RWO token cache.
+        # Recreate prevents result polls from landing on overlapping pods.
         strategy: Recreate
         containers:
           app:
             image:
               repository: ghcr.io/kelchm/x-search-mcp
-              # x-search-mcp publishes latest on every push to main.
-              # Renovate tracks that tag and proposes digest updates. The node
-              # pulls by digest, so Spegel cannot serve a stale latest.
-              tag: latest@sha256:b965c65d833813e4779ba650fe0ec3a02d8895cef5ca32d5eb589c060df28731
+              tag: sha-1ac4998@sha256:147c4f8e3a3a23fd09ce84e70469e1f2d4ae5872e475d820415f92a131e7f99e
             env:
               X_SEARCH_MCP_TRANSPORT: http
               X_SEARCH_MCP_HOST: "0.0.0.0"
