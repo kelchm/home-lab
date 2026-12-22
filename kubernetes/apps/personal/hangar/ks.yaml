@@ -4,8 +4,6 @@ kind: Kustomization
 metadata:
   name: hangar
 spec:
-  # Off until its image, buckets and accounts exist: docs/runbooks/hangar.md#turn-it-on
-  suspend: true
   dependsOn:
     - name: longhorn
       namespace: longhorn-system

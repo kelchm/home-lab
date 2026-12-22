@@ -35,8 +35,8 @@ The share is not tied to one system. A bucket is named `<system>-<workload>` and
 | `k8s-prod-visionect-db` | `k8s-prod-visionect-db` | `iot/visionect-db` |
 | `k8s-prod-bambuddy-db` | `k8s-prod-bambuddy-db` | `printing/bambuddy-db` |
 | `k8s-prod-dawarich-db` | `k8s-prod-dawarich-db` | `personal/dawarich-db` |
-| `k8s-prod-hangar-db` (planned) | `k8s-prod-hangar-db` | `personal/hangar-db` |
-| `k8s-prod-hangar` (planned) | `k8s-prod-hangar` | `personal/hangar`, datasets and model weights; [not sent off-site](../../docs/runbooks/hangar.md#what-runs) |
+| `k8s-prod-hangar-db` | `k8s-prod-hangar-db` | `personal/hangar-db` |
+| `k8s-prod-hangar` | `k8s-prod-hangar` | `personal/hangar`, datasets and model weights; [not sent off-site](../../docs/runbooks/hangar.md#what-runs) |
 
 versitygw is not published. Only Traefik listens, and it forwards to the gateway over the project's private network. The gateway's admin API listens on the container's loopback, so it is reachable only with `docker exec`.
 
@@ -49,6 +49,7 @@ The endpoint is on the storage VLAN only. Pods on `k8s-prod` cannot reach that V
 | Gateway root key | `versitygw.sops.env` | No |
 | Cloudflare DNS token | `traefik.sops.env` | No |
 | Per-database key | `users.json` | `backup-secret.sops.yaml` beside each `Cluster` |
+| Hangar files key | `users.json` | `kubernetes/apps/personal/hangar/app/secret.sops.yaml` |
 
 Each database account has the `user` role and owns one bucket. Verified in the scratch test: such an account reads, writes and deletes in its own bucket and is refused on another account's bucket. The root key can do everything and is used only for the admin commands below and for a [restore from a copy](#serve-a-copy-of-the-share).
 
@@ -70,6 +71,8 @@ The values in both files are kept in 1Password:
 | Visionect account secret (access key `k8s-prod-visionect-db`) | `op://Project - home-lab/athena-s3-storage-k8s-prod-visionect-db/credential` |
 | Bambuddy account secret (access key `k8s-prod-bambuddy-db`) | `op://Project - home-lab/athena-s3-storage-k8s-prod-bambuddy-db/credential` |
 | Dawarich account secret (access key `k8s-prod-dawarich-db`) | `op://Project - home-lab/athena-s3-storage-k8s-prod-dawarich-db/credential` |
+| Hangar database account secret (access key `k8s-prod-hangar-db`) | `op://Project - home-lab/athena-s3-storage-k8s-prod-hangar-db/credential` |
+| Hangar files account secret (access key `k8s-prod-hangar`) | `op://Project - home-lab/athena-s3-storage-k8s-prod-hangar/credential` |
 
 ## First deployment
 
@@ -87,7 +90,7 @@ Before merging, all on Athena and in UniFi:
 
    Check it: `ssh kelchm@10.32.20.5 'ls -ld /volume1/object-storage/data/* /volume1/object-storage/meta'` lists all three directories.
 
-   A database added later gets its bucket the same way: `sudo mkdir /volume1/object-storage/data/<bucket>`, then step 5 for its account. `k8s-prod-dawarich-db` was added this way on 2026-11-10. On a rebuilt NAS, create every bucket in the [table above](#what-is-where).
+   A database added later gets its bucket the same way: `sudo mkdir /volume1/object-storage/data/<bucket>`, then step 5 for its account. `k8s-prod-dawarich-db` was added this way on 2026-11-10, and `k8s-prod-hangar` and `k8s-prod-hangar-db` on 2026-12-22. On a rebuilt NAS, create every bucket in the [table above](#what-is-where).
 
 2. Confirm nothing on Athena already listens on `10.32.25.5:9000`.
 3. Add a static record `s3-storage.home.kelch.io` → `10.32.25.5` in UniFi. Without it the name resolves to the `*.home.kelch.io` wildcard.

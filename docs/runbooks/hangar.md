@@ -84,7 +84,7 @@ A machine can read, add and update in every project. It cannot delete a project'
 
 ## Turn it on
 
-The Flux Kustomization starts suspended. Merging it builds the image and restarts the off-site job with one new rule. Nothing starts in the cluster.
+For a rebuild, or after Hangar has been off. Add `suspend: true` to `ks.yaml` until steps 1 to 4 are done. The buckets and accounts were created on 2026-12-22, and their secrets are in 1Password.
 
 1. **Image.** Wait for the Hangar Image workflow on `main`, then pin the digest it prints in `helmrelease.yaml`. Make the `home-lab/hangar` package public if the cluster cannot pull it.
 2. **Off-site job, before the bucket exists.** Check that doco-cd has restarted it with the rule that skips Hangar's files, or they will go to B2. This must print both `k8s-prod-hangar` paths:

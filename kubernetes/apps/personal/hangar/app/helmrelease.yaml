@@ -32,10 +32,9 @@ spec:
           app:
             image:
               # Hangar 1.4.2 with our changes (../image), built by
-              # .github/workflows/hangar-image.yaml. Pin the published digest
-              # before resuming the Kustomization.
+              # .github/workflows/hangar-image.yaml, which prints the digest.
               repository: ghcr.io/kelchm/home-lab/hangar
-              tag: 1.4.2-kelchm.1
+              tag: 1.4.2-kelchm.1@sha256:dbe7ace06d6453e0e7c37e5445fafba7d38159d40e453f2f986851fe8961048d
             # A list, because $(NAME) only expands variables defined above it.
             env:
               - name: POD_IP
