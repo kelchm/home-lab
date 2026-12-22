@@ -15,6 +15,10 @@ services:
       # Reachable only with docker exec, for the user and bucket commands in README.md.
       - --admin-port=127.0.0.1:7080
       - posix
+      # DSM's btrfs can deadlock when an O_TMPFILE upload is deleted mid-write during a sync (README.md).
+      - --disableotmp
+      # Do not acknowledge a WAL file or backup that is only in memory.
+      - --fsync
       # Metadata as files beside the objects, so a copy of the share is a complete store.
       - --sidecar=/share/meta
       - /share/data

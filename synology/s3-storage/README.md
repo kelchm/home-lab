@@ -150,6 +150,18 @@ ssh kelchm@10.32.20.5 'sudo du -sh /volume1/object-storage/data/*'
 
 Nothing here alerts on its own. A stopped or unreachable endpoint shows up in the cluster as `CNPGWALArchivingStalled` once a WAL segment has waited 15 minutes for the archiver; the databases close a segment every 5 minutes, so that is 15 to 20 minutes after the endpoint stops. A certificate that fails to renew has about 30 days before it expires, and then shows up the same way.
 
+## If writes to the volume hang
+
+On 2026-12-22 every buffered write to `/volume1` stopped until Athena was restarted. DSM 7.4.1's btrfs still has a deadlock that Linux fixed in 2018 ([`3c4276936f6f`](https://github.com/torvalds/linux/commit/3c4276936f6fbe52884b4ea4e6cc120b890a0f9f)): a sync that is writing out a file can wait forever for itself if that file is deleted at the same moment. It needs a file that btrfs has marked for an inode write, which files opened with `O_TMPFILE` are and ordinary new files are not. The gateway used `O_TMPFILE` for every upload; `--disableotmp` stops that. Keep it until DSM carries the fix. `--fsync` alone does not prevent the hang, because an interrupted upload is dropped before it is flushed, and `--enable-odirect` marks files the same way. [The investigation](https://github.com/kelchm/home-lab/issues/2014) has the evidence and test results.
+
+The signs are a `flush-btrfs` worker blocked in `inode_wait_for_writeback`, a `Dirty` figure in `/proc/meminfo` that does not fall, and an unhealthy gateway:
+
+```sh
+ssh kelchm@10.32.20.5 'grep Dirty /proc/meminfo; sudo dmesg | grep -A25 "kworker.*blocked for more"'
+```
+
+Only a restart clears it, and a normal shutdown hangs while unmounting. Data still in memory can be saved first: stop the uploads, then `fsync` recently changed files one by one, largest first. On 2026-12-22 that took `Dirty` from about 5 GB to 20 MB in 15 seconds, and no acknowledged WAL was lost.
+
 ## Serve a copy of the share
 
 Any machine can serve a copy of the share, which is how a restore works when Athena is gone. Restore the share with Kopia as described in the [off-site README](../offsite-backup/README.md#restore), then:
