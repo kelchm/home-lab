@@ -33,10 +33,10 @@ External client keys (`PI_KEY`, `HERMES_KEY`, `ADMIN_KEY`) are enforced at `agen
 
 ### Per-machine Pi keys
 
-Each machine running Pi has its own gateway key, identified in metrics as `client="pi-<host>"`. [configmap.yaml](../../../kubernetes/apps/inference/agentgateway/app/configmap.yaml) holds only the SHA-256 hash, which is safe to publish because the keys are long random values; never commit the hash of a chosen password. The raw key is in the 1Password item `Spark gateway - <host>` and in that machine's `~/.pi/agent/auth.json`.
+Each machine running Pi has its own gateway key, identified in metrics as `client="pi-<host>"`. The key is created on that machine and stored only in its `~/.pi/agent/auth.json`; if it is lost, create a new one. [configmap.yaml](../../../kubernetes/apps/inference/agentgateway/app/configmap.yaml) holds only the SHA-256 hash, which is safe to publish because the keys are long random values; never commit the hash of a chosen password.
 
-- **Add or rotate:** generate a key with `openssl rand -base64 32`, save it in 1Password, and put the output of `printf %s "$KEY" | shasum -a 256` in the machine's `keyHash: sha256:<hex>` entry. To rotate without an outage, add the new entry beside the old one and delete the old one after the machine has switched.
-- **Revoke:** delete the machine's entry. The gateway reloads its mounted ConfigMap without a restart once Flux applies the change and the kubelet syncs the volume. Confirm that the old key gets HTTP 401 from `https://ai.home.kelch.io/v1/models`.
+- **Add or rotate:** on the machine, create a key with `openssl rand -hex 32`. Save it in `auth.json` as `"spark": { "type": "api_key", "key": "<key>" }`, and put its hash in the machine's `keyHash: sha256:<hex>` entry. `printf %s "$KEY" | shasum -a 256 | cut -d ' ' -f 1` prints only the hex part. To rotate without an outage, add the new entry beside the old one and delete the old one after the machine has switched.
+- **Revoke:** delete the machine's entry. Each gateway replica reloads its mounted ConfigMap without a restart, once Flux applies the change and the kubelet syncs the volume. The replicas reload separately, so one HTTP 401 does not prove the key is revoked: port-forward to each `agentgateway` pod on 8080 and confirm that the old key gets 401 from `/v1/models` on every one.
 
 `PI_KEY` is the older shared key and stays only until every machine has switched. TensorFold also accepts that same value directly as `pi[inference]`, so removing `PI_KEY` from the gateway does not fully revoke it; rotate the TensorFold entry and `TENSORFOLD_UPSTREAM_KEY` as described above.
 

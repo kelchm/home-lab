@@ -82,9 +82,9 @@ data:
               allowedModels:
                 - GLM-5.3-Flash
                 - Muse-Glimmer-1.5
-            # One key per machine running Pi. Only hashes live here; the random raw keys
-            # are in 1Password. Deleting an entry revokes that machine without a restart.
-            - keyHash: sha256:2640f3551dd0e1bb4b05692f1ffd809e0d721bc506772a27524c1017254ca096
+            # One key per machine running Pi. Only hashes live here; each random raw
+            # key stays on its machine. Deleting an entry revokes it without a restart.
+            - keyHash: sha256:8fee3ebbefd3f3ebea27235b850419d5acac1d9254f4d1b47960c23aa0795c4b
               metadata:
                 client: pi-hyperion
               allowedModels:
