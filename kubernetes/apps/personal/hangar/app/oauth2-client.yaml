@@ -1,0 +1,25 @@
+---
+# Hangar's own OIDC client, with PKCE. kaniop writes the client secret to
+# hangar-kanidm-oauth2-credentials in this namespace.
+apiVersion: kaniop.rs/v1beta1
+kind: KanidmOAuth2Client
+metadata:
+  name: hangar
+spec:
+  kanidmRef:
+    name: kanidm
+    namespace: identity
+  displayname: Hangar
+  origin: https://hangar.home.kelch.io
+  redirectUrl:
+    - https://hangar.home.kelch.io/auth/oidc/kanidm/callback
+  # Hangar names a user after this claim on first sign-in.
+  preferShortUsername: true
+  # People only. Machines use Hangar accounts and tokens.
+  scopeMap:
+    - group: ops-admins
+      scopes:
+        - openid
+        - profile
+        - email
+        - groups

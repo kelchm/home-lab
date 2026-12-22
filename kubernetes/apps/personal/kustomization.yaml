@@ -9,4 +9,5 @@ components:
 resources:
   - ./namespace.yaml
   - ./dawarich/ks.yaml
+  - ./hangar/ks.yaml
   - ./photon/ks.yaml

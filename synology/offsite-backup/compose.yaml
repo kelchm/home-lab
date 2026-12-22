@@ -63,7 +63,15 @@ services:
       RUN_AT_UTC: "10:00"
     volumes:
       - /volume1/backups-k8s-prod/longhorn:/sources/longhorn:ro
-      - /volume1/object-storage:/sources/object-storage:ro
+      # Buckets are listed one by one, so a new one stays off B2 until it is
+      # added here with its archive marker above. `meta` is the gateway's own
+      # record of each object.
+      - /volume1/object-storage/data/k8s-prod-visionect-db:/sources/object-storage/data/k8s-prod-visionect-db:ro
+      - /volume1/object-storage/meta/k8s-prod-visionect-db:/sources/object-storage/meta/k8s-prod-visionect-db:ro
+      - /volume1/object-storage/data/k8s-prod-bambuddy-db:/sources/object-storage/data/k8s-prod-bambuddy-db:ro
+      - /volume1/object-storage/meta/k8s-prod-bambuddy-db:/sources/object-storage/meta/k8s-prod-bambuddy-db:ro
+      - /volume1/object-storage/data/k8s-prod-dawarich-db:/sources/object-storage/data/k8s-prod-dawarich-db:ro
+      - /volume1/object-storage/meta/k8s-prod-dawarich-db:/sources/object-storage/meta/k8s-prod-dawarich-db:ro
       - /volume1/docker/offsite-backup/cache:/app/cache
       - /volume1/docker/offsite-backup/logs:/app/logs
     tmpfs:

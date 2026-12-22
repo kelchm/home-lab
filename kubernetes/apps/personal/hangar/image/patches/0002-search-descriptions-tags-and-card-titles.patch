@@ -1,0 +1,114 @@
+feat(repo): search descriptions, tags and card titles
+
+For Hangar v1.4.2 (d5099bc).
+
+diff --git a/internal/repo/list.go b/internal/repo/list.go
+index 11f9010..4559313 100644
+--- a/internal/repo/list.go
++++ b/internal/repo/list.go
+@@ -272,12 +272,8 @@ func (f *listFilter) apply(q *bun.SelectQuery) *bun.SelectQuery {
+ 	if len(opts.Namespaces) > 0 {
+ 		q = q.Where("lower(ns.name) IN (?)", bun.List(lowerAll(opts.Namespaces)))
+ 	}
+-	if opts.Search != "" {
+-		fn := "instr"
+-		if !s.db.IsSQLite() {
+-			fn = "strpos"
+-		}
+-		q = q.Where(fn+"(lower(ns.name || '/' || repo.name), ?) > 0", strings.ToLower(opts.Search))
++	for _, word := range strings.Fields(strings.ToLower(opts.Search)) {
++		q = q.Where(s.searchExpr(), word, word)
+ 	}
+ 	if opts.Mirror != nil {
+ 		if *opts.Mirror {
+@@ -302,6 +298,26 @@ func (s *Store) mirrorExpr() string {
+ 	return "COALESCE((repo.settings->>'mirror')::boolean, false)"
+ }
+ 
++// searchExpr matches one lower-case word against a Repo's ID, description
++// and tags, and against the title, description and tags of its card at the
++// head of the default branch. It takes the word twice.
++func (s *Store) searchExpr() string {
++	find, tags, card := "strpos", "repo.tags::text",
++		"concat_ws(' ', m.summary #>> '{card_data,pretty_name}', m.summary #>> '{card_data,description}', m.summary #>> '{card_data,tags}')"
++	if s.db.IsSQLite() {
++		find, tags, card = "instr", "repo.tags",
++			"COALESCE(json_extract(m.summary, '$.card_data.pretty_name'), '') || ' ' || "+
++				"COALESCE(json_extract(m.summary, '$.card_data.description'), '') || ' ' || COALESCE(json_extract(m.summary, '$.card_data.tags'), '')"
++	}
++	return "(" + find + "(lower(ns.name || '/' || repo.name || ' ' || repo.description || ' ' || " + tags + "), ?) > 0 OR " +
++		"EXISTS (SELECT 1 FROM refs AS hr JOIN metadata AS m ON m.repo_id = hr.repo_id AND m.commit_sha = hr.target " +
++		"WHERE hr.repo_id = repo.id AND hr.name = " + defaultBranchRefExpr + " AND " + find + "(lower(" + card + "), ?) > 0))"
++}
++
++// defaultBranchRefExpr is the full name of a Repo's default branch, as
++// model.BranchRef gives it.
++const defaultBranchRefExpr = "CASE WHEN substr(repo.default_branch, 1, 5) = 'refs/' THEN repo.default_branch ELSE 'refs/heads/' || repo.default_branch END"
++
+ func (s *Store) tagExpr() string {
+ 	if s.db.IsSQLite() {
+ 		return "EXISTS (SELECT 1 FROM json_each(repo.tags) WHERE json_each.value = ?)"
+diff --git a/internal/repo/listfacts.go b/internal/repo/listfacts.go
+index 08c142b..da50285 100644
+--- a/internal/repo/listfacts.go
++++ b/internal/repo/listfacts.go
+@@ -297,8 +297,7 @@ type factsSource struct {
+ func (s *Store) rebuildFacts(ctx context.Context, batch []uuid.UUID, records map[uuid.UUID][]int64) error {
+ 	var sources []factsSource
+ 	if err := s.db.NewSelect().TableExpr("repos AS repo").
+-		Join("LEFT JOIN refs AS hr ON hr.repo_id = repo.id AND hr.name = "+
+-			"CASE WHEN substr(repo.default_branch, 1, 5) = 'refs/' THEN repo.default_branch ELSE 'refs/heads/' || repo.default_branch END").
++		Join("LEFT JOIN refs AS hr ON hr.repo_id = repo.id AND hr.name = "+defaultBranchRefExpr).
+ 		ColumnExpr("repo.id AS repo_id").ColumnExpr("COALESCE(hr.target, '') AS head").ColumnExpr(s.licenceExpr()+" AS licence").
+ 		Where("repo.id IN (?)", bun.List(batch)).Scan(ctx, &sources); err != nil {
+ 		return fmt.Errorf("repo: read list facts sources: %w", err)
+diff --git a/internal/repo/listfacts_test.go b/internal/repo/listfacts_test.go
+index 7b2611e..b96cbfb 100644
+--- a/internal/repo/listfacts_test.go
++++ b/internal/repo/listfacts_test.go
+@@ -470,3 +470,45 @@ func TestListFactsHidePrivateRepos(t *testing.T) {
+ 		}
+ 	})
+ }
++
++// TestListSearchesCards checks that a search finds a Repo by words of its
++// ID, its description and tags, and its card's title, description and tags
++// at the head of the default branch, and that every word has to match.
++func TestListSearchesCards(t *testing.T) {
++	dbtest.ForEachDriver(t, func(t *testing.T, d *db.DB) {
++		w := newFactsWorld(t, d)
++		alice, bob := w.e.addUser("alice"), w.e.addUser("bob")
++		add := func(name, head string, card map[string]any, old map[string]any, visibility string) {
++			r := db.Repo{ID: db.NewID(), NamespaceID: alice.NamespaceID, Name: name, Type: "dataset", Visibility: visibility, DefaultBranch: "main",
++				HeadRef: "refs/heads/main", Description: "Kept for " + name, Tags: []string{"setting-" + name}, Settings: map[string]any{}, Gating: map[string]any{}}
++			_, err := d.NewInsert().Model(&r).Exec(w.e.ctx)
++			require.NoError(t, err)
++			_, err = d.NewInsert().Model(&db.Ref{RepoID: r.ID, Name: "refs/heads/main", Target: head}).Exec(w.e.ctx)
++			require.NoError(t, err)
++			w.index(r, head, func(s *index.Summary) { s.CardData = card })
++			w.index(r, strings.Repeat("0", 40), func(s *index.Summary) { s.CardData = old })
++		}
++		add("one", strings.Repeat("1", 40), map[string]any{"pretty_name": "Dawn Chorus", "description": "Field recordings, 100% real", "tags": []string{"birdsong", "audio"},
++			"license": "mit"}, map[string]any{"pretty_name": "Superseded"}, "internal")
++		add("two", strings.Repeat("2", 40), map[string]any{"pretty_name": "Kiln Log"}, nil, "internal")
++		add("three", strings.Repeat("3", 40), map[string]any{"pretty_name": "Dawn Patrol"}, nil, "private")
++		add("four", strings.Repeat("4", 40), nil, nil, "internal")
++		for _, svc := range []*repo.Store{w.sql, w.mem} {
++			for q, want := range map[string][]string{
++				"dawn": {"one"}, "CHORUS dawn": {"one"}, "recordings": {"one"}, "birdsong audio": {"one"}, "alice/two kiln": {"two"},
++				"kept": {"four", "one", "two"}, "setting-two": {"two"}, "dawn kiln": nil, "superseded": nil, "license": nil, "0%": {"one"}, "%": {"one"}, "_": nil,
++				"  ": {"four", "one", "two"},
++			} {
++				for _, facets := range []bool{false, true} {
++					res, err := svc.List(w.e.ctx, repo.ListOptions{Viewer: bob, Search: q, IncludeFacets: facets, Sort: "name"})
++					require.NoError(t, err)
++					var got []string
++					for _, r := range res.Repos {
++						got = append(got, r.ID.Name)
++					}
++					require.Equal(t, want, got, "search %q", q)
++				}
++			}
++		}
++	})
++}

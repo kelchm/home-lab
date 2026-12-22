@@ -128,6 +128,16 @@ spec:
         - ports:
             - port: "3000"
               protocol: TCP
+    # Hangar backend.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: personal
+            app.kubernetes.io/name: hangar
+            io.cilium.k8s.policy.serviceaccount: hangar
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
     # Host metrics ingestion backend.
     - toEndpoints:
         - matchLabels:

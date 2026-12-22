@@ -1,0 +1,115 @@
+# Hangar
+
+[Hangar](https://github.com/hangar-hub/hangar) keeps the datasets that agents produce, and model weights, in one place at `https://hangar.home.kelch.io`. It speaks the Hugging Face API, so standard tools work against it. This is a pilot: nothing may live only here until [the pilot's checks](#what-the-pilot-has-to-prove) pass and its files have an off-site copy.
+
+It is private. The household gateway serves it at home, and NetBird's existing permit to that gateway serves it away.
+
+## What runs
+
+| Part | Detail |
+|---|---|
+| App | One pod in `personal`, running Hangar 1.4.2 with [two small patches](../../kubernetes/apps/personal/hangar/image/README.md). All file transfers pass through it, so clients never need the S3 endpoint. |
+| Database | `hangar-db`, two instances, with WAL archiving and daily base backups to `k8s-prod-hangar-db`. It holds every name, version and card. See the [CloudNativePG runbook](cnpg-backup-restore.md). |
+| Files | Bucket `k8s-prod-hangar` on [Athena's S3 store](../../synology/s3-storage/README.md). Large files are stored whole, once each, named by SHA-256; everything else is in ordinary Git packs. |
+| Sign-in | People use Kanidm (`ops-admins`, who are Hangar admins). Machines use local accounts and tokens. |
+
+The files are not in the [off-site job](../../synology/offsite-backup/README.md), which lists the buckets it sends by name. The database is not either until step 6 below.
+
+## Projects, names and cards
+
+One project, one Hangar organisation. A dataset is `<project>/<what>`, such as `birdsong/dawn-recordings`; a new version is a new commit to the same name. In a repository, refer to an exact version as `datasets/<project>/<what>@<commit>`. Mirrored models keep their upstream names. A model that no longer exists upstream gets a new commit ID, so record the old one as a tag, `upstream-<first 12 characters>`.
+
+Every dataset has a `README.md`, its card. Search matches `pretty_name`, `description`, `tags`, and the name.
+
+```markdown
+---
+pretty_name: Dawn chorus field recordings
+description: One or two sentences, using the words someone would search for.
+tags: [audio, field, state:current]
+---
+# Dawn chorus field recordings
+
+**What it is.** …
+**Where it came from.** Tool, repository and commit, device, dates.
+**Can it be made again?** No, yes, or at what cost.
+**Made from.** datasets/birdsong/raw-audio@1a2b3c4
+**Replaced by.** Nothing, or the dataset that supersedes it (then tag it state:superseded).
+
+## How to read it
+Columns, units, and one query that works.
+```
+
+## Save, find and fetch
+
+Install the [`hangar` CLI](https://github.com/hangar-hub/hangar/releases/tag/v1.4.2), then give the machine its token with `hangar login --url https://hangar.home.kelch.io --token "$(cat <file>)"`. Agents can set `HANGAR_CLI_URL` and `HANGAR_CLI_TOKEN` instead.
+
+```sh
+hangar push ./dawn datasets/birdsong/dawn-recordings --create --json
+hangar search "dawn chorus" --type dataset --json
+hangar pull datasets/birdsong/dawn-recordings --revision <commit> --to ./dawn
+```
+
+An interrupted push is never listed; run it again and it continues. A pull checks every file's hash. Pack very many small files into one archive first. Files over 50 GB need `hangar pull`, because `hf download` refuses them.
+
+## Add a project or a machine
+
+Create an admin-scope token under **Settings**, **Tokens**, and pass it in the environment.
+
+```sh
+export HANGAR_ADMIN_TOKEN="$(op read '<reference>')"
+scripts/hangar/access.py project birdsong
+scripts/hangar/access.py machine thinkpad   # writes hangar-thinkpad.token
+scripts/hangar/access.py cancel thinkpad    # its tokens stop working at once
+```
+
+A machine can read, add and update in every project. It cannot delete a project's datasets, and an overwritten version stays in the history. It can delete repositories it creates outside the projects, under its own name. An admin can restore any deleted repository for 30 days.
+
+## Turn it on
+
+The Flux Kustomization starts suspended. Merging it builds the image and changes nothing else in the cluster.
+
+1. **Image.** Wait for the Hangar Image workflow on `main`, then pin the digest it prints in `helmrelease.yaml`. Make the `home-lab/hangar` package public if the cluster cannot pull it.
+2. **Buckets.** On Athena: `sudo mkdir /volume1/object-storage/data/k8s-prod-hangar /volume1/object-storage/data/k8s-prod-hangar-db`.
+3. **Accounts.** Create `k8s-prod-hangar` and `k8s-prod-hangar-db` as in the [S3 README, step 5](../../synology/s3-storage/README.md#first-deployment), with the secrets already in `secret.sops.yaml` and `backup-secret.sops.yaml`. Copy both, `INSTANCE_KEY` and `ADMIN_PASSWORD` into 1Password. Check that each account is refused on the other's bucket.
+4. **Resume.** Remove `suspend: true` from `ks.yaml` together with the digest, through a PR. Once the pods are Ready, sign in with Kanidm and run `kubectl -n personal exec deploy/hangar -- hangar admin doctor --large-read`.
+5. **Database backups.** Accept them [as for the other databases](cnpg-backup-restore.md#turn-backups-on), then switch `cluster.yaml` to the recovery bootstrap that `dawarich-db` uses, with `cnpg.io/skipEmptyWalArchiveCheck`.
+6. **Off-site.** After the first base backup, add `k8s-prod-hangar-db` to the off-site job: its two mounts, its archive marker, and the marker in `scripts/ci/test-offsite-backup.py`. Adding the marker before a base backup exists makes the whole off-site run refuse.
+
+To turn it off, suspend the Kustomization and scale the Deployment to zero. The buckets and database stay.
+
+## Get files out without Hangar
+
+[`scripts/hangar/recover.py`](../../scripts/hangar/recover.py) needs only the database and the bucket's files, and checks every large file's hash.
+
+1. [Restore the database alongside the running one](cnpg-backup-restore.md#1-alongside-the-running-database), or into any PostgreSQL 18.
+2. Make the bucket folder readable on the machine you are using: `/volume1/object-storage/data/k8s-prod-hangar` on Athena, or a copy.
+3. Point the usual `PG*` variables at the restored database and run it:
+
+   ```sh
+   scripts/hangar/recover.py /path/to/k8s-prod-hangar ./out 'datasets/birdsong/*'
+   ```
+
+It writes the newest version of each repository and names anything missing. Files Hangar only knows about, such as weights never fetched for a mirrored model, are listed as `not in the bucket`.
+
+To rebuild Hangar itself, restore the database, keep the bucket and the same `INSTANCE_KEY`, and start it. Files are never changed in place, and nothing is purged for 30 days, so any database backup from the last 30 days matches the bucket.
+
+## Upgrades
+
+Migrations run at start, and an older version cannot use a newer database. Take a [database backup by hand](cnpg-backup-restore.md#take-a-backup-by-hand) first. Going back means restoring that backup as well as the image. The [image README](../../kubernetes/apps/personal/hangar/image/README.md) covers rebasing the patches.
+
+## Limits
+
+- The gateway stops reading a request after 60 seconds, so an upload needs about 2 Mbit/s with `hangar push` and about 9 Mbit/s with `hf upload`, which sends larger pieces.
+- Finishing a large upload takes time after the last byte: the store joins the pieces, Hangar reads the file back to check it, and the store copies it into place. It needs about three times the file's size free while it does.
+- The cluster nodes' main ports are 1 Gbit/s, about 15 minutes per 100 GB.
+
+## What the pilot has to prove
+
+- [ ] Kanidm sign-in, one token per machine, and a cancelled token refused
+- [ ] A dataset found by words in its title, description or tags
+- [ ] Save, find, fetch and verify from macOS, Linux and Windows
+- [ ] The ThinkPad and one Spark fetch and verify
+- [ ] An interrupted large upload never looks finished or damages a file
+- [ ] Named files recovered from the database backup and stored files alone, and a clean instance restored
+- [ ] Three awkward models imported honestly: one from the shared cache, one gone upstream, and a tokenizer-only `gpt2`
+- [ ] The owner wants to use it
