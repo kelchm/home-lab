@@ -42,10 +42,24 @@ POINTER = re.compile(
 POINTER_MAX = 1024
 
 
-def safe(path):
-    """Whether a name from the database or Git stays inside the output folder."""
+def pointer(data):
+    """The (hash, size) a large file's entry names, or None for any other file."""
+    match = POINTER.fullmatch(data) if len(data) <= POINTER_MAX else None
+    if not match or int(match[2]) >= 1 << 63:
+        return None
+    extensions = re.findall(rb"^(ext-[^ ]+) ", data, re.MULTILINE)
+    if extensions != sorted(set(extensions)):
+        return None
+    return match[1].decode(), int(match[2])
+
+
+def safe(folder, path):
+    """Whether a name from the database or Git stays inside a folder."""
     parts = path.split("/")
-    return "\0" not in path and not any(part in ("", ".", "..") or part.lower() == ".git" for part in parts)
+    if "\0" in path or any(part in ("", ".", "..") or part.lower() == ".git" for part in parts):
+        return False
+    # Windows also reads drive letters and backslashes in names.
+    return (folder / path).resolve().is_relative_to(folder.resolve())
 
 
 def copy_checked(source, target, digest, size):
@@ -82,7 +96,7 @@ def recover(repo_id, commit, bucket, out):
             if kind != "blob" or mode == "120000":
                 problems.append((path, f"skipped, not a plain file ({kind} {mode})"))
                 continue
-            if not safe(path):
+            if not safe(out, path):
                 problems.append((path, "skipped, the name leads outside the output folder"))
                 continue
             try:
@@ -92,10 +106,10 @@ def recover(repo_id, commit, bucket, out):
                     continue
                 target = out / path
                 target.parent.mkdir(parents=True, exist_ok=True)
-                if len(data) <= POINTER_MAX and (pointer := POINTER.fullmatch(data)):
-                    digest = pointer[1].decode()
+                if entry := pointer(data):
+                    digest, size = entry
                     stored = bucket / "lfs/sha256" / digest[:2] / digest[2:4] / digest
-                    if problem := copy_checked(stored, target, digest, int(pointer[2])):
+                    if problem := copy_checked(stored, target, digest, size):
                         problems.append((path, problem))
                         continue
                 else:
@@ -126,7 +140,7 @@ def main():
         matched += 1
         target = out / repo["name"]
         written = 0
-        if not safe(repo["name"]):
+        if not safe(out, repo["name"]):
             problems = [("", "skipped, the name leads outside the output folder")]
         elif not repo["target"]:
             problems = [("", "nothing recovered, the database has no newest version for it")]

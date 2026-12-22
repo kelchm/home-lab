@@ -74,9 +74,13 @@ def main():
     def tokens_of(name):
         return [t for t in hangar.every("/admin/tokens") if t.get("username") == name]
 
-    def revoke(tokens):
+    def shut_out(user):
+        """Disable an account, then cancel its tokens, so it cannot make another meanwhile."""
+        hangar("PATCH", f"/admin/users/{user['id']}", {"disabled": True})
+        tokens = tokens_of(user["username"])
         for token in tokens:
             hangar("DELETE", f"/admin/tokens/{token['id']}")
+        return len(tokens)
 
     # Upstream owners such as openai-community are reserved for mirrored models.
     projects = [o["name"] for o in hangar.every("/admin/orgs") if not o.get("reserved_mirror")]
@@ -104,9 +108,8 @@ def main():
         path = TOKENS / f"hangar-{name}.token"
         if path.exists():
             sys.exit(f"{path} is still there. Move or delete it first.")
-        if user["disabled"]:
-            hangar("PATCH", f"/admin/users/{user['id']}", {"disabled": False})
-        old = tokens_of(name)
+        old = shut_out(user)
+        hangar("PATCH", f"/admin/users/{user['id']}", {"disabled": False})
         for project in projects:
             hangar("PUT", f"/orgs/{project}/members/{name}", {"role": "write"})
         # Only the account itself can make its token, so set a password that is
@@ -120,18 +123,14 @@ def main():
         TOKENS.mkdir(mode=0o700, exist_ok=True)
         with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
             file.write(token + "\n")
-        revoke(old)
-        print(f"{name}: can write to {len(projects)} project(s), {len(old)} earlier token(s) cancelled.")
+        print(f"{name}: can write to {len(projects)} project(s), {old} earlier token(s) cancelled.")
         print(f"Its token is in {path}. Move it to the machine and delete it here.")
 
     elif command == "cancel" and len(names) == 1:
         if names[0] not in machines:
             sys.exit(f"No machine called {names[0]}.")
-        # Disable first, so it cannot make another token meanwhile.
-        hangar("PATCH", f"/admin/users/{machines[names[0]]['id']}", {"disabled": True})
-        mine = tokens_of(names[0])
-        revoke(mine)
-        print(f"{names[0]}: shut out, {len(mine)} token(s) cancelled. 'machine {names[0]}' lets it back in.")
+        count = shut_out(machines[names[0]])
+        print(f"{names[0]}: shut out, {count} token(s) cancelled. 'machine {names[0]}' lets it back in.")
 
     else:
         sys.exit(__doc__)
