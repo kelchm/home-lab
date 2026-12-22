@@ -7,8 +7,8 @@
 #
 # Co-residency guardrails:
 # - BestEffort QoS (no CPU/memory requests or limits -> oom_score_adj=1000, strictly
-#   above GLM's Burstable 950), a pre-launch wait-for-memory init container (requires
-#   >=34 GiB MemAvailable so shed restarts never reload back into memory pressure), and
+#   above GLM's Burstable 950), a check for >=34 GiB MemAvailable on every
+#   container start (including in-place restarts after MemGuard exits 73), and
 #   a 6.0 GiB / 2.0 s userspace MemGuard wrapper so Glimmer sheds in <1 s before GLM's
 #   2.5 GiB / 4.0 s guard or NodeMemoryAvailableLow.
 # - --sleep-idle-seconds 300 unloads weights and KV after 5 min idle (reclaiming
@@ -51,33 +51,6 @@ spec:
         - key: nvidia.com/gpu
           operator: Exists
           effect: NoSchedule
-      # Wait until spark-2 has enough headroom for the loaded model (~26-28 GiB) plus
-      # the 6 GiB MemGuard floor before launching llama-server, preventing a reload
-      # loop after a MemGuard exit 73 while memory pressure persists. Kept in an init
-      # container (no CPU/memory requests to preserve BestEffort QoS) so startupProbe
-      # only runs once loading begins.
-      initContainers:
-        - name: wait-for-memory
-          image: ghcr.io/ggml-org/llama.cpp@sha256:48b1b70584dddab6823b23d9cb7c1dc6ecf4559ba44d30ae6fc623bf6009e4f3
-          env:
-            - name: MEMGUARD_LAUNCH_MIN_GIB
-              value: "34"
-          command: ["/bin/bash", "-c"]
-          args:
-            - |
-              set -u
-              trap 'exit 0' TERM INT
-              MIN_KB=$((MEMGUARD_LAUNCH_MIN_GIB * 1024 * 1024))
-              while true; do
-                AVAIL_KB=$(awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo)
-                if (( AVAIL_KB >= MIN_KB )); then
-                  printf '[wait-for-memory] ok avail=%.2f GiB (>=%s GiB)\n' "$(awk "BEGIN{print ${AVAIL_KB}/1048576}")" "${MEMGUARD_LAUNCH_MIN_GIB}"
-                  exit 0
-                fi
-                printf '[wait-for-memory] waiting avail=%.2f GiB (<%s GiB)\n' "$(awk "BEGIN{print ${AVAIL_KB}/1048576}")" "${MEMGUARD_LAUNCH_MIN_GIB}"
-                sleep 5 &
-                wait $! || true
-              done
       containers:
         - name: glimmer
           # ghcr.io/ggml-org/llama.cpp:server-cuda13-b13499 (linux/arm64, CUDA 13.5, native sm_121a-real)
@@ -87,6 +60,8 @@ spec:
               value: /cache/cuda
             - name: CUDA_CACHE_MAXSIZE
               value: "2147483648"
+            - name: MEMGUARD_LAUNCH_MIN_GIB
+              value: "34"
             - name: MEMGUARD_FLOOR_GIB
               value: "6"
           ports:
@@ -113,6 +88,19 @@ spec:
                 exit 0
               }
               trap forward_term TERM INT
+
+              # Allow ~28 GiB for the model plus the 6 GiB MemGuard floor.
+              MIN_KB=$((MEMGUARD_LAUNCH_MIN_GIB * 1024 * 1024))
+              while true; do
+                AVAIL_KB=$(awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo)
+                if (( AVAIL_KB >= MIN_KB )); then
+                  printf '[wait-for-memory] ok avail=%.2f GiB (>=%s GiB)\n' "$(awk "BEGIN{print ${AVAIL_KB}/1048576}")" "${MEMGUARD_LAUNCH_MIN_GIB}"
+                  break
+                fi
+                printf '[wait-for-memory] waiting avail=%.2f GiB (<%s GiB)\n' "$(awk "BEGIN{print ${AVAIL_KB}/1048576}")" "${MEMGUARD_LAUNCH_MIN_GIB}"
+                sleep 5 &
+                wait "$!" || true
+              done
 
               GGUF_DIR="/cache/huggingface/hub/models--meta-models--Muse-Glimmer-1.5-30B-GGUF/snapshots/916bf4e6737f6e99751310a7d4c569f21da516aa"
               /app/llama-server \
@@ -170,13 +158,15 @@ spec:
                 sleep 0.2
               done
               wait "${SRV_PID}"
+          # Share ~30 min between the memory wait and engine startup. If the probe
+          # times out, the next container checks memory again before loading.
           startupProbe:
             httpGet:
               path: /health
               port: http
-            periodSeconds: 2
+            periodSeconds: 5
             timeoutSeconds: 3
-            failureThreshold: 60
+            failureThreshold: 360
           readinessProbe:
             httpGet:
               path: /health

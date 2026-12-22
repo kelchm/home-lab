@@ -9,8 +9,8 @@
 #
 # Co-residency guardrails:
 # - BestEffort QoS (no CPU/memory requests or limits -> oom_score_adj=1000, strictly
-#   above GLM's Burstable 950), a pre-launch wait-for-memory init container (requires
-#   >=34 GiB MemAvailable so shed restarts never reload back into memory pressure), and
+#   above GLM's Burstable 950), a check for >=34 GiB MemAvailable on every
+#   container start (including in-place restarts after MemGuard exits 73), and
 #   baked MemGuard (6.0 GiB / 2.0 s sustain, 2 s SIGTERM->SIGKILL grace -> clean exit
 #   in ~1.31 s ahead of GLM's 2.5 GiB / 4.0 s guard or NodeMemoryAvailableLow).
 # - IDLE_UNLOAD=300 unloads weights and KV after 5 min idle (reclaiming ~27.5 GiB back
@@ -58,41 +58,31 @@ spec:
         - key: nvidia.com/gpu
           operator: Exists
           effect: NoSchedule
-      # Wait until spark-2 has enough headroom for the steady loaded model + 512K FP8 KV +
-      # 2 GiB prompt cache (~28 GiB; transient bursts such as 8x 1024 px vision peak near
-      # ~32 GiB and are guarded by MemGuard) plus the 6 GiB MemGuard floor before launching
-      # tensorfold-entrypoint, preventing a reload loop after a MemGuard exit 73 while
-      # memory pressure persists. Kept in an init container (no CPU/memory requests to
-      # preserve BestEffort QoS) so startupProbe only runs once loading begins.
-      initContainers:
-        - name: wait-for-memory
-          image: ghcr.io/kelchm/spark-inference/glimmer15-mia@sha256:28b2a515cb56c842747219435d9ac75be6ad1e0506f3b344ea32855b31e0a3a2
-          env:
-            - name: MEMGUARD_LAUNCH_MIN_GIB
-              value: "34"
-          command: ["/bin/bash", "-c"]
-          args:
-            - |
-              set -u
-              trap 'exit 0' TERM INT
-              MIN_KB=$((MEMGUARD_LAUNCH_MIN_GIB * 1024 * 1024))
-              while true; do
-                AVAIL_KB=$(awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo)
-                if (( AVAIL_KB >= MIN_KB )); then
-                  printf '[wait-for-memory] ok avail=%.2f GiB (>=%s GiB)\n' "$(awk "BEGIN{print ${AVAIL_KB}/1048576}")" "${MEMGUARD_LAUNCH_MIN_GIB}"
-                  exit 0
-                fi
-                printf '[wait-for-memory] waiting avail=%.2f GiB (<%s GiB)\n' "$(awk "BEGIN{print ${AVAIL_KB}/1048576}")" "${MEMGUARD_LAUNCH_MIN_GIB}"
-                sleep 5 &
-                wait $! || true
-              done
       containers:
         - name: glimmer
           # Release glimmer15-mia-2026.12.21 (kelchm/TensorFold deploy/glimmer15-mia@3c452a6144b9,
           # MiaAI-Lab/Muse-Glimmer-1.5-DGX-Spark@85b03b3d on ashhart/TensorFold@7436b454).
           image: ghcr.io/kelchm/spark-inference/glimmer15-mia@sha256:28b2a515cb56c842747219435d9ac75be6ad1e0506f3b344ea32855b31e0a3a2
-          command:
-            - /usr/local/bin/tensorfold-entrypoint
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              trap 'exit 0' TERM INT
+              # Allow ~28 GiB for weights, 512K FP8 KV and 2 GiB prompt cache plus
+              # the 6 GiB MemGuard floor. MemGuard covers transient bursts (e.g.
+              # 8x 1024 px vision peaks near 32 GiB).
+              MIN_KB=$((MEMGUARD_LAUNCH_MIN_GIB * 1024 * 1024))
+              while true; do
+                AVAIL_KB=$(awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo)
+                if (( AVAIL_KB >= MIN_KB )); then
+                  printf '[wait-for-memory] ok avail=%.2f GiB (>=%s GiB)\n' "$(awk "BEGIN{print ${AVAIL_KB}/1048576}")" "${MEMGUARD_LAUNCH_MIN_GIB}"
+                  break
+                fi
+                printf '[wait-for-memory] waiting avail=%.2f GiB (<%s GiB)\n' "$(awk "BEGIN{print ${AVAIL_KB}/1048576}")" "${MEMGUARD_LAUNCH_MIN_GIB}"
+                sleep 5 &
+                wait "$!" || true
+              done
+              exec /usr/local/bin/tensorfold-entrypoint
           env:
             - name: HF_HUB_OFFLINE
               value: "1"
@@ -133,6 +123,8 @@ spec:
               value: "29"
             - name: TENSORFOLD_MEMORY_RESERVE_GIB
               value: "8"
+            - name: MEMGUARD_LAUNCH_MIN_GIB
+              value: "34"
             - name: MEMGUARD_FLOOR_GIB
               value: "6"
             - name: MEMGUARD_SUSTAIN_SECONDS
@@ -162,6 +154,8 @@ spec:
               nvidia.com/gpu: "1"
             limits:
               nvidia.com/gpu: "1"
+          # Share ~30 min between the memory wait and engine startup. If the probe
+          # times out, the next container checks memory again before loading.
           startupProbe:
             exec:
               command:
@@ -172,9 +166,9 @@ spec:
                 - Muse-Glimmer-1.5
                 - --api-key-env
                 - HEALTH_READ_KEY
-            periodSeconds: 2
+            periodSeconds: 5
             timeoutSeconds: 5
-            failureThreshold: 60
+            failureThreshold: 360
           readinessProbe:
             exec:
               command:
