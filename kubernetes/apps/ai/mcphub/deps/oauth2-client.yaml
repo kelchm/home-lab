@@ -1,0 +1,25 @@
+---
+# Native MCPHub OIDC client for Better Auth sign-in behind MCPHub's OAuth 2.1
+# authorization server. kaniop writes the generated client secret to
+# mcphub-kanidm-oauth2-credentials in the ai namespace.
+#
+# Restricting scopeMap to ops-admins ensures only operator accounts can sign in
+# to MCPHub via Kanidm and mint MCP OAuth tokens.
+apiVersion: kaniop.rs/v1beta1
+kind: KanidmOAuth2Client
+metadata:
+  name: mcphub
+spec:
+  kanidmRef:
+    name: kanidm
+    namespace: identity
+  displayname: MCPHub
+  origin: https://mcphub.home.kelch.io
+  redirectUrl:
+    - https://mcphub.home.kelch.io/api/auth/better/callback/kanidm
+  scopeMap:
+    - group: ops-admins
+      scopes:
+        - openid
+        - profile
+        - email

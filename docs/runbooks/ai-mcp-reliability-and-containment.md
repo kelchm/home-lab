@@ -12,6 +12,8 @@ MetaMCP and MarkItDown were retired in September 2026. MCPHub is the remaining g
 | --- | --- | --- | --- |
 | All AI workloads | CoreDNS pods | UDP/TCP 53 | Cluster DNS |
 | MCPHub | Nine exact MCP pod identities | Each backend's MCP port | Tool aggregation |
+| MCPHub | `mcphub-db` CNPG pods in `ai` | TCP 5432 | OAuth clients/tokens, Better Auth sessions, and synced config |
+| MCPHub | `traefik-services` Service in `network` | TCP 8443 | Kanidm OIDC discovery and token exchange (`auth.home.kelch.io`) |
 | Grafana MCP | Grafana pods in `observability` | TCP 3000 | Read-only Grafana API |
 | LEMON manuals MCP | `lemon-website` pods in `lemon-manuals` | TCP 8080 | Self-hosted manual page retrieval |
 | Kubernetes/Flux MCP | Cilium `kube-apiserver` entity | API server ports | Read-only cluster APIs |
@@ -112,6 +114,66 @@ kubectl -n ai delete job grafana-mcp-manual-probe
 Use an authorized principal on `https://mcphub.home.kelch.io/mcp/research`. Run a `quick` search and check that it returns citations and usage counters (`x_search_calls` and `x_posts_fetched`). Run a `deep` search and, if it hands off after 45 seconds, poll `x-search-x_search_result` with the returned `job_id` until it finishes. The Deployment uses one replica and `Recreate` because search jobs live in pod memory and are lost when the pod restarts.
 
 Upstream SSE streaming is enabled by default. If the terminal SSE response omits citations or usage, set `X_SEARCH_MCP_STREAM: "false"` in the HelmRelease to restore upstream JSON responses on the next rollout, then repeat the checks.
+
+### MCPHub database and OAuth cutover
+
+`kubernetes/apps/ai/mcphub/ks.yaml` splits the prerequisites into a readiness-gated `mcphub-deps` `Kustomization` (`./kubernetes/apps/ai/mcphub/deps`) so `mcphub`'s `Recreate` rollout does not terminate the live file-mode pod while `mcphub-db-app` or `mcphub-kanidm-oauth2-credentials` are still provisioning. Flux waits for `Cluster/mcphub-db` (`Ready=True` with `readyInstances == spec.instances`) and `KanidmOAuth2Client/mcphub` (`SecretInitialized=True`, `RedirectUrlUpdated=True`, `ScopeMapUpdated=True`) before reconciling `Kustomization/mcphub`.
+
+When switching MCPHub from file mode (`USE_DB=false`) to PostgreSQL (`USE_DB=true`), MCPHub's startup migrator (`initializeDatabaseMode` + `MCPHUB_SETTINGS_SYNC=prune`) seeds `users`, `system_config`, `bearer_keys`, `servers`, and `groups` into `mcphub-db`. While `servers.id` preserves Grafana's declared UUID, `groups.id` and `bearer_keys.id` receive new UUIDs in PostgreSQL, and MCPHub 1.3.15+ reconciles `systemConfig.toolPolicies` verbatim from `/tmp/mcp_settings.json` on every startup. That leaves `system_config."toolPolicies"` pointing at the old file-mode IDs. Because MCPHub's `toolPolicy` evaluator filters allow rules by `keyId` and permits requests when no allow rule matches, `grafana-mcp-functional-probe` temporarily **loses its single-tool restriction** (falling back to all `homelab-read` tools) until remapped, even though `probe.py` still passes.
+
+Immediately after the cutover pod seeds `mcphub-db`, remap `system_config."toolPolicies"` inside a guarded transaction (using the local `postgres` peer role against the `mcphub` database, failing closed if the expected group, key, or policy count differs from 1), record the printed live `groupId` and `keyId`, and verify the manual probe. Because `SystemConfigDaoDbImpl.get()` reads `system_config` from PostgreSQL on each request, the remap takes effect immediately without restarting `deploy/mcphub` — do **not** restart `deploy/mcphub` before updating `secret.sops.yaml`, or `MCPHUB_SETTINGS_SYNC=prune` will overwrite `system_config."toolPolicies"` back to the pre-migration UUIDs:
+
+```sh
+(
+  set -eu
+  PRIMARY=$(kubectl -n ai get cluster mcphub-db -o jsonpath='{.status.currentPrimary}')
+  [ -n "$PRIMARY" ] || { echo "mcphub-db currentPrimary is empty" >&2; exit 1; }
+  kubectl -n ai exec -i "$PRIMARY" -c postgres -- psql -U postgres -d mcphub -v ON_ERROR_STOP=1 <<'SQL'
+DO $$
+DECLARE
+  v_group_id text;
+  v_key_id text;
+  v_policy_count integer;
+  v_updated jsonb;
+BEGIN
+  SELECT id::text INTO STRICT v_group_id FROM groups WHERE name = 'homelab-read';
+  SELECT id::text INTO STRICT v_key_id FROM bearer_keys WHERE name = 'grafana-mcp-functional-probe';
+
+  SELECT count(*) INTO v_policy_count
+  FROM system_config, jsonb_array_elements("toolPolicies"::jsonb) AS elem
+  WHERE id = 'default' AND elem->>'tool' = 'list_datasources';
+  IF v_policy_count <> 1 THEN
+    RAISE EXCEPTION 'Expected exactly 1 list_datasources toolPolicy, found %', v_policy_count;
+  END IF;
+
+  SELECT jsonb_agg(
+    CASE
+      WHEN elem->>'tool' = 'list_datasources' THEN
+        jsonb_set(
+          jsonb_set(elem, '{groupId}', to_jsonb(v_group_id)),
+          '{keyId}', to_jsonb(v_key_id)
+        )
+      ELSE elem
+    END
+  ) INTO v_updated
+  FROM system_config, jsonb_array_elements("toolPolicies"::jsonb) AS elem
+  WHERE id = 'default';
+
+  UPDATE system_config
+  SET "toolPolicies" = v_updated::text
+  WHERE id = 'default';
+
+  RAISE NOTICE 'Remapped toolPolicies: groupId=% keyId=%', v_group_id, v_key_id;
+END $$;
+SQL
+  kubectl -n ai create job --from=cronjob/grafana-mcp-functional-probe grafana-mcp-manual-probe
+  kubectl -n ai wait --for=condition=complete job/grafana-mcp-manual-probe --timeout=2m
+  kubectl -n ai logs job/grafana-mcp-manual-probe
+  kubectl -n ai delete job grafana-mcp-manual-probe
+)
+```
+
+Confirm the probe principal's tool policy is active right away by verifying `tools/list` on `https://mcphub.home.kelch.io/mcp/homelab-read` with the probe bearer Secret returns only `grafana-list_datasources`. Then immediately update `systemConfig.toolPolicies[0].groupId` and `keyId` in `kubernetes/apps/ai/mcphub/app/secret.sops.yaml` to the printed live DB UUIDs and push to `main`: Stakater Reloader restarts `deploy/mcphub`, `MCPHUB_SETTINGS_SYNC=prune` confirms `systemConfig.toolPolicies unchanged (1 rules)`, and future pod restarts keep the live policy intact. Re-verify `tools/list` with the probe Secret after that restart, confirm OAuth discovery (`curl -fsS https://mcphub.home.kelch.io/.well-known/oauth-authorization-server` and `curl -fsS https://mcphub.home.kelch.io/.well-known/oauth-protected-resource/mcp/research`), and complete a live Kanidm OAuth login from T3 Code against `https://mcphub.home.kelch.io/mcp/research`.
 
 ## Alerts and memory monitoring
 

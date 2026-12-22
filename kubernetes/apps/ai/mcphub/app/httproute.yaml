@@ -1,9 +1,9 @@
 ---
-# LAN-only MCP transports via the admin gateway. MCPHub's native SSE transport
-# advertises ${BASE_PATH}/messages to clients. With BASE_PATH=/sse, the more
-# specific /sse/messages rule passes that companion endpoint through while the
-# general /sse rule rewrites public /sse/<group> to internal /sse/sse/<group>.
-# The dashboard, management API, OAuth, discovery, and root paths do not match.
+# LAN-only MCP transports plus OAuth 2.1 discovery, authorization server, and
+# Kanidm Better Auth login/consent routes via the admin gateway. The dashboard
+# root (/), local password login (/api/auth/login), upstream OAuth relay/callback
+# (/oauth/relay, /oauth/callback), management API (/api/servers, /api/settings),
+# and OpenAPI routes do not match.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -19,28 +19,52 @@ spec:
         - path:
             type: PathPrefix
             value: /mcp
-      filters:
-        - type: URLRewrite
-          urlRewrite:
-            path:
-              type: ReplacePrefixMatch
-              replacePrefixMatch: /sse/mcp
+        - path:
+            type: PathPrefix
+            value: /sse
+        - path:
+            type: PathPrefix
+            value: /messages
       backendRefs: &backendRefs
         - name: mcphub
           port: 3000
     - matches:
         - path:
             type: PathPrefix
-            value: /sse/messages
+            value: /.well-known/oauth-protected-resource
+        - path:
+            type: PathPrefix
+            value: /.well-known/oauth-authorization-server
+        - path:
+            type: PathPrefix
+            value: /oauth/authorize
+        - path:
+            type: PathPrefix
+            value: /oauth/token
+        - path:
+            type: PathPrefix
+            value: /oauth/register
+        - path:
+            type: PathPrefix
+            value: /oauth/userinfo
       backendRefs: *backendRefs
     - matches:
         - path:
             type: PathPrefix
-            value: /sse
-      filters:
-        - type: URLRewrite
-          urlRewrite:
-            path:
-              type: ReplacePrefixMatch
-              replacePrefixMatch: /sse/sse
+            value: /login
+        - path:
+            type: PathPrefix
+            value: /api/auth/better
+        - path:
+            type: PathPrefix
+            value: /api/better-auth/user
+        - path:
+            type: PathPrefix
+            value: /config
+        - path:
+            type: PathPrefix
+            value: /public-config
+        - path:
+            type: PathPrefix
+            value: /assets
       backendRefs: *backendRefs

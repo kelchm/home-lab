@@ -69,7 +69,15 @@ spec:
           expr: |
             (
               count by (namespace, pod) (kube_pod_init_container_info{cluster="k8s-prod", container="plugin-barman-cloud"})
-              or count by (namespace, pod) (cnpg_collector_up{cluster="k8s-prod"})
+              or (
+                count by (namespace, pod) (cnpg_collector_up{cluster="k8s-prod"})
+                # ai/mcphub-db intentionally omits Barman S3 WAL archiving (servers and
+                # groups are synced declaratively from Git/SOPS via MCPHUB_SETTINGS_SYNC,
+                # and Longhorn backs up the PVCs nightly). If Barman is added later, the
+                # init-container branch above automatically starts monitoring it.
+                unless on (namespace, pod)
+                count by (namespace, pod) (cnpg_collector_up{cluster="k8s-prod", namespace="ai", pod=~"mcphub-db-.*"})
+              )
             )
             unless on (namespace, pod) barman_cloud_cloudnative_pg_io_last_available_backup_timestamp{cluster="k8s-prod"}
           for: 30m

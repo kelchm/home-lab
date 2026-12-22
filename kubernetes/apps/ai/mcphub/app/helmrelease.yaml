@@ -1,9 +1,10 @@
 ---
-# File-backed MCP gateway.
-# MCPHub reads its complete, immutable file-mode configuration from the
-# SOPS-managed Secret. Capability groups and workload-scoped bearer keys are
-# documented in ../README.md. There is no PostgreSQL, Redis, dashboard, or
-# client OAuth.
+# MCP gateway with hybrid authentication: Kanidm-backed OAuth 2.1 (via Better
+# Auth + CNPG PostgreSQL) for interactive clients such as T3 Code, coexisting
+# with static scoped bearer keys for headless workloads (Hermes, Flatrate, and
+# the Grafana functional probe). Backends and groups are declaratively synced
+# from the SOPS-managed settings Secret on startup (MCPHUB_SETTINGS_SYNC=prune).
+# Capability groups and principals are documented in ../README.md.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -21,7 +22,7 @@ spec:
         # from splitting those sessions during an update.
         strategy: Recreate
         annotations:
-          secret.reloader.stakater.com/reload: mcphub-settings
+          secret.reloader.stakater.com/reload: mcphub-settings,mcphub-kanidm-oauth2-credentials,mcphub-db-app
         containers:
           app:
             image:
@@ -30,15 +31,23 @@ spec:
             env:
               NODE_ENV: production
               PORT: "3000"
-              # Keep the SSE transport's required messages endpoint below the
-              # only externally exposed /sse prefix; httproute.yaml rewrites
-              # the public MCP and SSE paths to this internal base path.
-              BASE_PATH: /sse
               MCPHUB_SETTING_PATH: /tmp/mcp_settings.json
-              USE_DB: "false"
-              DISABLE_WEB: "true"
-              # There is no dashboard route, but also reject mutations if one
-              # is reached accidentally from inside the cluster.
+              USE_DB: "true"
+              # Declaratively reconcile mcpServers, groups, and toolPolicies
+              # from mcp_settings.json into PostgreSQL on every startup while
+              # preserving OAuth clients, tokens, and Better Auth sessions.
+              MCPHUB_SETTINGS_SYNC: prune
+              DB_URL:
+                valueFrom:
+                  secretKeyRef:
+                    name: mcphub-db-app
+                    key: uri
+              DB_POOL_SIZE: "5"
+              # Serve the frontend SPA solely for the /login and OAuth consent
+              # screens allowlisted in httproute.yaml. READONLY=true continues
+              # to block management API mutations; OAuth and Better Auth routes
+              # are unaffected.
+              DISABLE_WEB: "false"
               READONLY: "true"
               TRUST_PROXY: "1"
               HOME: /tmp
@@ -48,6 +57,24 @@ spec:
                   secretKeyRef:
                     name: mcphub-settings
                     key: JWT_SECRET
+              BETTER_AUTH_ENABLED: "true"
+              BETTER_AUTH_URL: https://mcphub.home.kelch.io
+              BETTER_AUTH_SECRET:
+                valueFrom:
+                  secretKeyRef:
+                    name: mcphub-settings
+                    key: BETTER_AUTH_SECRET
+              BETTER_AUTH_OIDC_ENABLED: "true"
+              BETTER_AUTH_OIDC_PROVIDER_ID: kanidm
+              BETTER_AUTH_OIDC_DISCOVERY_URL: https://auth.home.kelch.io/oauth2/openid/mcphub/.well-known/openid-configuration
+              BETTER_AUTH_OIDC_SCOPES: openid,profile,email
+              BETTER_AUTH_OIDC_PKCE: "true"
+              OIDC_CLIENT_ID: mcphub
+              OIDC_CLIENT_SECRET:
+                valueFrom:
+                  secretKeyRef:
+                    name: mcphub-kanidm-oauth2-credentials
+                    key: CLIENT_SECRET
             probes:
               startup:
                 enabled: true
@@ -63,7 +90,7 @@ spec:
                       - node
                       - -e
                       - >-
-                        fetch('http://127.0.0.1:3000/sse/mcp/homelab-read',
+                        fetch('http://127.0.0.1:3000/mcp/homelab-read',
                         {method:'OPTIONS'})
                         .then(async(response)=>{const ok=response.status===200&&
                         response.headers.get('allow')?.includes('POST');
@@ -120,14 +147,14 @@ spec:
       settings:
         type: secret
         name: mcphub-settings
-        # Keep JWT_SECRET available only through the environment reference.
-        # MCPHub needs only the JSON settings file on disk.
+        # Keep JWT_SECRET and BETTER_AUTH_SECRET available only through env
+        # references. MCPHub needs only the JSON settings file on disk.
         items:
           - key: mcp_settings.json
             path: mcp_settings.json
         globalMounts:
-          # MCPHub writes the bearer-key usage sidecar alongside this file.
-          # Mount only the file read-only so the /tmp emptyDir stays writable.
+          # Mount only the settings JSON file read-only so the /tmp emptyDir
+          # stays writable for runtime temp files and npm cache.
           - path: /tmp/mcp_settings.json
             subPath: mcp_settings.json
             readOnly: true
