@@ -39,13 +39,13 @@ Host spark-nix
   LogLevel ERROR
 ```
 
-Then add `--build-host spark-nix` to the usual `nixos-rebuild` command.
+Then add `--build-host spark-nix` to the usual `nixos-rebuild` command. `kubectl` prints `command terminated with exit code 255` whenever a connection closes; that is harmless, and the remote command's own exit status still comes through.
 
 ### Limits
 
-Both containers share 24 GiB of memory and 14 CPUs' worth of time. A kernel build plus an ordinary Nix build fits; a kernel build plus a CUDA image build does not, so run one heavy build at a time.
+Both containers share 24 GiB of memory and 14 CPUs' worth of time. A kernel build plus an ordinary Nix build fits. A kernel build plus a CUDA image build can go over, so run one heavy build at a time.
 
-| Build | Peak memory |
+| Build | Peak memory, not counting file cache |
 |---|---|
 | Talos kernel | 17 GiB for about a minute near the end, under 5 GiB otherwise |
 | CUDA image (`glm53-mia`, `TOOLS=1`) | 16 GiB |
@@ -55,7 +55,7 @@ Going over the limit kills one whole container, not just the offending step. It 
 
 ### Caches
 
-Both caches are on spark-1's data disk and survive restarts. BuildKit trims its cache to about 150 GB, and a daily pass trims the Nix store to about 100 GB. To clear them by hand while nothing is building:
+Both caches are on spark-1's data disk and survive restarts. BuildKit trims its cache to about 150 GiB, and a daily pass trims the Nix store to about 100 GB. To clear them by hand while nothing is building:
 
 ```sh
 docker buildx prune --builder spark --all
