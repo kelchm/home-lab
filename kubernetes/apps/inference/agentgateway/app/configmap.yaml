@@ -75,9 +75,42 @@ data:
             expression: |-
               "x-api-key" in request.headers ? request.headers["x-api-key"] : ("authorization" in request.headers && request.headers["authorization"].startsWith("Bearer ") ? request.headers["authorization"].substring(7) : "")
           keys:
+            # Shared Pi key, kept until every machine uses its own key below.
             - key: $PI_KEY
               metadata:
                 client: pi
+              allowedModels:
+                - GLM-5.3-Flash
+                - Muse-Glimmer-1.5
+            # One key per machine running Pi. Only hashes live here; the random raw keys
+            # are in 1Password. Deleting an entry revokes that machine without a restart.
+            - keyHash: sha256:2640f3551dd0e1bb4b05692f1ffd809e0d721bc506772a27524c1017254ca096
+              metadata:
+                client: pi-hyperion
+              allowedModels:
+                - GLM-5.3-Flash
+                - Muse-Glimmer-1.5
+            - keyHash: sha256:4d47f92077d49acfb2aa996be811731008249c159ada463c5f3473d863aab3a1
+              metadata:
+                client: pi-persephone
+              allowedModels:
+                - GLM-5.3-Flash
+                - Muse-Glimmer-1.5
+            - keyHash: sha256:dc912e3b3b6279586ddf4d92ab1f1041407896ef6d14c4f91d866e70a3862eba
+              metadata:
+                client: pi-motile
+              allowedModels:
+                - GLM-5.3-Flash
+                - Muse-Glimmer-1.5
+            - keyHash: sha256:36275eafbdbf185f6ab3e447028ca8fc1c5cbcbb95433b394dd87db663175bf0
+              metadata:
+                client: pi-talaria
+              allowedModels:
+                - GLM-5.3-Flash
+                - Muse-Glimmer-1.5
+            - keyHash: sha256:7f0f4e2caca97eddd6314c70e6805191dde4ebe020468d8d753862432c0b47fc
+              metadata:
+                client: pi-thinkpad
               allowedModels:
                 - GLM-5.3-Flash
                 - Muse-Glimmer-1.5
