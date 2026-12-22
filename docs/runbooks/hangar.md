@@ -17,7 +17,13 @@ The [off-site job](../../synology/offsite-backup/README.md) sends the database b
 
 ## Projects, names and cards
 
-One project, one Hangar organisation. A dataset is `<project>/<what>`, such as `birdsong/dawn-recordings`; a new version is a new commit to the same name. In a repository, refer to an exact version as `datasets/<project>/<what>@<commit>`, never by tag or branch, which a machine can delete. Mirrored models keep their upstream names. A model that no longer exists upstream gets a new commit ID, so record the old one as a tag, `upstream-<first 12 characters>`.
+One project, one Hangar organisation. A dataset is `<project>/<what>`, such as `birdsong/dawn-recordings`. The name says what it is, never has a date, and stays the same for good.
+
+- **A correction or an addition** is a new commit to the same dataset.
+- **A fresh copy of something that keeps changing**, such as a database capture or an API's replies, goes in its own folder, named for the day it was taken: `2026-12-13/`, later `2027-02-01/` beside it. Lists show only names, so a new capture committed over the old one would look like a correction and hide it. The card says what each folder is and what used it.
+- **To cite a dataset** from a repository, give the commit, and the dated folder if there is one: `datasets/<project>/<what>@<commit>`, folder `2026-12-13/`. Never cite a tag or branch, which a machine can delete.
+
+Mirrored models keep their upstream names. A model that no longer exists upstream gets a new commit ID, so record the old one as a tag, `upstream-<first 12 characters>`.
 
 Every dataset has a `README.md`, its card. Search matches `pretty_name`, `description`, `tags`, and the name.
 
@@ -48,6 +54,16 @@ hangar push ./dawn datasets/birdsong/dawn-recordings --create --json
 hangar search "dawn chorus" --type dataset --json
 hangar pull datasets/birdsong/dawn-recordings --revision <commit> --to ./dawn
 ```
+
+A push adds and replaces files, and never removes any. To add a dated folder, push the directory that contains it, along with an updated card, or its files land at the top level:
+
+```sh
+# ./new holds README.md and 2027-02-01/
+hangar push ./new datasets/birdsong/station-api --json
+hangar pull datasets/birdsong/station-api --revision <commit> --include '2027-02-01/*' --to ./station
+```
+
+That pattern also reaches files in deeper folders.
 
 The files of an interrupted push are never listed; run it again and it continues. If it was the first push, the dataset can exist empty until then. A pull checks every file's hash. Pack very many small files into one archive first. Files over 50 GB need `hangar pull`, because `hf download` refuses them. Prefer `hangar push` to `hf upload`: Hangar keeps a second copy of what `hf upload` sends for 28 days.
 
