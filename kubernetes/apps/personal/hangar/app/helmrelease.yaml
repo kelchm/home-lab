@@ -101,15 +101,17 @@ spec:
               # client bytes before Hangar has checked them.
               - name: HANGAR_PULL_PULL_THROUGH_ENABLED
                 value: "false"
-              # Deleted repositories can be restored, and files nothing refers
-              # to are kept, for as long as the database can be rolled back.
+              # Nothing is purged for 35 days: deleted repositories, files
+              # nothing refers to, and Git packs replaced by compaction. Any
+              # database backup, kept 30 days, then still finds its files. The
+              # pack setting matters most: its default is one hour, and an
+              # older database cannot read a repository compacted since.
               - name: HANGAR_REPOS_RESTORE_WINDOW
-                value: 720h
+                value: 840h
               - name: HANGAR_GC_GRACE_PERIOD
-                value: 720h
-              # `hf upload` leaves a second copy of what it sent for this long.
-              - name: HANGAR_XET_XORB_RETENTION
-                value: 24h
+                value: 840h
+              - name: HANGAR_GIT_PACK_GRACE_PERIOD
+                value: 840h
               - name: HANGAR_LFS_VERIFY_WAIT
                 value: 1h
               - name: HANGAR_GIT_CACHE_SIZE

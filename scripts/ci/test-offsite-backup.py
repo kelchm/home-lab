@@ -85,6 +85,9 @@ def run_case(parent, label, mutate=None, invalid=None, curl_status=0):
     lines = output.splitlines()
     calls = [line for line in lines if line.startswith('KOPIA ')]
     assert calls[0].startswith('KOPIA repository connect s3 '), (label, output)
+    # Before any snapshot, or Hangar's bucket would go off-site.
+    assert calls.pop(1) == ('KOPIA policy set /sources/object-storage --no-auto-maintenance '
+                            '--add-ignore /data/k8s-prod-hangar/ --add-ignore /meta/k8s-prod-hangar/'), (label, output)
     pings = [line for line in lines if line.startswith('CURL ')]
     expected_status = '1' if invalid else '0'
     assert [line.split()[-1] for line in pings] == [

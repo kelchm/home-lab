@@ -44,7 +44,9 @@ done
 cli pull datasets/hangar-admin/one --to /work/out >/dev/null 2>&1
 cmp "$work/set/data.bin" "$work/out/data.bin"
 
-# The licence and the notice of changes must travel with the binary.
+# The licences, upstream's notices and the list of changes travel with the binary.
 docker cp "$name:/usr/share/doc/hangar" "$work/doc" >/dev/null
-[[ -s "$work/doc/LICENSE" && -s "$work/doc/NOTICE.md" ]]
+for file in LICENSE NOTICE MODIFICATIONS.md licences/Ollama.txt licences/SecLists.txt; do
+  [[ -s "$work/doc/$file" ]] || { echo "missing /usr/share/doc/hangar/$file" >&2; exit 1; }
+done
 echo "$(cli version): saved, found by title and tag, and fetched a dataset."

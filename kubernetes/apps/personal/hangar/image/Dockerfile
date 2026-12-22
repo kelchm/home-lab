@@ -21,5 +21,8 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}"
 # Upstream's image, with only the binary replaced.
 FROM ghcr.io/hangar-hub/hangar:1.4.2@sha256:111e657e897535deb45711f2b3b48263374fa7bc2f1e73b7d28c1749ca432c41
 COPY --from=build /out/hangar /usr/bin/hangar
-COPY --from=build /src/LICENSE /usr/share/doc/hangar/
-COPY NOTICE.md patches /usr/share/doc/hangar/
+# Upstream's licence and notices, the third-party licences those name, and ours.
+COPY --from=build /src/LICENSE /src/NOTICE /usr/share/doc/hangar/
+COPY --from=build /src/internal/ollama/third_party/ollama/LICENSE /usr/share/doc/hangar/licences/Ollama.txt
+COPY licences /usr/share/doc/hangar/licences/
+COPY MODIFICATIONS.md patches /usr/share/doc/hangar/

@@ -3,10 +3,10 @@ feat(repo): search descriptions, tags and card titles
 For Hangar v1.4.2 (d5099bc).
 
 diff --git a/internal/repo/list.go b/internal/repo/list.go
-index 11f9010..4559313 100644
+index 11f9010..08af5da 100644
 --- a/internal/repo/list.go
 +++ b/internal/repo/list.go
-@@ -272,12 +272,8 @@ func (f *listFilter) apply(q *bun.SelectQuery) *bun.SelectQuery {
+@@ -272,12 +272,9 @@ func (f *listFilter) apply(q *bun.SelectQuery) *bun.SelectQuery {
  	if len(opts.Namespaces) > 0 {
  		q = q.Where("lower(ns.name) IN (?)", bun.List(lowerAll(opts.Namespaces)))
  	}
@@ -16,15 +16,20 @@ index 11f9010..4559313 100644
 -			fn = "strpos"
 -		}
 -		q = q.Where(fn+"(lower(ns.name || '/' || repo.name), ?) > 0", strings.ToLower(opts.Search))
-+	for _, word := range strings.Fields(strings.ToLower(opts.Search)) {
++	words := strings.Fields(strings.ToLower(opts.Search))
++	for _, word := range words[:min(len(words), maxSearchWords)] {
 +		q = q.Where(s.searchExpr(), word, word)
  	}
  	if opts.Mirror != nil {
  		if *opts.Mirror {
-@@ -302,6 +298,26 @@ func (s *Store) mirrorExpr() string {
+@@ -302,6 +299,31 @@ func (s *Store) mirrorExpr() string {
  	return "COALESCE((repo.settings->>'mirror')::boolean, false)"
  }
  
++// maxSearchWords is how many words of a search are matched; more would nest
++// the query deeper than SQLite allows.
++const maxSearchWords = 16
++
 +// searchExpr matches one lower-case word against a Repo's ID, description
 +// and tags, and against the title, description and tags of its card at the
 +// head of the default branch. It takes the word twice.
@@ -38,7 +43,8 @@ index 11f9010..4559313 100644
 +	}
 +	return "(" + find + "(lower(ns.name || '/' || repo.name || ' ' || repo.description || ' ' || " + tags + "), ?) > 0 OR " +
 +		"EXISTS (SELECT 1 FROM refs AS hr JOIN metadata AS m ON m.repo_id = hr.repo_id AND m.commit_sha = hr.target " +
-+		"WHERE hr.repo_id = repo.id AND hr.name = " + defaultBranchRefExpr + " AND " + find + "(lower(" + card + "), ?) > 0))"
++		"WHERE hr.repo_id = repo.id AND hr.name = " + defaultBranchRefExpr + " AND m.indexer_version = " +
++		"(SELECT MAX(v.indexer_version) FROM metadata AS v WHERE v.repo_id = m.repo_id AND v.commit_sha = m.commit_sha) AND " + find + "(lower(" + card + "), ?) > 0))"
 +}
 +
 +// defaultBranchRefExpr is the full name of a Repo's default branch, as
@@ -63,13 +69,20 @@ index 08c142b..da50285 100644
  		Where("repo.id IN (?)", bun.List(batch)).Scan(ctx, &sources); err != nil {
  		return fmt.Errorf("repo: read list facts sources: %w", err)
 diff --git a/internal/repo/listfacts_test.go b/internal/repo/listfacts_test.go
-index 7b2611e..b96cbfb 100644
+index 7b2611e..cc0e7c6 100644
 --- a/internal/repo/listfacts_test.go
 +++ b/internal/repo/listfacts_test.go
-@@ -470,3 +470,45 @@ func TestListFactsHidePrivateRepos(t *testing.T) {
+@@ -470,3 +470,56 @@ func TestListFactsHidePrivateRepos(t *testing.T) {
  		}
  	})
  }
++
++// repoID returns the ID of the Repo with a name.
++func (w *factsWorld) repoID(name string) uuid.UUID {
++	var r db.Repo
++	require.NoError(w.e.t, w.e.d.NewSelect().Model(&r).Column("id").Where("name = ?", name).Scan(w.e.ctx))
++	return r.ID
++}
 +
 +// TestListSearchesCards checks that a search finds a Repo by words of its
 +// ID, its description and tags, and its card's title, description and tags
@@ -93,10 +106,14 @@ index 7b2611e..b96cbfb 100644
 +		add("two", strings.Repeat("2", 40), map[string]any{"pretty_name": "Kiln Log"}, nil, "internal")
 +		add("three", strings.Repeat("3", 40), map[string]any{"pretty_name": "Dawn Patrol"}, nil, "private")
 +		add("four", strings.Repeat("4", 40), nil, nil, "internal")
++		// Results of an older indexer for the same Commit do not count.
++		_, err := d.NewInsert().Model(&db.Metadata{RepoID: w.repoID("one"), Commit: strings.Repeat("1", 40), IndexerVersion: index.Version - 1,
++			Summary: []byte(`{"card_data":{"pretty_name":"Outdated"}}`), IndexedAt: start}).Exec(w.e.ctx)
++		require.NoError(t, err)
 +		for _, svc := range []*repo.Store{w.sql, w.mem} {
 +			for q, want := range map[string][]string{
 +				"dawn": {"one"}, "CHORUS dawn": {"one"}, "recordings": {"one"}, "birdsong audio": {"one"}, "alice/two kiln": {"two"},
-+				"kept": {"four", "one", "two"}, "setting-two": {"two"}, "dawn kiln": nil, "superseded": nil, "license": nil, "0%": {"one"}, "%": {"one"}, "_": nil,
++				"kept": {"four", "one", "two"}, "setting-two": {"two"}, "dawn kiln": nil, "superseded": nil, "outdated": nil, strings.Repeat("dawn ", 1000): {"one"}, "license": nil, "0%": {"one"}, "%": {"one"}, "_": nil,
 +				"  ": {"four", "one", "two"},
 +			} {
 +				for _, facets := range []bool{false, true} {

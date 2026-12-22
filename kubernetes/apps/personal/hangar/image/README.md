@@ -9,11 +9,11 @@ Upstream's Hangar 1.4.2 image with its binary rebuilt from the same source plus 
 
 Neither has been offered upstream.
 
-Hangar is licensed under the Elastic License 2.0, which allows this but requires the licence and a notice of the changes to travel with it. Both are in `/usr/share/doc/hangar`.
+Hangar is licensed under the Elastic License 2.0, which allows this but requires its licence and notices, and a notice of the changes, to travel with it. They are in `/usr/share/doc/hangar`, with the licences of the third-party data its `NOTICE` names. `licences/SecLists.txt` is from SecLists itself, because the copy in Hangar 1.4.2 is cut short.
 
 ## Update
 
-1. Put the new release's commit, version and image digest in `Dockerfile` and `NOTICE.md`, with the Go and Node versions that release uses.
+1. Put the new release's commit, version and image digest in `Dockerfile` and `MODIFICATIONS.md`, with the Go and Node versions that release uses.
 2. Build it: `docker build --build-arg VERSION=test kubernetes/apps/personal/hangar/image`. A patch that no longer applies, or whose test fails, stops the build. Rebase it on a checkout of the release, or delete it if upstream has fixed the problem.
 3. Raise the tag in the workflow and `helmrelease.yaml`, then follow [Upgrades](../../../../../docs/runbooks/hangar.md#upgrades).
 

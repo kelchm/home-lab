@@ -9,7 +9,8 @@ Reads both, changes neither. docs/runbooks/hangar.md has the procedure.
     recover.py BUCKET_FOLDER OUTPUT_FOLDER [PATTERN ...]
 
 A pattern selects repositories, such as 'datasets/birdsong/*'. Without one,
-everything is written. Exits 1 if any file is missing or damaged.
+everything is written. Every file is checked against its hash. Exits 1 if
+anything is missing, damaged or could not be written.
 """
 import csv
 import fnmatch
@@ -26,17 +27,25 @@ HEADS = """
 SELECT r.id, r.type || 's/' || n.name || '/' || r.name AS name, f.target
 FROM repos r
 JOIN namespaces n ON n.id = r.namespace_id
-JOIN refs f ON f.repo_id = r.id AND f.name = CASE
+LEFT JOIN refs f ON f.repo_id = r.id AND f.name = CASE
   WHEN r.default_branch LIKE 'refs/%' THEN r.default_branch
   ELSE 'refs/heads/' || r.default_branch END
 WHERE r.deleted_at IS NULL
 ORDER BY 2
 """
-# A large file's entry in Git: its real content is stored once, by SHA-256.
+# A large file's entry in Git names its real content, which is stored once by
+# SHA-256. As strict as Hangar, so a file that only resembles one stays itself.
 POINTER = re.compile(
-    rb"\Aversion https://git-lfs\.github\.com/spec/v1\n(?:[a-z0-9.-]+ .*\n)*?"
-    rb"oid sha256:([0-9a-f]{64})\nsize (\d+)\n"
+    rb"version https://git-lfs\.github\.com/spec/v1\n(?:ext-[^ \n]+ [^\n]*\n)*"
+    rb"oid sha256:([0-9a-f]{64})\nsize (0|[1-9][0-9]*)\n"
 )
+POINTER_MAX = 1024
+
+
+def safe(path):
+    """Whether a name from the database or Git stays inside the output folder."""
+    parts = path.split("/")
+    return "\0" not in path and not any(part in ("", ".", "..") or part.lower() == ".git" for part in parts)
 
 
 def copy_checked(source, target, digest, size):
@@ -44,7 +53,7 @@ def copy_checked(source, target, digest, size):
     if not source.exists():
         return "not in the bucket"
     seen, count = hashlib.sha256(), 0
-    with open(source, "rb") as src, open(target, "wb") as dst:
+    with open(source, "rb") as src, open(target, "xb") as dst:
         while chunk := src.read(1 << 20):
             seen.update(chunk)
             count += len(chunk)
@@ -73,17 +82,32 @@ def recover(repo_id, commit, bucket, out):
             if kind != "blob" or mode == "120000":
                 problems.append((path, f"skipped, not a plain file ({kind} {mode})"))
                 continue
-            data = subprocess.run([*git, "cat-file", "blob", oid], check=True, capture_output=True).stdout
-            target = out / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if pointer := POINTER.match(data):
-                digest = pointer[1].decode()
-                stored = bucket / "lfs/sha256" / digest[:2] / digest[2:4] / digest
-                if problem := copy_checked(stored, target, digest, int(pointer[2])):
-                    problems.append((path, problem))
+            if not safe(path):
+                problems.append((path, "skipped, the name leads outside the output folder"))
+                continue
+            try:
+                data = subprocess.run([*git, "cat-file", "blob", oid], check=True, capture_output=True).stdout
+                if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != oid:
+                    problems.append((path, "DAMAGED in Git"))
                     continue
-            else:
-                target.write_bytes(data)
+                target = out / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if len(data) <= POINTER_MAX and (pointer := POINTER.fullmatch(data)):
+                    digest = pointer[1].decode()
+                    stored = bucket / "lfs/sha256" / digest[:2] / digest[2:4] / digest
+                    if problem := copy_checked(stored, target, digest, int(pointer[2])):
+                        problems.append((path, problem))
+                        continue
+                else:
+                    with open(target, "xb") as file:
+                        file.write(data)
+            except FileExistsError:
+                # Such as Data.csv and data.csv on a disk that ignores case.
+                problems.append((path, "NOT WRITTEN, another file already has this name here"))
+                continue
+            except (OSError, subprocess.CalledProcessError) as error:
+                problems.append((path, f"FAILED: {error}"))
+                continue
             written += 1
     return written, problems
 
@@ -101,16 +125,22 @@ def main():
             continue
         matched += 1
         target = out / repo["name"]
-        if target.exists():
+        written = 0
+        if not safe(repo["name"]):
+            problems = [("", "skipped, the name leads outside the output folder")]
+        elif not repo["target"]:
+            problems = [("", "nothing recovered, the database has no newest version for it")]
+        elif target.exists():
             sys.exit(f"{target} already exists; choose an empty output folder")
-        try:
-            written, problems = recover(repo["id"], repo["target"], bucket, target)
-        except (OSError, subprocess.CalledProcessError) as error:
-            written, problems = 0, [("", f"FAILED: {error}")]
+        else:
+            try:
+                written, problems = recover(repo["id"], repo["target"], bucket, target)
+            except (OSError, subprocess.CalledProcessError) as error:
+                problems = [("", f"FAILED: {error}")]
         failed += bool(problems)
         print(f"{repo['name']}: {written} files" + (f", {len(problems)} problems" if problems else ""), flush=True)
         for path, problem in problems:
-            print(f"  {path}: {problem}")
+            print(f"  {path or repo['name']}: {problem}")
     print(f"{matched} repositories, {failed} with problems")
     return 1 if failed or not matched else 0
 

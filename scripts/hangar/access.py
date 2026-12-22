@@ -2,12 +2,13 @@
 """Add projects and machines to Hangar.
 
     access.py project NAME ...    create a project and let every machine write to it
-    access.py machine NAME        create or renew a machine, and save its token to a file
-    access.py cancel NAME         cancel a machine's tokens at once
+    access.py machine NAME        create a machine, or replace its token, and save the token to a file
+    access.py cancel NAME         shut a machine out at once
     access.py list                show projects, machines and their tokens
 
-A project is a Hangar organisation. A machine is a local account that can
-read, add and update datasets in every project, but not delete them.
+A project is a Hangar organisation. A machine is an account made here that can
+read, add and update datasets in every project, but not delete them. Every
+account that is neither an admin nor signed in through Kanidm counts as one.
 
 Set HANGAR_URL (default https://hangar.home.kelch.io) and HANGAR_ADMIN_TOKEN,
 an admin-scope token from Settings, Tokens.
@@ -20,10 +21,11 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 URL = os.environ.get("HANGAR_URL", "https://hangar.home.kelch.io").rstrip("/")
-# Accounts made here carry this address, which is how the script tells them from people.
-DOMAIN = "machines.invalid"
+# Ignored by Git, because this repository is public.
+TOKENS = Path(__file__).resolve().parents[2] / ".private"
 
 
 class Hangar:
@@ -47,7 +49,8 @@ class Hangar:
             with self.http.open(request) as response:
                 return json.loads(response.read() or "null")
         except urllib.error.HTTPError as error:
-            sys.exit(f"{method} {path}: HTTP {error.code} {error.read().decode(errors='replace')[:300]}")
+            shown = "/auth/reset/..." if path.startswith("/auth/reset/") else path
+            sys.exit(f"{method} {shown}: HTTP {error.code} {error.read().decode(errors='replace')[:300]}")
 
     def every(self, path):
         cursor, items = "", []
@@ -66,16 +69,24 @@ def main():
     if not os.environ.get("HANGAR_ADMIN_TOKEN"):
         sys.exit("Set HANGAR_ADMIN_TOKEN to an admin-scope token first.")
     hangar = Hangar(os.environ["HANGAR_ADMIN_TOKEN"])
-    machines = {u["username"]: u for u in hangar.every("/admin/users") if u.get("email", "").endswith("@" + DOMAIN)}
+    machines = {u["username"]: u for u in hangar.every("/admin/users") if not u["is_admin"] and not u.get("oidc_providers")}
+
+    def tokens_of(name):
+        return [t for t in hangar.every("/admin/tokens") if t.get("username") == name]
+
+    def revoke(tokens):
+        for token in tokens:
+            hangar("DELETE", f"/admin/tokens/{token['id']}")
+
     # Upstream owners such as openai-community are reserved for mirrored models.
     projects = [o["name"] for o in hangar.every("/admin/orgs") if not o.get("reserved_mirror")]
 
     if command == "list":
-        tokens = hangar.every("/admin/tokens")
         print("Projects:", ", ".join(projects) or "none")
-        for name in sorted(machines):
-            used = [t.get("last_used_at", "never")[:16] for t in tokens if t.get("username") == name]
-            print(f"Machine {name}: {len(used)} token(s)" + (f", last used {', '.join(used)}" if used else ""))
+        for name, user in sorted(machines.items()):
+            used = [t.get("last_used_at", "never")[:16] for t in tokens_of(name)]
+            state = "shut out" if user["disabled"] else f"{len(used)} token(s)" + (f", last used {', '.join(used)}" if used else "")
+            print(f"Machine {name}: {state}")
 
     elif command == "project" and names:
         for name in names:
@@ -88,29 +99,39 @@ def main():
     elif command == "machine" and len(names) == 1:
         name = names[0]
         if name not in machines:
-            machines[name] = hangar("POST", "/admin/users", {"username": name, "email": f"{name}@{DOMAIN}"})
+            machines[name] = hangar("POST", "/admin/users", {"username": name})
+        user = machines[name]
+        path = TOKENS / f"hangar-{name}.token"
+        if path.exists():
+            sys.exit(f"{path} is still there. Move or delete it first.")
+        if user["disabled"]:
+            hangar("PATCH", f"/admin/users/{user['id']}", {"disabled": False})
+        old = tokens_of(name)
         for project in projects:
             hangar("PUT", f"/orgs/{project}/members/{name}", {"role": "write"})
         # Only the account itself can make its token, so set a password that is
         # used once and thrown away.
         password = secrets.token_urlsafe(32)
-        link = hangar("POST", f"/admin/users/{machines[name]['id']}/reset-link")
+        link = hangar("POST", f"/admin/users/{user['id']}/reset-link")
         account = Hangar()
         account("POST", urllib.parse.urlsplit(link["url"]).path, {"password": password})
         account("POST", "/auth/login", {"username": name, "password": password})
         token = account("POST", "/me/tokens", {"name": name, "scope": "write"})["secret"]
-        path = os.path.abspath(f"hangar-{name}.token")
-        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+        TOKENS.mkdir(mode=0o700, exist_ok=True)
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
             file.write(token + "\n")
-        print(f"{name}: can write to {len(projects)} project(s). Token saved in {path}; move it to the machine and delete it here.")
+        revoke(old)
+        print(f"{name}: can write to {len(projects)} project(s), {len(old)} earlier token(s) cancelled.")
+        print(f"Its token is in {path}. Move it to the machine and delete it here.")
 
     elif command == "cancel" and len(names) == 1:
         if names[0] not in machines:
             sys.exit(f"No machine called {names[0]}.")
-        mine = [t for t in hangar.every("/admin/tokens") if t.get("username") == names[0]]
-        for token in mine:
-            hangar("DELETE", f"/admin/tokens/{token['id']}")
-        print(f"{names[0]}: {len(mine)} token(s) cancelled")
+        # Disable first, so it cannot make another token meanwhile.
+        hangar("PATCH", f"/admin/users/{machines[names[0]]['id']}", {"disabled": True})
+        mine = tokens_of(names[0])
+        revoke(mine)
+        print(f"{names[0]}: shut out, {len(mine)} token(s) cancelled. 'machine {names[0]}' lets it back in.")
 
     else:
         sys.exit(__doc__)
