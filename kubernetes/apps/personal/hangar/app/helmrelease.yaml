@@ -31,7 +31,7 @@ spec:
         containers:
           app:
             image:
-              # Hangar 1.4.2 with the patches in ../image/patches, built by
+              # Hangar 1.4.2 with our changes (../image), built by
               # .github/workflows/hangar-image.yaml. Pin the published digest
               # before resuming the Kustomization.
               repository: ghcr.io/kelchm/home-lab/hangar

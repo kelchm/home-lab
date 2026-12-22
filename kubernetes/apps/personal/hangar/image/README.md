@@ -1,22 +1,24 @@
 # Hangar image
 
-Upstream's Hangar 1.4.2 image with its binary rebuilt from the same source plus two patches. `.github/workflows/hangar-image.yaml` builds it for `linux/amd64`, tries it, and publishes `ghcr.io/kelchm/home-lab/hangar` from `main`.
+Upstream's Hangar 1.4.2 image with its binary rebuilt from [our fork](https://github.com/kelchm/hangar/tree/lab-1.4.2). `.github/workflows/hangar-image.yaml` builds it for `linux/amd64`, tries it, and publishes `ghcr.io/kelchm/home-lab/hangar` from `main`.
 
-| Patch | Why |
+The fork's `lab-1.4.2` branch is upstream's `v1.4.2` plus a few commits, listed in its [MODIFICATIONS.md](https://github.com/kelchm/hangar/blob/lab-1.4.2/MODIFICATIONS.md):
+
+| Change | Why |
 |---|---|
-| `0001-hash-shared-cache-files-on-import` | `hangar import --from-hf-cache` took names in Hugging Face's newest cache for SHA-256 hashes, so it skipped those files. Only the CLI needs it. |
-| `0002-search-descriptions-tags-and-card-titles` | Search matched only `namespace/name`. |
+| Hash files from the shared cache on import | `hangar import --from-hf-cache` took names in Hugging Face's newest cache for SHA-256 hashes, so it skipped those files. Only the CLI needs it. |
+| Search descriptions, tags and card titles | Search matched only `namespace/name`. |
+| Restore the full SecLists licence | Upstream's copy is cut short. |
 
-Neither has been offered upstream.
+None has been offered upstream.
 
-Hangar is licensed under the Elastic License 2.0, which allows this but requires its licence and notices, and a notice of the changes, to travel with it. They are in `/usr/share/doc/hangar`, with the licences of the third-party data its `NOTICE` names. `licences/SecLists.txt` is from SecLists itself, because the copy in Hangar 1.4.2 is cut short.
+Hangar is under the Elastic License 2.0, which allows this but requires its licence and notices, and a notice of the changes, to travel with it. The image carries them in `/usr/share/doc/hangar`.
+
+The fork is also our copy of the source, in case upstream disappears. Its `main` stays as upstream left it, and GitHub Actions are off there, because upstream's release workflow would run on any `v*` tag. Name our tags `lab-*`.
 
 ## Update
 
-1. Put the new release's commit, version and image digest in `Dockerfile` and `MODIFICATIONS.md`, with the Go and Node versions that release uses.
-2. Build it: `docker build --build-arg VERSION=test kubernetes/apps/personal/hangar/image`. A patch that no longer applies, or whose test fails, stops the build. Rebase it on a checkout of the release, or delete it if upstream has fixed the problem.
-3. Raise the tag in the workflow and `helmrelease.yaml`, then follow [Upgrades](../../../../../docs/runbooks/hangar.md#upgrades).
-
-## If upstream disappears
-
-The build downloads the source from GitHub. A Git bundle of the full history and the original image, for both architectures, were saved on 2026-12-22 to the owner's Mac under `~/Backups/hangar-upstream-2026-12-22`, with checksums. Clone the bundle and use it in place of the `ADD` line.
+1. In a clone of the fork, fetch upstream's new tag and start `lab-<version>` from it. Cherry-pick the commits above, leaving out any that upstream has fixed, and update `MODIFICATIONS.md`.
+2. Run `go test ./internal/repo ./internal/cli ./internal/auth`, tag it `lab-<version>-1`, and push the branch and tag. Never move a tag: it keeps the commit an image was built from.
+3. Put that commit, the new upstream image digest, and the Go and Node versions the release uses in `Dockerfile`.
+4. Raise the version in the workflow and `helmrelease.yaml`, then follow [Upgrades](../../../../../docs/runbooks/hangar.md#upgrades).

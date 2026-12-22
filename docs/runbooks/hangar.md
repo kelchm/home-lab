@@ -8,7 +8,7 @@ It is private. The household gateway serves it at home, and NetBird's existing p
 
 | Part | Detail |
 |---|---|
-| App | One pod in `personal`, running Hangar 1.4.2 with [two small patches](../../kubernetes/apps/personal/hangar/image/README.md). All file transfers pass through it, so clients never need the S3 endpoint. |
+| App | One pod in `personal`, running Hangar 1.4.2 with [small changes from our fork](../../kubernetes/apps/personal/hangar/image/README.md). All file transfers pass through it, so clients never need the S3 endpoint. |
 | Database | `hangar-db`, two instances, with WAL archiving and daily base backups to `k8s-prod-hangar-db`. It holds every name, version and card. See the [CloudNativePG runbook](cnpg-backup-restore.md). |
 | Files | Bucket `k8s-prod-hangar` on [Athena's S3 store](../../synology/s3-storage/README.md). Large files are stored whole, once each, named by SHA-256; everything else is in ordinary Git packs. |
 | Sign-in | People use Kanidm (`ops-admins`, who are Hangar admins). Machines use local accounts and tokens. |
@@ -103,7 +103,7 @@ To rebuild Hangar itself, restore the database, keep the bucket and the same `IN
 
 ## Import models from a Hugging Face cache
 
-Files in Hugging Face's newest cache need the patched CLI, which is in the image, not in upstream's download. Use an admin token, because models arrive under their upstream owner's name:
+Files in Hugging Face's newest cache need our build of the CLI, which is in the image, not in upstream's download. Use an admin token, because models arrive under their upstream owner's name:
 
 ```sh
 docker run --rm --platform linux/amd64 -v ~/.cache/huggingface:/cache:ro \
@@ -115,7 +115,7 @@ For a model that is gone upstream, create its owner as an organisation first, th
 
 ## Upgrades
 
-Migrations run at start, and an older version cannot use a newer database. Take a [database backup by hand](cnpg-backup-restore.md#take-a-backup-by-hand) first. Going back means restoring that backup as well as the image. The [image README](../../kubernetes/apps/personal/hangar/image/README.md) covers rebasing the patches.
+Migrations run at start, and an older version cannot use a newer database. Take a [database backup by hand](cnpg-backup-restore.md#take-a-backup-by-hand) first. Going back means restoring that backup as well as the image. The [image README](../../kubernetes/apps/personal/hangar/image/README.md) covers moving our changes to a new release.
 
 ## Limits
 
