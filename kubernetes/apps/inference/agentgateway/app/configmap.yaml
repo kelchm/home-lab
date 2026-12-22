@@ -90,6 +90,12 @@ data:
               allowedModels:
                 - GLM-5.3-Flash
                 - Muse-Glimmer-1.5
+            - keyHash: sha256:a6433ffcb3050d8a4fa4c29365a764431862efb7717a945adb00e0a70fdf2df9
+              metadata:
+                client: pi-persephone
+              allowedModels:
+                - GLM-5.3-Flash
+                - Muse-Glimmer-1.5
             - keyHash: sha256:8a6c8dda8cba09c41d03d17b78b06fb7a2d8f5f1f77c5b1639d33e7152e1317f
               metadata:
                 client: pi-motile
