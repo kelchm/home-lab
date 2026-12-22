@@ -36,7 +36,7 @@ ORDER BY 2
 # A large file's entry in Git names its real content, which is stored once by
 # SHA-256. As strict as Hangar, so a file that only resembles one stays itself.
 POINTER = re.compile(
-    rb"version https://git-lfs\.github\.com/spec/v1\n(?:ext-[^ \n]+ [^\n]*\n)*"
+    rb"version https://git-lfs\.github\.com/spec/v1\n(?:ext-[^ \n]* [^\n]*\n)*"
     rb"oid sha256:([0-9a-f]{64})\nsize (0|[1-9][0-9]*)\n"
 )
 POINTER_MAX = 1024
@@ -47,7 +47,7 @@ def pointer(data):
     match = POINTER.fullmatch(data) if len(data) <= POINTER_MAX else None
     if not match or int(match[2]) >= 1 << 63:
         return None
-    extensions = re.findall(rb"^(ext-[^ ]+) ", data, re.MULTILINE)
+    extensions = re.findall(rb"^(ext-[^ ]*) ", data, re.MULTILINE)
     if extensions != sorted(set(extensions)):
         return None
     return match[1].decode(), int(match[2])

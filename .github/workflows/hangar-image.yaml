@@ -5,6 +5,7 @@ on:
   pull_request:
     paths: &paths
       - kubernetes/apps/personal/hangar/image/**
+      - '!kubernetes/apps/personal/hangar/image/README.md'
       - .github/workflows/hangar-image.yaml
   push:
     branches: [main]
@@ -67,8 +68,11 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           image="ghcr.io/${REPOSITORY,,}/hangar:${VERSION}"
-          if docker manifest inspect "$image" >/dev/null 2>&1; then
+          if answer="$(docker manifest inspect "$image" 2>&1)"; then
             echo "$image is already published; raise VERSION to publish a change." >&2
+            exit 1
+          elif [[ "$answer" != *"manifest unknown"* ]]; then
+            echo "Cannot tell whether $image exists: $answer" >&2
             exit 1
           fi
           docker tag localhost/hangar:candidate "$image"
