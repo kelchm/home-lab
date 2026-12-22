@@ -5,7 +5,7 @@
 #   available beside GLM; spark-2 does not have room for this.
 # - The memory request stays small and explicit. If unset it defaults to the
 #   limit, which lowers the builder's oom_score_adj below GLM's 950.
-# - The CPU limit leaves GLM six of the 20 cores. Build steps still see all 20:
+# - The CPU limit is a quota of 14 of the 20 cores. Build steps still see all 20:
 #   runc resets their affinity, so pinning buildkitd with taskset does nothing.
 apiVersion: apps/v1
 kind: StatefulSet

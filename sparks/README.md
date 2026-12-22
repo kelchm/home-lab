@@ -24,7 +24,7 @@ docker buildx create --name spark --driver remote 'kube-pod://spark-builder-0?na
 docker buildx build --builder spark ...
 ```
 
-In the kernel repository, use `make kernel BUILDER=spark REQUIRE_EXISTING_BUILDER=true`; its `installer` and `iso` steps still run in local Docker. For spark-inference, prefix `tools/dev_build.sh` with `BUILDX_BUILDER=spark`.
+In the kernel repository, use `make kernel BUILDER=spark REQUIRE_EXISTING_BUILDER=true`; its `installer` and `iso` steps still run in local Docker. For spark-inference, prefix `tools/dev_build.sh` with `BUILDX_BUILDER=spark`; the finished image loads into the Docker context named by `DOCKER_CONTEXT`, which that script defaults to `colima-tf-build`.
 
 ### NixOS builds
 
@@ -33,7 +33,7 @@ Add this host to `~/.ssh/config`. The login needs no key because `kubectl exec` 
 ```text
 Host spark-nix
   User root
-  ProxyCommand env KUBECONFIG=%d/Development/Personal/home-lab/kubeconfig kubectl -n build exec -i spark-builder-0 -c nix -- /nix/var/nix/profiles/default/bin/sshd -i -e -f /etc/builder/sshd_config
+  ProxyCommand env KUBECONFIG=$HOME/Development/Personal/home-lab/kubeconfig kubectl -n build exec -i spark-builder-0 -c nix -- /nix/var/nix/profiles/default/bin/sshd -i -e -f /etc/builder/sshd_config
   StrictHostKeyChecking no
   UserKnownHostsFile /dev/null
   LogLevel ERROR
@@ -43,11 +43,19 @@ Then add `--build-host spark-nix` to the usual `nixos-rebuild` command.
 
 ### Limits
 
-LIMITS
+Both containers share 24 GiB of memory and 14 CPUs' worth of time. A kernel build plus an ordinary Nix build fits; a kernel build plus a CUDA image build does not, so run one heavy build at a time.
+
+| Build | Peak memory |
+|---|---|
+| Talos kernel | 17 GiB for about a minute near the end, under 5 GiB otherwise |
+| CUDA image (`glm53-mia`, `TOOLS=1`) | 16 GiB |
+| One NixOS system | about 2 GiB |
+
+Going over the limit kills one whole container, not just the offending step. It restarts by itself with its cache intact, but the build has to be run again. `NodeOOMKillDetected` also fires, because it counts every OOM kill on a Spark.
 
 ### Caches
 
-Both caches are on spark-1's data disk and survive restarts. BuildKit trims its own to 150 GB. Once a day, Nix removes whatever is over 100 GB. To clear them by hand:
+Both caches are on spark-1's data disk and survive restarts. BuildKit trims its cache to about 150 GB, and a daily pass trims the Nix store to about 100 GB. To clear them by hand while nothing is building:
 
 ```sh
 docker buildx prune --builder spark --all
