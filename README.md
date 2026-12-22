@@ -47,6 +47,7 @@ Kubernetes workloads are organized one namespace per concern under [`kubernetes/
 - **`iot`** (and **`trmnl-trials`**) — Visionect Software Suite and Broadsheet (newspaper front-page mirror) driving wall-mounted e-ink displays, alongside temporary self-hosted TRMNL server evaluations.
 - **`printing`** — Bambuddy for LAN-mode Bambu Lab 3D printer management and print archiving.
 - **`lemon-manuals`** — self-hosted LEMON/CHARM car-repair-manual archive on read-only NFS (also exposed to agents through `lemon-manuals-mcp` in `ai`).
+- **`build`** — a BuildKit and Nix worker on `k8s-prod-spark-1` for Talos kernel, CUDA image and NixOS builds. See the [build worker guide](sparks/README.md#build-worker).
 - **`homepage`** — [Homepage](https://gethomepage.dev) at `home.kelch.io`, the OIDC-protected operator start page whose tiles are discovered from route annotations. See the [Homepage guide](kubernetes/apps/homepage/README.md).
 - **`identity`** — three-replica Kanidm OIDC provider and directory, managed by the kaniop operator.
 - **`observability`** — Grafana over VictoriaMetrics (`vmalert` and `VMAlertmanager` routing alerts to Pushover) and VictoriaLogs (Kubernetes, Talos, UniFi, and host logs via Fluent Bit), plus exporters and push ingestion covering Proxmox, Synology, UniFi, WAN devices, UPS Pis, GPUs, and SMART.

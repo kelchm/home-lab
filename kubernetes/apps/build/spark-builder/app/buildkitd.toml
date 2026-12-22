@@ -1,0 +1,3 @@
+[worker.oci]
+  gc = true
+  maxUsedSpace = "150GB"

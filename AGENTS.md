@@ -39,10 +39,8 @@ Apply configuration with `task talos:apply-node IP=<node-ip>`. It regenerates `t
 
 Operate on one node at a time. Do not continue until etcd has quorum, every Kubernetes node is Ready, every in-use Longhorn volume is attached and healthy with none degraded or faulted, and every Longhorn instance-manager is Running and Ready with its `longhorn-system/storage-network` attachment on `lhnet1`.
 
-## Local Docker and Colima
+## Docker and builds
 
-Use the default `colima` (or active local Docker) context for general `home-lab` tests and drills instead of creating ad-hoc one-off `colima start --profile ...` VMs or piggybacking on `colima-tf-build`.
+Use plain `docker` on its default context for tests and drills.
 
-If a disposable Colima profile is genuinely required, tear it down with `colima delete -p <profile> --data`. Running `colima delete` without `--data` leaves the Lima `datadisk` orphaned under `~/.colima/_lima/_disks/`.
-
-`colima-tf-build` (`DOCKER_CONTEXT=colima-tf-build`) is reserved for heavy TensorFold `linux/arm64` builds. Keep it bounded: remove ad-hoc experimental tags and stopped containers when done, configure `docker.builder.gc` with an explicit `maxUsedSpace` policy in `~/.colima/tf-build/colima.yaml` so BuildKit cache stays capped, and run `colima ssh -p tf-build -- sudo fstrim -v /mnt/lima-colima-tf-build` after pruning because the Lima ext4 data volume mounts without `discard`.
+Send Talos kernels, CUDA images and other multi-GB `linux/arm64` builds to the `spark` buildx builder, one at a time. [sparks/README.md](sparks/README.md#build-worker) covers connecting to it and its limits.
