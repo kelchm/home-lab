@@ -43,7 +43,7 @@ spec:
       initContainers:
         # Rootless BuildKit can't write to a hostPath directory created by root.
         - name: buildkit-cache-owner
-          image: docker.io/moby/buildkit:v0.33.1-rootless@sha256:f8a833b2de9d68e27f0815e4a737abdfaf8a2e4c615650557df11025101557b4
+          image: docker.io/moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
           command: ["chown", "1000:1000", "/cache"]
           securityContext:
             runAsUser: 0
@@ -52,7 +52,7 @@ spec:
               mountPath: /cache
       containers:
         - name: buildkit
-          image: docker.io/moby/buildkit:v0.33.1-rootless@sha256:f8a833b2de9d68e27f0815e4a737abdfaf8a2e4c615650557df11025101557b4
+          image: docker.io/moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
           args:
             - --config=/etc/buildkit/buildkitd.toml
             - --oci-worker-no-process-sandbox
