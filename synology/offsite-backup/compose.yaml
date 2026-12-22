@@ -35,6 +35,10 @@ services:
         kopia repository connect s3 \
           --bucket "$$B2_BUCKET" --endpoint "$$B2_ENDPOINT" --prefix kopia/ \
           --override-hostname athena --override-username offsite
+        # Hangar's files stay on Athena: docs/runbooks/hangar.md. Every other
+        # bucket is sent. Kopia keeps this rule in the repository.
+        kopia policy set /sources/object-storage --no-auto-maintenance \
+          --add-ignore /data/k8s-prod-hangar/ --add-ignore /meta/k8s-prod-hangar/
         while true; do
           now="$$(date -u +%s)"
           next="$$(date -u -d "today $$RUN_AT_UTC" +%s)"

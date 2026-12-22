@@ -1,0 +1,24 @@
+# Hangar image
+
+Upstream's Hangar 1.4.2 image with its binary rebuilt from [our fork](https://github.com/kelchm/hangar/tree/lab-1.4.2). `.github/workflows/hangar-image.yaml` builds it for `linux/amd64`, tries it, and publishes `ghcr.io/kelchm/home-lab/hangar` from `main`.
+
+The fork's `lab-1.4.2` branch is upstream's `v1.4.2` plus a few commits, listed in its [MODIFICATIONS.md](https://github.com/kelchm/hangar/blob/lab-1.4.2/MODIFICATIONS.md):
+
+| Change | Why |
+|---|---|
+| Hash files from the shared cache on import | `hangar import --from-hf-cache` took names in Hugging Face's newest cache for SHA-256 hashes, so it skipped those files. Only the CLI needs it. |
+| Search descriptions, tags and card titles | Search matched only `namespace/name`. |
+| Restore the full SecLists licence | Upstream's copy is cut short. |
+
+None has been offered upstream.
+
+Hangar is under the Elastic License 2.0, which allows this but requires its licence and notices, and a notice of the changes, to travel with it. The image carries them in `/usr/share/doc/hangar`.
+
+The fork is also our copy of the source, in case upstream disappears. Its `main` stays as upstream left it, and GitHub Actions are off there, because upstream's release workflow would run on any `v*` tag. Name our tags `lab-*`.
+
+## Update
+
+1. In a clone of the fork, fetch upstream's new tag and start `lab-<version>` from it. Cherry-pick the commits above, leaving out any that upstream has fixed, and update `MODIFICATIONS.md`.
+2. Run `go test ./internal/repo ./internal/cli ./internal/auth`, tag it `lab-<version>-1`, and push the branch and tag. Never move a tag: it keeps the commit an image was built from.
+3. Put that commit, the new upstream image digest, and the Go and Node versions the release uses in `Dockerfile`.
+4. Raise the version in the workflow and `helmrelease.yaml`, then follow [Upgrades](../../../../../docs/runbooks/hangar.md#upgrades).

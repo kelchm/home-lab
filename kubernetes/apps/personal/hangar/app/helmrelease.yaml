@@ -1,0 +1,203 @@
+---
+# Hangar: datasets that agents produce, and model weights, in one place.
+#
+# Private only: the household gateway serves it at home, and NetBird's
+# existing permit to that gateway serves it away. File bytes always pass
+# through this pod, so clients never need to reach the S3 endpoint.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: hangar
+spec:
+  chartRef:
+    kind: OCIRepository
+    name: hangar
+  interval: 1h
+  values:
+    controllers:
+      hangar:
+        # Every start applies database migrations, so one version at a time.
+        strategy: Recreate
+        annotations:
+          reloader.stakater.com/auto: "true"
+        pod:
+          annotations:
+            # The S3 endpoint is on the storage VLAN, which pods reach only
+            # through this second interface (cnpg-system/plugin-barman-cloud).
+            k8s.v1.cni.cncf.io/networks: cnpg-system/storage-network
+          nodeSelector:
+            kubernetes.io/arch: amd64
+          terminationGracePeriodSeconds: 90
+        containers:
+          app:
+            image:
+              # Hangar 1.4.2 with our changes (../image), built by
+              # .github/workflows/hangar-image.yaml. Pin the published digest
+              # before resuming the Kustomization.
+              repository: ghcr.io/kelchm/home-lab/hangar
+              tag: 1.4.2-kelchm.1
+            # A list, because $(NAME) only expands variables defined above it.
+            env:
+              - name: POD_IP
+                valueFrom:
+                  fieldRef: { fieldPath: status.podIP }
+              # Only the pod network: Cilium policy does not cover the storage
+              # interface.
+              - name: HANGAR_SERVER_LISTEN
+                value: $(POD_IP):8080
+              - name: HANGAR_SERVER_PUBLIC_URL
+                value: https://hangar.home.kelch.io
+              - name: HANGAR_SERVER_TRUSTED_PROXIES
+                value: 10.42.0.0/16
+              - name: HANGAR_SERVER_SHUTDOWN_TIMEOUT
+                value: 75s
+              - name: HANGAR_DATABASE_DRIVER
+                value: postgres
+              - name: HANGAR_DATABASE_DSN
+                valueFrom:
+                  secretKeyRef: { name: hangar-db-app, key: uri }
+              - name: HANGAR_STORAGE_BACKEND
+                value: s3
+              - name: HANGAR_STORAGE_S3_ENDPOINT
+                value: https://s3-storage.home.kelch.io:9000
+              - name: HANGAR_STORAGE_S3_REGION
+                value: us-east-1
+              - name: HANGAR_STORAGE_S3_BUCKET
+                value: k8s-prod-hangar
+              - name: HANGAR_STORAGE_S3_USE_PATH_STYLE
+                value: "true"
+              - name: HANGAR_STORAGE_S3_DOWNLOAD_MODE
+                value: proxy
+              - name: HANGAR_STORAGE_S3_UPLOAD_MODE
+                value: proxy
+              # The gateway answers only once it has joined a large upload's parts.
+              - name: HANGAR_STORAGE_S3_STALL_TIMEOUT
+                value: 15m
+              - name: HANGAR_STORAGE_S3_ACCESS_KEY_ID
+                valueFrom:
+                  secretKeyRef: { name: hangar-secret, key: S3_ACCESS_KEY_ID }
+              - name: HANGAR_STORAGE_S3_SECRET_ACCESS_KEY
+                valueFrom:
+                  secretKeyRef: { name: hangar-secret, key: S3_SECRET_ACCESS_KEY }
+              - name: HANGAR_SECURITY_INSTANCE_KEY
+                valueFrom:
+                  secretKeyRef: { name: hangar-secret, key: INSTANCE_KEY }
+              # Break-glass admin, for when Kanidm is down: /auth/login?local=1
+              - name: HANGAR_SECURITY_BOOTSTRAP_ADMIN_PASSWORD
+                valueFrom:
+                  secretKeyRef: { name: hangar-secret, key: ADMIN_PASSWORD }
+              - name: OIDC_CLIENT_SECRET
+                valueFrom:
+                  secretKeyRef: { name: hangar-kanidm-oauth2-credentials, key: CLIENT_SECRET }
+              - name: HANGAR_OIDC_PROVIDERS
+                value: >-
+                  [{"id":"kanidm","name":"Kanidm",
+                  "issuer":"https://auth.home.kelch.io/oauth2/openid/hangar",
+                  "client_id":"hangar","client_secret":"$(OIDC_CLIENT_SECRET)",
+                  "scopes":["openid","profile","email","groups"],
+                  "admin_groups":["ops-admins@auth.home.kelch.io"],
+                  "auto_create_users":true}]
+              # Off is the default; stated because pull-through can hand a
+              # client bytes before Hangar has checked them.
+              - name: HANGAR_PULL_PULL_THROUGH_ENABLED
+                value: "false"
+              # Nothing is purged for 35 days: deleted repositories, files
+              # nothing refers to, and Git packs replaced by compaction. Any
+              # database backup, kept 30 days, then still finds its files. The
+              # pack setting matters most: its default is one hour, and an
+              # older database cannot read a repository compacted since.
+              - name: HANGAR_REPOS_RESTORE_WINDOW
+                value: 840h
+              - name: HANGAR_GC_GRACE_PERIOD
+                value: 840h
+              - name: HANGAR_GIT_PACK_GRACE_PERIOD
+                value: 840h
+              - name: HANGAR_LFS_VERIFY_WAIT
+                value: 1h
+              - name: HANGAR_GIT_CACHE_SIZE
+                value: 4GiB
+            probes:
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: { path: /readyz, port: &port 8080 }
+                  periodSeconds: 5
+                  # Migrations, and up to 5 minutes for the bucket to answer.
+                  failureThreshold: 120
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: { path: /healthz, port: *port }
+                  periodSeconds: 30
+                  timeoutSeconds: 10
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: { path: /readyz, port: *port }
+                  periodSeconds: 15
+                  timeoutSeconds: 5
+                  failureThreshold: 3
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: { drop: ["ALL"] }
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                memory: 2Gi
+    defaultPodOptions:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
+    service:
+      app:
+        controller: hangar
+        ports:
+          http:
+            port: *port
+    # Nothing here is kept: state is in PostgreSQL and the bucket.
+    persistence:
+      data:
+        type: emptyDir
+        globalMounts:
+          - path: /var/lib/hangar
+      cache:
+        type: emptyDir
+        sizeLimit: 6Gi
+        globalMounts:
+          - path: /var/cache/hangar
+      # Upload parts are spooled here while they are sent.
+      tmp:
+        type: emptyDir
+        sizeLimit: 10Gi
+        globalMounts:
+          - path: /tmp
+    route:
+      app:
+        annotations:
+          gethomepage.dev/enabled: "true"
+          gethomepage.dev/group: Home
+          gethomepage.dev/name: Hangar
+          gethomepage.dev/href: https://hangar.home.kelch.io
+          gethomepage.dev/icon: mdi-database
+          gethomepage.dev/description: Datasets and models
+          gethomepage.dev/weight: "50"
+        hostnames: [hangar.home.kelch.io]
+        parentRefs:
+          - name: gateway-services
+            namespace: network
+            sectionName: https
+        rules:
+          - backendRefs:
+              - identifier: app
+                port: *port

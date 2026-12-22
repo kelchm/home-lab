@@ -1,0 +1,80 @@
+---
+name: Hangar Image
+
+on:
+  pull_request:
+    paths: &paths
+      - kubernetes/apps/personal/hangar/image/**
+      - '!kubernetes/apps/personal/hangar/image/README.md'
+      - .github/workflows/hangar-image.yaml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hangar-image-${{ github.event.number || github.ref }}
+  # Never cancel a publication from main.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  image:
+    name: Build and Try Hangar
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write # used only on main
+    env:
+      VERSION: 1.4.2-kelchm.1
+      DIRECTORY: kubernetes/apps/personal/hangar/image
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up pinned Buildx and BuildKit
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # renovate: datasource=github-releases depName=docker/buildx
+          version: v0.39.1
+          driver-opts: image=moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ env.DIRECTORY }}
+          platforms: linux/amd64
+          build-args: VERSION=${{ env.VERSION }}
+          load: true
+          push: false
+          provenance: false
+          tags: localhost/hangar:candidate
+      - name: Save, find and fetch a dataset
+        run: '"$DIRECTORY/smoke.sh" localhost/hangar:candidate'
+      - name: Login with short-lived repository token
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Pushes the image that was just tried, not a second build.
+      - name: Publish and print the reference to pin
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          image="ghcr.io/${REPOSITORY,,}/hangar:${VERSION}"
+          if answer="$(docker manifest inspect "$image" 2>&1)"; then
+            echo "$image is already published; raise VERSION to publish a change." >&2
+            exit 1
+          elif [[ "$answer" != *"manifest unknown"* ]]; then
+            echo "Cannot tell whether $image exists: $answer" >&2
+            exit 1
+          fi
+          docker tag localhost/hangar:candidate "$image"
+          docker push "$image"
+          docker inspect --format '{{index .RepoDigests 0}}' "$image" | tee -a "$GITHUB_STEP_SUMMARY"

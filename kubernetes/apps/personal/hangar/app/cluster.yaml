@@ -1,0 +1,54 @@
+---
+# PostgreSQL for Hangar. It holds the names, versions and cards of everything
+# in the file bucket, so files without this database have no names. WAL
+# archiving and daily base backups are what make them recoverable.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: hangar-db
+spec:
+  instances: 2
+  primaryUpdateMethod: switchover
+  affinity:
+    podAntiAffinityType: required
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie
+  storage:
+    # Room for about 4 days of unarchived WAL while the backup store is down.
+    size: 20Gi
+    storageClass: longhorn
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  monitoring:
+    customQueriesConfigMap:
+      - name: hangar-db-monitoring
+        key: queries
+    enablePodMonitor: true
+  # Backups go out over the storage VLAN.
+  inheritedMetadata:
+    annotations:
+      k8s.v1.cni.cncf.io/networks: cnpg-system/storage-network
+  postgresql:
+    parameters:
+      # A failed standby must not retain WAL indefinitely on this 20 GiB volume.
+      max_slot_wal_keep_size: 2GB
+    # The storage interface is outside Cilium policy. Apps use IPv4; reject all IPv6 clients.
+    pg_hba:
+      - host all all 10.32.25.0/24 reject
+      - host all all ::/0 reject
+  # First start only. After the first base backup completes, switch to the
+  # recovery bootstrap the other databases use (docs/runbooks/hangar.md).
+  bootstrap:
+    initdb:
+      database: hangar
+      owner: hangar
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: hangar-db
+        # One archive per PostgreSQL major: a major upgrade must change this suffix.
+        serverName: hangar-db-pg18
