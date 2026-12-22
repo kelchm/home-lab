@@ -1,0 +1,95 @@
+---
+# Build worker for Talos kernels, CUDA images and NixOS; usage is in sparks/README.md.
+# It shares spark-1 with GLM, which it must never displace:
+# - The pod-level memory limit covers both containers. spark-1 has about 38 GiB
+#   available beside GLM; spark-2 does not have room for this.
+# - The memory request stays small and explicit. If unset it defaults to the
+#   limit, which lowers the builder's oom_score_adj below GLM's 950.
+# - The CPU limit leaves GLM six of the 20 cores. Build steps still see all 20:
+#   runc resets their affinity, so pinning buildkitd with taskset does nothing.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: spark-builder
+  labels:
+    app.kubernetes.io/name: spark-builder
+spec:
+  replicas: 1
+  # OrderedReady never replaces a pod that can't start, even after a fix lands.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: spark-builder
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: spark-builder
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: k8s-prod-spark-1
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      resources:
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          cpu: "14"
+          memory: 24Gi
+      initContainers:
+        # Rootless BuildKit can't write to a hostPath directory created by root.
+        - name: buildkit-cache-owner
+          image: docker.io/moby/buildkit:v0.33.1-rootless@sha256:f8a833b2de9d68e27f0815e4a737abdfaf8a2e4c615650557df11025101557b4
+          command: ["chown", "1000:1000", "/cache"]
+          securityContext:
+            runAsUser: 0
+          volumeMounts:
+            - name: buildkit-cache
+              mountPath: /cache
+      containers:
+        - name: buildkit
+          image: docker.io/moby/buildkit:v0.33.1-rootless@sha256:f8a833b2de9d68e27f0815e4a737abdfaf8a2e4c615650557df11025101557b4
+          args:
+            - --config=/etc/buildkit/buildkitd.toml
+            - --oci-worker-no-process-sandbox
+          securityContext:
+            # Rootless BuildKit creates user namespaces and mounts, which the
+            # default profiles block.
+            seccompProfile:
+              type: Unconfined
+            appArmorProfile:
+              type: Unconfined
+          volumeMounts:
+            - name: buildkit-cache
+              mountPath: /home/user/.local/share/buildkit
+            - name: config
+              mountPath: /etc/buildkit
+        - name: nix
+          image: docker.io/nixos/nix:2.34.9@sha256:53b5ec518b696373829ea305c3c07a8c870113e44648c88ec484ef078550fd4f
+          command: ["sh", "/etc/builder/nix-start.sh"]
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - name: nix-store
+              mountPath: /data
+            - name: config
+              mountPath: /etc/builder
+            - name: config
+              mountPath: /etc/nix/nix.conf
+              subPath: nix.conf
+      volumes:
+        - name: buildkit-cache
+          hostPath:
+            path: /var/mnt/spark-data/buildkit
+            type: DirectoryOrCreate
+        - name: nix-store
+          hostPath:
+            path: /var/mnt/spark-data/nix
+            type: DirectoryOrCreate
+        - name: config
+          configMap:
+            name: spark-builder

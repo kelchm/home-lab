@@ -1,0 +1,11 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: build
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+  labels:
+    # The Spark builder keeps its caches on hostPath and runs Nix privileged for
+    # sandboxed builds and /dev/kvm.
+    pod-security.kubernetes.io/enforce: privileged

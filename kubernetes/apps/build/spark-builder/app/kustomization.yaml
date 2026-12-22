@@ -1,0 +1,14 @@
+---
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ./statefulset.yaml
+
+configMapGenerator:
+  - name: spark-builder
+    files:
+      - ./buildkitd.toml
+      - ./nix.conf
+      - ./nix-start.sh
+      - ./sshd_config

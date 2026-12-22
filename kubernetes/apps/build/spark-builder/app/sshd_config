@@ -1,0 +1,7 @@
+# Used only as `sshd -i` over `kubectl exec`. Nothing listens on a port, and exec
+# already grants root here, so the login itself needs no key.
+HostKey /etc/ssh_host_ed25519_key
+LogLevel ERROR
+PermitRootLogin yes
+PermitEmptyPasswords yes
+SetEnv PATH=/nix/var/nix/profiles/default/bin NIX_SSL_CERT_FILE=/nix/var/nix/profiles/default/etc/ssl/certs/ca-bundle.crt
