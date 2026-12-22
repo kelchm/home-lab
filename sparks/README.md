@@ -12,34 +12,27 @@ Cluster observability on Talos (`node-exporter`, `smartctl-exporter`, `nvidia-gp
 
 ## Build worker
 
-`spark-builder` is one pod on `k8s-prod-spark-1` with a BuildKit container and a Nix container. It takes Talos kernel, CUDA image and NixOS builds off the Mac while GLM keeps serving. Flux deploys it from [`kubernetes/apps/build/`](../kubernetes/apps/build/spark-builder/app/statefulset.yaml). Nothing listens on the network: both containers are reached through `kubectl exec`, so every command below needs this repo's `kubeconfig` in `KUBECONFIG`.
+`spark-builder` is one pod on `k8s-prod-spark-1` with a BuildKit container and a Nix container. It takes Talos kernel, CUDA image and NixOS builds off the Mac while GLM keeps serving. Flux deploys it from [`kubernetes/apps/build/`](../kubernetes/apps/build/spark-builder/app/statefulset.yaml). Nothing listens on the network: both containers are reached through `kubectl exec`.
+
+[kelchm/dotfiles](https://github.com/kelchm/dotfiles) sets up the `spark` buildx builder and the `spark-nix` SSH host on any machine that has this repo's `kubeconfig` at `~/Development/Personal/home-lab/kubeconfig`. If they are missing, put the file there and run `chezmoi apply`.
 
 ### Docker builds
 
-Create the builder once, then name it in each build:
+Set `KUBECONFIG` for each build. Without it the builder appears offline.
 
 ```sh
 export KUBECONFIG=~/Development/Personal/home-lab/kubeconfig
-docker buildx create --name spark --driver remote 'kube-pod://spark-builder-0?namespace=build&container=buildkit'
 docker buildx build --builder spark ...
 ```
 
-In the kernel repository, use `make kernel BUILDER=spark REQUIRE_EXISTING_BUILDER=true`; its `installer` and `iso` steps still run in local Docker. For spark-inference, prefix `tools/dev_build.sh` with `BUILDX_BUILDER=spark`; the finished image loads into the Docker context named by `DOCKER_CONTEXT`, which that script defaults to `colima-tf-build`.
+- **Kernel repository:** add `BUILDER=spark REQUIRE_EXISTING_BUILDER=true` to `make`. The `installer` and `iso` steps still run in local Docker, so keep the checkout under your home folder, where the VM can mount it.
+- **spark-inference:** `tools/dev_build.sh` uses `spark` by default and loads the finished image into the current Docker context.
+
+A build can keep running on the worker for a few minutes after its client is killed.
 
 ### NixOS builds
 
-Add this host to `~/.ssh/config`. The login needs no key because `kubectl exec` already grants root in the container:
-
-```text
-Host spark-nix
-  User root
-  ProxyCommand env KUBECONFIG=$HOME/Development/Personal/home-lab/kubeconfig kubectl -n build exec -i spark-builder-0 -c nix -- /nix/var/nix/profiles/default/bin/sshd -i -e -f /etc/builder/sshd_config
-  StrictHostKeyChecking no
-  UserKnownHostsFile /dev/null
-  LogLevel ERROR
-```
-
-Then add `--build-host spark-nix` to the usual `nixos-rebuild` command. `kubectl` prints `command terminated with exit code 255` whenever a connection closes; that is harmless, and the remote command's own exit status still comes through.
+Add `--build-host spark-nix` to the usual `nixos-rebuild` command; the SSH host sets its own `KUBECONFIG`. The login needs no key because `kubectl exec` already grants root in the container. `kubectl` prints `command terminated with exit code 255` whenever a connection closes; that is harmless, and the remote command's own exit status still comes through.
 
 ### Limits
 
@@ -47,7 +40,7 @@ Both containers share 24 GiB of memory and 14 CPUs' worth of time. A kernel buil
 
 | Build | Peak memory, not counting file cache |
 |---|---|
-| Talos kernel | 17 GiB for about a minute near the end, under 5 GiB otherwise |
+| Talos kernel | 17–18 GiB for about a minute near the end, under 5 GiB otherwise |
 | CUDA image (`glm53-mia`, `TOOLS=1`) | 16 GiB |
 | One NixOS system | about 2 GiB |
 
@@ -58,6 +51,7 @@ Going over the limit kills one whole container, not just the offending step. It 
 Both caches are on spark-1's data disk and survive restarts. BuildKit trims its cache to about 150 GiB, and a daily pass trims the Nix store to about 100 GB. To clear them by hand while nothing is building:
 
 ```sh
+export KUBECONFIG=~/Development/Personal/home-lab/kubeconfig
 docker buildx prune --builder spark --all
 ssh spark-nix nix store gc
 ```
