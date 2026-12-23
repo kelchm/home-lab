@@ -32,11 +32,12 @@ spec:
               WEBAUTHN_RP_ID: &host lurker.home.kelch.io
               WEBAUTHN_RP_NAME: Lurker
               COOKIE_SECURE: "true"
-              # Only the gateway can reach the pod, so its X-Forwarded-For is
-              # trusted for the per-client login limits.
+              # Login limits use the address the gateway reports, not the
+              # gateway's own. Clients that arrive through the same node can
+              # still share one limit.
               LURKER_TRUST_PROXY: "true"
-              # Encrypts stored IRC passwords, so volume backups hold only
-              # ciphertext. Changing it makes the saved ones unreadable.
+              # Encrypts the IRC passwords in the database, and so in volume
+              # backups. Changing it makes the saved ones unreadable.
               LURKER_SECRET_KEY:
                 valueFrom:
                   secretKeyRef: { name: lurker-secret, key: SECRET_KEY }
@@ -103,9 +104,15 @@ spec:
           - path: /app/data
       tmp:
         type: emptyDir
-        sizeLimit: 1Gi
+        sizeLimit: 5Gi
         globalMounts:
           - path: /tmp
+          # Account exports and half-finished imports hold decrypted IRC
+          # passwords, so they stay off the backed-up volume.
+          - path: /app/data/exports
+            subPath: exports
+          - path: /app/data/tmp
+            subPath: data-tmp
     route:
       app:
         annotations:
