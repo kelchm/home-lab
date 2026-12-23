@@ -346,7 +346,7 @@ Talos nodes do NOT have IPs on Infra Mgmt. Talos has no classic management plane
 10.32.21.31-.32    (retired 2026-12-16; former standalone DGX OS Sparks, #1722)
 10.32.21.33        music-mirror             System 3 storage-attached guest (pve-sbx-3 VM 310, PostgreSQL 18 mirror, #1842)
 10.32.21.34-.39    (reserved, workload-host expansion)
-10.32.21.100-.149  fixed guests             Static platform/application guests; .100 hermes-1
+10.32.21.100-.149  fixed guests             Static platform/application guests; .100 hermes-1, .101 musicbrainz
 10.32.21.150-.199  DHCP reservations        Long-lived reservations
 10.32.21.200-.239  DHCP                     Dynamic scope
 10.32.21.240-.254  (reserved)
@@ -493,6 +493,7 @@ pve-sbx-{1,2,3}-storage.home.kelch.io  10.32.25.{21,22,23}
 music-mirror.home.kelch.io          10.32.21.33
 music-mirror-storage.home.kelch.io  10.32.25.33
 hermes.home.kelch.io                10.32.21.100
+musicbrainz.home.kelch.io           10.32.21.101
 
 # Shared infrastructure
 nas.home.kelch.io                   10.32.20.5

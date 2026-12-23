@@ -55,7 +55,7 @@ Kubernetes workloads are organized one namespace per concern under [`kubernetes/
 
 Outside Kubernetes:
 
-- **Proxmox (`pve-sbx`)** — two redundant NetBird remote-access routing peers (`netbird-router-1` and `netbird-router-2`), `hermes-1` (Hermes Agent gateway and dashboard), and `music-mirror` (a rebuildable PostgreSQL MusicBrainz + Discogs metadata mirror).
+- **Proxmox (`pve-sbx`)** — two redundant NetBird remote-access routing peers (`netbird-router-1` and `netbird-router-2`), `hermes-1` (Hermes Agent gateway and dashboard), `music-mirror` (a rebuildable PostgreSQL MusicBrainz + Discogs metadata mirror), and `musicbrainz` (a MusicBrainz server with its web service and search).
 - **Synology NAS (Athena)** — `doco-cd`-deployed Compose services for S3 object storage (`versitygw`, holding CloudNativePG backups), daily off-site Kopia snapshots to Backblaze B2, `netboot.xyz` PXE menus, and host/RAID/UPS monitoring, plus manually managed `sparknest` for archived model weights.
 
 ## 🗺️ Repository layout
