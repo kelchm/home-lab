@@ -1,0 +1,134 @@
+---
+# Lurker: an always-on IRC client and bouncer with a web app.
+#
+# Private only: the household gateway serves it at home, and NetBird's
+# existing permit to that gateway serves it away. Accounts, networks and
+# message history are in one SQLite database on the data volume.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: lurker
+spec:
+  chartRef:
+    kind: OCIRepository
+    name: lurker
+  interval: 1h
+  values:
+    controllers:
+      lurker:
+        # One SQLite writer on one RWO volume, and one IRC session per network.
+        strategy: Recreate
+        containers:
+          app:
+            image:
+              repository: ghcr.io/amiantos/lurker
+              tag: 2.9.1@sha256:ce1e8355704e11b228295a05d364e491cd5d8340a0374380bfeb89e9749fc7b4
+            env:
+              NODE_ENV: production
+              # The server's own default is 8010.
+              PORT: &port 8015
+              PUBLIC_BASE_URL: &url https://lurker.home.kelch.io
+              WEBAUTHN_ORIGIN: *url
+              WEBAUTHN_RP_ID: &host lurker.home.kelch.io
+              WEBAUTHN_RP_NAME: Lurker
+              COOKIE_SECURE: "true"
+              # Login limits use the address the gateway reports, not the
+              # gateway's own. Clients that arrive through the same node can
+              # still share one limit.
+              LURKER_TRUST_PROXY: "true"
+              # Encrypts the IRC passwords in the database, and so in volume
+              # backups. Changing it makes the saved ones unreadable.
+              LURKER_SECRET_KEY:
+                valueFrom:
+                  secretKeyRef: { name: lurker-secret, key: SECRET_KEY }
+            probes:
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: &health { path: /api/health, port: *port }
+                  periodSeconds: 5
+                  # Upgrades migrate the database before it listens.
+                  failureThreshold: 120
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: *health
+                  periodSeconds: 30
+                  timeoutSeconds: 10
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: *health
+                  periodSeconds: 15
+                  timeoutSeconds: 5
+                  failureThreshold: 3
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: { drop: ["ALL"] }
+            resources:
+              requests:
+                cpu: 50m
+                memory: 256Mi
+              limits:
+                memory: 1Gi
+    defaultPodOptions:
+      automountServiceAccountToken: false
+      securityContext:
+        # The image's node user.
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
+    service:
+      app:
+        controller: lurker
+        ports:
+          http:
+            port: *port
+    persistence:
+      # In Longhorn's default backup group.
+      data:
+        type: persistentVolumeClaim
+        storageClass: longhorn
+        accessMode: ReadWriteOnce
+        size: 10Gi
+        retain: true
+        globalMounts:
+          - path: /app/data
+      tmp:
+        type: emptyDir
+        sizeLimit: 5Gi
+        globalMounts:
+          - path: /tmp
+          # Account exports and half-finished imports hold decrypted IRC
+          # passwords, so they stay off the backed-up volume.
+          - path: /app/data/exports
+            subPath: exports
+          - path: /app/data/tmp
+            subPath: data-tmp
+    route:
+      app:
+        annotations:
+          gethomepage.dev/enabled: "true"
+          gethomepage.dev/group: Home
+          gethomepage.dev/name: Lurker
+          gethomepage.dev/href: *url
+          gethomepage.dev/icon: mdi-chat
+          gethomepage.dev/description: IRC
+          gethomepage.dev/weight: "60"
+        hostnames: [*host]
+        parentRefs:
+          - name: gateway-services
+            namespace: network
+            sectionName: https
+        rules:
+          - backendRefs:
+              - identifier: app
+                port: *port

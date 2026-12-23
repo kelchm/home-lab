@@ -139,7 +139,7 @@ spec:
         group: kustomize.toolkit.fluxcd.io
         kind: Kustomization
         name: trmnl-trials
-    - # Dawarich and Hangar run schema migrations before their web server
+    - # Dawarich, Hangar and Lurker run schema migrations before their web server
       # becomes ready. Reverting the image does not restore the database.
       patch: |-
         - op: add
@@ -158,8 +158,8 @@ spec:
             target:
               group: helm.toolkit.fluxcd.io
               kind: HelmRelease
-              name: dawarich|hangar
+              name: dawarich|hangar|lurker
       target:
         group: kustomize.toolkit.fluxcd.io
         kind: Kustomization
-        name: dawarich|hangar
+        name: dawarich|hangar|lurker
