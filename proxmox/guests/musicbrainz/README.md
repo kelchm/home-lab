@@ -1,6 +1,6 @@
 # MusicBrainz server (`musicbrainz`)
 
-**Status:** live on `pve-sbx-2` since 2026-12-23 with the 2026-12-16 full dump. ID lookups work. The 2026-12-23 search indexes are still loading, and replication is waiting for an access token.
+**Status:** live on `pve-sbx-2` since 2026-12-23 with the 2026-12-16 full dump. ID lookups work. Replication is on and catching up. The 2026-12-23 search indexes are still loading.
 
 The official [`musicbrainz-docker`](https://github.com/metabrainz/musicbrainz-docker) composition: the MusicBrainz website and `/ws/2` web service, its PostgreSQL database, Solr search and Valkey. It gives Ritornel development a real MusicBrainz API on the home network, because the public one refuses much of that traffic.
 
@@ -67,7 +67,18 @@ sudo docker compose build --pull && sudo docker compose up -d
 
 Then update the release in this file.
 
-### Search and replication
+### Replication
+
+The `replication-cron` override runs `replication.sh` in the web container daily at 03:00 UTC, and `replication-token` gives it the MetaBrainz Live Data Feed token. The token is at `/srv/musicbrainz/secrets/metabrainz_access_token` (`0600`, root), which backups skip; the authoritative copy is `musicbrainz-live-data-feed` in the 1Password vault `Project - home-lab`. To see how current the data is, and what the last run did:
+
+```sh
+sudo docker compose exec -T db psql -U musicbrainz musicbrainz_db -c 'select * from musicbrainz.replication_control'
+sudo docker compose exec -T musicbrainz tail -n 30 mirror.log
+```
+
+To replicate now, run `sudo systemd-run --unit=mb-replicate --working-directory=/opt/musicbrainz-docker docker compose exec -T musicbrainz replication.sh`.
+
+### Search freshness
 
 Until `load.sh search` finishes, searches return HTTP 200 with zero results rather than an error.
 
