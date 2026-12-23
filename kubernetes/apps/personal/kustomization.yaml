@@ -10,4 +10,5 @@ resources:
   - ./namespace.yaml
   - ./dawarich/ks.yaml
   - ./hangar/ks.yaml
+  - ./lurker/ks.yaml
   - ./photon/ks.yaml

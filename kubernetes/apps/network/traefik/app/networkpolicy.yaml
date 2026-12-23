@@ -138,6 +138,16 @@ spec:
         - ports:
             - port: "8080"
               protocol: TCP
+    # Lurker backend.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: personal
+            app.kubernetes.io/name: lurker
+            io.cilium.k8s.policy.serviceaccount: lurker
+      toPorts:
+        - ports:
+            - port: "8015"
+              protocol: TCP
     # Host metrics ingestion backend.
     - toEndpoints:
         - matchLabels:
