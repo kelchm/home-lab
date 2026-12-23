@@ -1,13 +1,13 @@
 # syntax=docker/dockerfile:1
 # Hangar 1.4.2 with our changes, from the fork. README.md covers updating.
 
-FROM docker.io/library/node:24.19.0-bookworm-slim@sha256:a9f5f7c91a432850b2a8a7797adf5eadb6c733ceed61167806cee7ea7fbc29df AS ui
+FROM docker.io/library/node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS ui
 # Tag lab-1.4.2-1. The commit ID is the pin: Git refuses content that does not match it.
 ADD https://github.com/kelchm/hangar.git#449bf70800a8bc1fde80bbfd8f88451e113c7694 /src
 WORKDIR /src/ui
 RUN corepack enable && pnpm install --frozen-lockfile && pnpm run build
 
-FROM docker.io/library/golang:1.27.3-bookworm@sha256:dc0963f32053e4bc451d24d87e3892d42d01021b61f093e98eb95c0352bb84b0 AS build
+FROM docker.io/library/golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS build
 COPY --from=ui /src /src
 WORKDIR /src
 RUN go mod download
