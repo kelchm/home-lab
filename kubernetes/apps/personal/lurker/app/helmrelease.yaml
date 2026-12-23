@@ -24,6 +24,9 @@ spec:
               repository: ghcr.io/amiantos/lurker
               tag: 2.9.1@sha256:ce1e8355704e11b228295a05d364e491cd5d8340a0374380bfeb89e9749fc7b4
             env:
+              NODE_ENV: production
+              # The server's own default is 8010.
+              PORT: &port 8015
               PUBLIC_BASE_URL: &url https://lurker.home.kelch.io
               WEBAUTHN_ORIGIN: *url
               WEBAUTHN_RP_ID: &host lurker.home.kelch.io
@@ -42,7 +45,7 @@ spec:
                 enabled: true
                 custom: true
                 spec:
-                  httpGet: &health { path: /api/health, port: &port 8015 }
+                  httpGet: &health { path: /api/health, port: *port }
                   periodSeconds: 5
                   # Upgrades migrate the database before it listens.
                   failureThreshold: 120

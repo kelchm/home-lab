@@ -17,7 +17,7 @@ Add the site to the home screen from the browser and turn on notifications in it
 
 ## Upgrades
 
-Every upgrade restarts the pod, so IRC disconnects and reconnects. The database migrates at start; to go back a version, restore the volume from before the upgrade as well. If the reconnects become a nuisance, Lurker's separate [engine](https://docs.lurker.chat/SELF_HOSTING#irc-engine-upgrade-without-dropping-irc) keeps the connections open across upgrades.
+Every upgrade restarts the pod, so IRC disconnects and reconnects. The database migrates at start, and an older version may not read a newer database. So Flux keeps retrying a failed upgrade instead of rolling back; to go back a version, restore the volume from before the upgrade as well. If the reconnects become a nuisance, Lurker's separate [engine](https://docs.lurker.chat/SELF_HOSTING#irc-engine-upgrade-without-dropping-irc) keeps the connections open across upgrades.
 
 ## If something is wrong
 
