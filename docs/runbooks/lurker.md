@@ -25,3 +25,36 @@ Every upgrade restarts the pod, so IRC disconnects and reconnects. The database 
 - **Locked out.** Print a single-use sign-in link: `kubectl -n personal exec deploy/lurker -- npm run recovery-link -- <username>`.
 
 Link previews and the bouncer port for other IRC clients are off. Previews need a second container that fetches whatever links people post, and the bouncer needs its own address and firewall rules.
+
+## The soju trial
+
+[soju](https://codeberg.org/emersion/soju), a traditional bouncer, runs beside Lurker so the two can be compared. It has no web page; you use it from a native client. Its data is on its own backed-up volume, and unlike Lurker it stores IRC passwords unencrypted. Remove whichever one loses.
+
+1. Create your user. It asks for a password, then needs a restart to notice the new user:
+
+   ```sh
+   kubectl -n personal exec -it deploy/soju -- sojudb -config /etc/soju/config create-user <username> -admin
+   kubectl -n personal rollout restart deploy/soju
+   ```
+
+2. Install Halloy with `brew install --cask halloy` and add this to its `config.toml`:
+
+   ```toml
+   [servers.soju]
+   nickname = "<nick>"
+   server = "soju.home.kelch.io"
+   port = 443
+   use_tls = true
+   use_websocket = true
+   websocket_path = "/socket"
+
+   [servers.soju.sasl.plain]
+   username = "<username>"
+   password = "<password>"
+   ```
+
+3. Add a network from Halloy, then restart Halloy if it doesn't appear. Use a different nick from Lurker's, because both stay connected at once:
+
+   ```text
+   /msg BouncerServ network create -addr irc.libera.chat -name libera -nick <other-nick>
+   ```

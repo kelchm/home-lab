@@ -12,3 +12,4 @@ resources:
   - ./hangar/ks.yaml
   - ./lurker/ks.yaml
   - ./photon/ks.yaml
+  - ./soju/ks.yaml

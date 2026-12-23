@@ -148,6 +148,16 @@ spec:
         - ports:
             - port: "8015"
               protocol: TCP
+    # soju backend.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: personal
+            app.kubernetes.io/name: soju
+            io.cilium.k8s.policy.serviceaccount: soju
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
     # Host metrics ingestion backend.
     - toEndpoints:
         - matchLabels:

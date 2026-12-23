@@ -1,0 +1,109 @@
+---
+# soju: a traditional IRC bouncer, on trial beside Lurker for use with native
+# clients such as Halloy.
+#
+# Private only: clients connect by WebSocket through the household gateway,
+# so it needs no address, certificate or firewall rule of its own.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: soju
+spec:
+  chartRef:
+    kind: OCIRepository
+    name: soju
+  interval: 1h
+  values:
+    controllers:
+      soju:
+        # One SQLite writer on one RWO volume, and one IRC session per network.
+        strategy: Recreate
+        annotations:
+          reloader.stakater.com/auto: "true"
+        containers:
+          app:
+            image:
+              repository: codeberg.org/emersion/soju
+              tag: v0.11.1@sha256:88d369aaf914885ed8f9b53e055b11a98c5e1822c545a2d9de4232ea867a7e88
+            args: ["-config", "/etc/soju/config"]
+            # It has no health endpoint, so these only check the listener.
+            probes:
+              startup: &probe
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket: { port: &port 8080 }
+                  periodSeconds: 5
+                  failureThreshold: 60
+              liveness: *probe
+              readiness: *probe
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: { drop: ["ALL"] }
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                memory: 512Mi
+    defaultPodOptions:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
+    configMaps:
+      config:
+        data:
+          config: |
+            listen http+insecure://0.0.0.0:8080
+            listen unix+admin:///run/soju/admin
+            hostname soju.home.kelch.io
+            title soju
+            db sqlite3 /data/soju.db
+            message-store db
+            accept-proxy-ip 10.42.0.0/16
+    service:
+      app:
+        controller: soju
+        ports:
+          http:
+            port: *port
+    persistence:
+      config:
+        type: configMap
+        identifier: config
+        globalMounts:
+          - path: /etc/soju/config
+            subPath: config
+      # In Longhorn's default backup group.
+      data:
+        type: persistentVolumeClaim
+        storageClass: longhorn
+        accessMode: ReadWriteOnce
+        size: 5Gi
+        globalMounts:
+          - path: /data
+      run:
+        type: emptyDir
+        globalMounts:
+          - path: /run/soju
+          - path: /tmp
+            subPath: tmp
+    route:
+      app:
+        hostnames: [soju.home.kelch.io]
+        parentRefs:
+          - name: gateway-services
+            namespace: network
+            sectionName: https
+        rules:
+          - matches:
+              - path: { type: Exact, value: /socket }
+            backendRefs:
+              - identifier: app
+                port: *port
