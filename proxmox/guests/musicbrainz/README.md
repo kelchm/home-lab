@@ -30,7 +30,7 @@ Everything on the data disk can be downloaded again, so nothing here needs a bac
 | `load.sh` | `/opt/musicbrainz/load.sh` |
 | `nftables.conf` | `/etc/nftables.conf` |
 
-Outside Git, the guest also has `/etc/docker/daemon.json` with `"data-root": "/srv/musicbrainz/docker"`, and a `docker.service` drop-in with `RequiresMountsFor=/srv/musicbrainz` so Docker never starts against an unmounted disk. Docker's published ports bypass the `input` chain, so `nftables.conf` also filters `forward`.
+Outside Git, the guest also has `/etc/docker/daemon.json` with `"data-root": "/srv/musicbrainz/docker"`, and a `docker.service` drop-in with `RequiresMountsFor=/srv/musicbrainz` so Docker never starts against an unmounted disk. Docker's published ports bypass the `input` chain, so `nftables.conf` also filters `forward`. After changing it, use `systemctl reload nftables`; a restart flushes Docker's rules too. `load.sh` needs Debian's `aria2` package.
 
 ## Operations
 
@@ -47,11 +47,20 @@ sudo docker compose logs --tail 50 musicbrainz
 `load.sh db` is for an empty database only. `load.sh search` works for the first load and for later refreshes. Both take hours, so run them detached:
 
 ```sh
-sudo systemd-run --unit=mb-load-search /opt/musicbrainz/load.sh search
+sudo systemd-run --collect --unit=mb-load-search /opt/musicbrainz/load.sh search
 sudo journalctl -fu mb-load-search -o cat
 ```
 
-`load.sh` downloads in three segments because one connection to MetaBrainz reaches only about 1 MB/s from here. Six connections drew HTTP 503 from their server, so don't raise it. It checks every file against MetaBrainz's MD5 sums, and it finishes the set it started even if a newer one is published meanwhile, which upstream's own fetch script would not.
+`load.sh` downloads in three segments because one connection to MetaBrainz reaches only about 1 MB/s from here. Six connections drew HTTP 503 from their server, so don't raise it. If it is interrupted, run it again: it resumes the same set for as long as MetaBrainz still hosts it. A file that fails its MD5 check is removed, so the next run fetches it again. It also corrects a fault in upstream's index loader, which reported success for a restore that Solr had refused.
+
+To rebuild after losing the data disk:
+
+1. Mount a new XFS disk at `/srv/musicbrainz` and start Docker.
+2. Restore the token from 1Password to `/srv/musicbrainz/secrets/metabrainz_access_token`. Compose needs the file to exist.
+3. Run `sudo docker compose build` in `/opt/musicbrainz-docker`.
+4. Run `load.sh db search`, detached as above.
+
+Solr's very first start can take half an hour, which the download normally hides. If the database import itself is interrupted, it can't be resumed. Run `sudo docker compose down`, remove the `musicbrainz-docker_pgdata` volume, and run `load.sh db` again.
 
 MetaBrainz's scripts ask whether the data is for commercial use. The owner answered non-commercial on 2026-12-23, recorded as `.for-non-commercial-use` in the `dbdump` volume. Revisit that if Ritornel becomes a business: the core data is CC0, but the derived tables (tags, ratings) are CC BY-NC-SA 3.0.
 
@@ -76,7 +85,9 @@ sudo docker compose exec -T db psql -U musicbrainz musicbrainz_db -c 'select * f
 sudo docker compose exec -T musicbrainz tail -n 30 mirror.log
 ```
 
-To replicate now, run `sudo systemd-run --unit=mb-replicate --working-directory=/opt/musicbrainz-docker docker compose exec -T musicbrainz replication.sh`.
+The log rotates daily, so look in `mirror.log.1` if `mirror.log` is missing. Recreating the container clears both.
+
+To replicate now, run `sudo systemd-run --collect --unit=mb-replicate --working-directory=/opt/musicbrainz-docker docker compose exec -T musicbrainz replication.sh`.
 
 ### Search freshness
 
