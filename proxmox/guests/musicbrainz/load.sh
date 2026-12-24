@@ -12,12 +12,20 @@ BASE=https://data.metabrainz.org/pub/musicbrainz/data
 # until they are loaded, so a rerun resumes the same set while MetaBrainz still
 # has it, even if a newer one is out.
 prefetch() { # <remote dir> <volume> <file name regex>
-  local remote=$1 dir stamp owner sum name bad=
+  local remote=$1 dir stamp owner code sum name bad=
   dir=$(docker volume inspect -f '{{.Mountpoint}}' "musicbrainz-docker_$2")
   owner=$(stat -c %u:%g "$dir")
-  stamp=$(cat "$dir/LATEST" 2>/dev/null || true)
-  if ! compgen -G "$dir/*.tar.*" >/dev/null ||
-    ! curl -fsS --retry 5 -o /dev/null "$BASE/$remote/$stamp/MD5SUMS"; then
+  stamp=
+  if compgen -G "$dir/*.tar.*" >/dev/null; then
+    stamp=$(cat "$dir/LATEST")
+    code=$(curl -sS --retry 5 -o /dev/null -w '%{http_code}' "$BASE/$remote/$stamp/MD5SUMS") || true
+    case "$code" in
+      200) ;;
+      404 | 410) stamp= ;; # no longer hosted, so start on the latest set
+      *) echo "cannot check $remote $stamp (HTTP $code); keeping the archives" >&2; return 1 ;;
+    esac
+  fi
+  if [ -z "$stamp" ]; then
     stamp=$(curl -fsS --retry 5 "$BASE/$remote/LATEST")
     find "$dir" -maxdepth 1 -type f ! -name '.for-*' -delete
     echo "$stamp" > "$dir/LATEST"

@@ -60,7 +60,7 @@ To rebuild after losing the data disk:
 3. Run `sudo docker compose build` in `/opt/musicbrainz-docker`.
 4. Run `load.sh db search`, detached as above.
 
-Solr's very first start can take half an hour, which the download normally hides. If the database import itself is interrupted, it can't be resumed. Run `sudo docker compose down`, remove the `musicbrainz-docker_pgdata` volume, and run `load.sh db` again.
+Solr's very first start can take half an hour, which the download normally hides. If the database import itself is interrupted, it can't be resumed. Run `sudo docker compose down`, remove the `musicbrainz-docker_pgdata` volume, and run `load.sh db` again, or `load.sh db search` if the search indexes aren't loaded yet.
 
 MetaBrainz's scripts ask whether the data is for commercial use. The owner answered non-commercial on 2026-12-23, recorded as `.for-non-commercial-use` in the `dbdump` volume. Revisit that if Ritornel becomes a business: the core data is CC0, but the derived tables (tags, ratings) are CC BY-NC-SA 3.0.
 
