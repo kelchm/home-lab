@@ -1,0 +1,7 @@
+# Description: home-lab overrides; installed as local/compose/home-lab.yml in the upstream checkout
+
+services:
+  # Search uses MetaBrainz's prebuilt indexes, so the index builder stays off.
+  # Start it deliberately with `docker compose --profile indexer up -d indexer`.
+  indexer:
+    profiles: ["indexer"]
