@@ -1,6 +1,6 @@
 # MusicBrainz server (`musicbrainz`)
 
-**Status:** live on `pve-sbx-2` since 2026-12-23 with the 2026-12-16 full dump. ID lookups work. Replication is on and catching up. The 2026-12-23 search indexes are still loading.
+**Status:** live on `pve-sbx-2` since 2026-12-23 with lookups, search and daily replication working. Loaded from the 2026-12-16 full dump and the 2026-12-23 search indexes.
 
 The official [`musicbrainz-docker`](https://github.com/metabrainz/musicbrainz-docker) composition: the MusicBrainz website and `/ws/2` web service, its PostgreSQL database, Solr search and Valkey. It gives Ritornel development a real MusicBrainz API on the home network, because the public one refuses much of that traffic.
 
@@ -13,7 +13,7 @@ It is separate from [`music-mirror`](../music-mirror/README.md), which holds a t
 | VMID / node | `311` on `pve-sbx-2` (`tags=lab`, `onboot=1`) |
 | Guest | Debian 13 from template `9000`; 4 vCPU at `cpuunits=50`, so `netbird-router-2` on the same node wins under contention; 16 GiB RAM, no ballooning |
 | OS disk (`scsi0`) | 24 GiB `local-lvm`, covered by `daily-backups` |
-| Data disk (`scsi1`) | 400 GiB thin `local-lvm`, **`backup=0`**, XFS at `/srv/musicbrainz`; holds Docker's data root |
+| Data disk (`scsi1`) | 500 GiB thin `local-lvm`, **`backup=0`**, XFS at `/srv/musicbrainz`; holds Docker's data root |
 | Address | `10.32.21.101/24` on VLAN 21 |
 | URL | `http://musicbrainz.home.kelch.io` (UniFi local A record), web service under `/ws/2` |
 | Access | TCP 80 and 22 from Main (`10.32.10.0/24`) only; plain HTTP; no internet exposure |
@@ -80,9 +80,11 @@ To replicate now, run `sudo systemd-run --unit=mb-replicate --working-directory=
 
 ### Search freshness
 
-Until `load.sh search` finishes, searches return HTTP 200 with zero results rather than an error.
+During a first load, searches return HTTP 200 with zero results rather than an error.
 
 Replication updates the database but not the search indexes, so refresh those with `load.sh search`. While the two have different dates, a search can return an entity that a lookup doesn't have yet, or miss one it does. MetaBrainz calls live indexing unstable, so it is off.
+
+A refresh has not been run yet. It downloads about 69 GB and, by estimate, briefly needs about 230 GB free for the archives, the unpacked recording index and the old one, which is why the data disk is larger than MetaBrainz's recommended 350 GB.
 
 ## First load (2026-12-23)
 
@@ -91,9 +93,16 @@ Replication updates the database but not the search indexes, so refresh those wi
 | Database download | 8.2 GiB, about 2.8 MB/s |
 | Database import | 71 minutes: 224 tables, 405 million rows, then keys and indexes |
 | Materialized tables | 15 minutes |
-| Database size | 71 GB |
+| Replication catch-up | 186 hourly packets in 3 hours 9 minutes |
+| Search download | 69 GB of archives, about 3 MB/s |
+| Search restore | 11 minutes for 15 collections |
+| Disk used afterwards | 204 GB: 84 GB PostgreSQL, 107 GB Solr |
 
 Checked from Main (`10.32.10.0/24`) while the search download was running: an artist lookup took 0.19 s and a release with recordings, credits and labels 0.24–0.34 s. A burst of 300 release lookups, 20 at a time, returned 300 HTTP 200s at 45 requests per second (p50 0.43 s, p95 0.52 s). Ports 5000, 5432, 6379 and 8983 were closed, and `music-mirror`, on the same VLAN, could not connect.
+
+Searches took 0.35–0.95 s cold and 0.09 s for a repeated artist search. Broad recording searches are the slow case: 100 different ones, 10 at a time, all succeeded with p50 1.6 s and p95 4.2 s. After a guest reboot, lookups and then search came back without help in about a minute.
+
+On `pve-sbx-2`, the load left no kernel NVMe or PCIe errors, SMART warnings or media errors, and the thin pool at 25%.
 
 ## Throttling
 
