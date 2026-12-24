@@ -20,7 +20,7 @@ spec:
           app:
             image:
               repository: ghcr.io/cyanheads/hn-mcp-server
-              tag: 0.7.3@sha256:2768fad3a18bfd89a6a8ac9dbf230291e940fb9a95cbc5a3b24610cfce77c158
+              tag: 0.7.4@sha256:6a7ff45d7da055885408ff66a8cc92a688d0b77b927037f26415744359786964
             env:
               NODE_ENV: production
               MCP_TRANSPORT_TYPE: http
