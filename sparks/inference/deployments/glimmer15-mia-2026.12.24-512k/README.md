@@ -37,6 +37,8 @@ The published image ran on `k8s-prod-spark-2` with the production settings, plus
 
 The test build also went through a real idle unload: its host memory fell to 540 MiB and `spark-2` had 37 GiB free. Long context, vision and temperatures were not retested. The [`2026.12.21`](../glimmer15-mia-2026.12.21-512k/README.md) and [`2026.12.23`](../glimmer15-mia-2026.12.23-512k/README.md) records cover them.
 
+After the switch at 04:27 UTC, the live digest and Deployment matched the committed manifest, and six more overlapping requests completed without errors.
+
 ## Notes
 
 1. **Restored and fresh replies can differ.** One of the four restored replies copied two more lines than the fresh one. `2026.12.23` also gives different replies for some prompts after a restore.
