@@ -36,7 +36,7 @@ On a firmware update the firmware itself backs up and restores `/etc/kvmd/user`,
 
 ## TLS
 
-Applied 2026-11-11: the first order created the Lego account and issued a Let's Encrypt (`YE2`) certificate for `kvm-compute-rack.home.kelch.io`, valid until 2027-02-09. A workstation `curl` to the hostname returns HTTP 200 with verify result `0`, and the unauthenticated metrics scrape still returns 200. A scheduled renewal and the boot script's restore of the cron entry after a reboot have not yet been observed.
+Applied 2026-11-11: the first order created the Lego account and issued a Let's Encrypt (`YE2`) certificate for `kvm-compute-rack.home.kelch.io`, valid until 2027-02-09. A workstation `curl` to the hostname returns HTTP 200 with verify result `0`, and the unauthenticated metrics scrape still returns 200. No scheduled renewal has run yet: the entry was first installed in `/etc/crontabs`, which this firmware's `crond` doesn't read. Found and fixed in the scripts on 2026-12-24; rerun the installer below to apply it.
 
 nginx serves a Let's Encrypt certificate for `kvm-compute-rack.home.kelch.io` from `/etc/kvmd/user/ssl/server.{crt,key}`, the files the firmware's `ssl.conf` reads. [Lego](https://go-acme.github.io/lego/) issues and renews it on the appliance with a Cloudflare DNS-01 challenge, the same way as [Athena](../../docs/runbooks/athena-acme.md). It does not use the cluster's cert-manager: the console must work while the cluster is down.
 
@@ -49,10 +49,10 @@ nginx serves a Let's Encrypt certificate for `kvm-compute-rack.home.kelch.io` fr
 | `/etc/kvmd/user/acme/cloudflare-token` | The `kvm-acme` Cloudflare token, mode `0600`. Never in Git |
 | `/etc/kvmd/user/acme/lego-state/` | Lego's account, key and certificates |
 | `/etc/kvmd/user/acme/renewal.log` | Every run, appended; trimmed to the last 2,000 lines once it passes 5,000 |
-| `/etc/kvmd/user/scripts/S50acme-renewal` | [`acme/S50acme-renewal`](acme/S50acme-renewal), run at boot by the firmware's `S99custom`; restores the cron entry in `/etc/crontabs/root` |
+| `/etc/kvmd/user/scripts/S50acme-renewal` | [`acme/S50acme-renewal`](acme/S50acme-renewal), run at boot by the firmware's `S99custom`; restores the entry in root's crontab |
 | `/etc/kvmd/user/backups/ssl-vendor/` | The firmware's self-signed pair, kept once before the first replacement |
 
-The firmware starts two `crond` processes that read the same crontab, so every entry fires twice; `renew.sh` holds a lock and the second copy exits. Lego renews only when the certificate is due and keeps the same key. nginx's startup script regenerates a self-signed pair only if the files are missing or the key doesn't match, never because the certificate expired.
+The firmware's BusyBox reads crontabs from `/etc/cron/crontabs`, although its own `S23crontab` sets up `/etc/crontabs`. Use `crontab -l` and `crontab -`, which always match `crond`, rather than editing either directory. The firmware starts two `crond` processes that read the same crontab, so every entry fires twice; `renew.sh` holds a lock and the second copy exits. Lego renews only when the certificate is due and keeps the same key. nginx's startup script regenerates a self-signed pair only if the files are missing or the key doesn't match, never because the certificate expired.
 
 The firmware sends `Strict-Transport-Security` with a one-year `max-age` (`/etc/kvmd/nginx/ssl.conf`). Once a browser has seen the trusted certificate on the hostname, it will refuse to click through a broken one. If renewal ever fails and the certificate expires, use `https://10.32.20.10/`: HSTS does not apply to an IP address, so the browser allows the usual warning. The rack Pi probes `https://kvm-compute-rack.home.kelch.io/` with normal certificate checks, and `HostCertificateExpiring` warns when fewer than 14 days remain; see the [host-monitoring runbook](../../docs/runbooks/host-monitoring.md#service-probes).
 
@@ -91,6 +91,26 @@ curl -sS -o /dev/null -w '%{http_code} %{ssl_verify_result}\n' \
 A `0` verify result means the chain and name check passed.
 
 To return to the vendor certificate, remove the cron entry and boot script, restore `/etc/kvmd/user/backups/ssl-vendor/server.{crt,key}` into `/etc/kvmd/user/ssl/`, and reload nginx. Browsers that recorded HSTS for the hostname will then refuse it until their HSTS entry expires; use the IP address.
+
+## Vendor remote access
+
+GL.iNet's firmware includes GoodCloud, a remote terminal (`rtty`) and a peer-to-peer tunnel, which give its cloud service root on the appliance. In November 2026 attackers used that service to install malware on customers' KVMs. This appliance had GoodCloud turned off, and a check on 2026-12-20 found no sign of compromise. The [RemoteToHome incident record](https://github.com/RemoteToHome-io/gl-security-incident-2026) has the details.
+
+GoodCloud is on by default, before any cloud account is linked, and still is in the `V1.10.3 release1` image for this model. Turning it off in the GL UI writes one setting that a factory reset loses. [`vendor-cloud/S30vendor-cloud-off`](vendor-cloud/S30vendor-cloud-off) runs at every boot before those services start. It turns the setting off, removes the stored cloud token and mounts `/dev/null` over the vendor's clients, so the GL UI cannot start them either. The console, firmware updates from the GL UI and NetBird don't use them.
+
+Install or update it from a repository checkout. It takes effect at once and restarts nothing the console uses:
+
+```sh
+devices/glkvm/vendor-cloud/install.sh
+```
+
+Check it at any time; it prints `vendor remote access is off` or lists what is wrong:
+
+```sh
+ssh root@10.32.20.10 '/etc/kvmd/user/scripts/S30vendor-cloud-off check'
+```
+
+To allow the vendor's clients again, delete the boot script and reboot, then turn GoodCloud on in the GL UI.
 
 ## NetBird
 
@@ -500,8 +520,9 @@ After the update:
    channel switch.
 6. Recheck the [monitoring](#monitoring) patch against the new firmware's `export.pyc` before reinstalling it. The installed copy steps aside on its own when that file changes, and its install refuses a module it was not verified against.
 7. Confirm the [name and address](#name-and-address) survived: `hostname` prints `kvm-compute-rack` and connman still reports the static address (`connmanctl services ethernet_9483c4c499d7_cable | grep IPv4`).
-8. Confirm [TLS](#tls) survived: the renewal entry is in `/etc/crontabs/root` (the boot script restores it), and the `curl` check in that section returns `0`. If the firmware dropped `/etc/kvmd/user/scripts` or the cron entry, rerun `devices/glkvm/acme/install.sh`, then reinstall the current certificate with `ssh root@10.32.20.10 /etc/kvmd/user/acme/deploy.sh kvm-compute-rack.home.kelch.io`. If nginx's `ssl.conf` no longer reads `/etc/kvmd/user/ssl`, stop: update the path in `acme/deploy.sh` to match the new firmware before installing or deploying, because the hook writes only to that directory.
+8. Confirm [TLS](#tls) survived: `crontab -l` lists the renewal entry (the boot script restores it), and the `curl` check in that section returns `0`. If the firmware dropped `/etc/kvmd/user/scripts` or the cron entry, rerun `devices/glkvm/acme/install.sh`, then reinstall the current certificate with `ssh root@10.32.20.10 /etc/kvmd/user/acme/deploy.sh kvm-compute-rack.home.kelch.io`. If nginx's `ssl.conf` no longer reads `/etc/kvmd/user/ssl`, stop: update the path in `acme/deploy.sh` to match the new firmware before installing or deploying, because the hook writes only to that directory.
 9. Confirm [NetBird](#netbird) survived: `netbird status` shows Management connected and `Networks: 10.32.20.10/32`, and `netbird version` reports the pinned version or a newer firmware one. If `/etc/kvmd/user/scripts/S40netbird-binary` or the pinned binary is gone, rerun `devices/glkvm/netbird/install.sh`.
+10. Confirm [vendor remote access](#vendor-remote-access) is off with its `check` command. If the script is gone, rerun `devices/glkvm/vendor-cloud/install.sh`.
 
 The update to `V1.10.1 release2` kept `/etc/kvmd/user`, the mass-storage settings in `user/boot.yaml`, and `/etc/kvmd/override.yaml`, but replaced `/etc/kvmd/nginx-kvmd.conf` with the vendor's, which serves only the GLKVM UI on 443.
 
@@ -509,6 +530,8 @@ The repository is the recovery source even if a firmware update wipes both
 `/etc/kvmd/user` and `/etc/kvmd`.
 
 ### Bootstrap after a wipe
+
+A wiped appliance connects to GoodCloud on its first boot. Block its internet access in UniFi before wiping it, and restore access only after `devices/glkvm/vendor-cloud/install.sh` reports that vendor remote access is off.
 
 Restore the appliance's network configuration and SSH access through the vendor UI first. Confirm `ssh root@10.32.20.10` works; this firmware uses Dropbear, so the `scp -O` commands in **Apply** are intentional. Restore the disabled virtual-media setting before **Apply**: in the vendor console, select **Virtual Media → Format Disk → Disable**. The [vendor guide](https://docs.gl-inet.com/kvm/en/user_guide/gl-rm1pe/console_guide/#format-disk) says this action immediately reboots the appliance, so perform it during recovery when no host needs the console. Reconnect over SSH before continuing.
 
