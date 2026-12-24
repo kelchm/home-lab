@@ -1,0 +1,5 @@
+# Linking the TensorFold engine on spark-builder needs more memory mappings than the default 65530.
+# Set on every Spark so the builder can move between them.
+machine:
+  sysctls:
+    vm.max_map_count: "1048576"

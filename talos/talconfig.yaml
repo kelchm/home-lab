@@ -189,6 +189,7 @@ worker:
     - "@./patches/worker/install-image.yaml"
     - "@./patches/worker/machine-kubelet-gpu.yaml"
     - "@./patches/worker/machine-memory-thp.yaml"
+    - "@./patches/worker/machine-sysctls-build.yaml"
     - "@./patches/worker/machine-sysctls-fabric.yaml"
     - "@./patches/worker/volume-ephemeral.yaml"
     - "@./patches/worker/user-volume-spark-data.yaml"

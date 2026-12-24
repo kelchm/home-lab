@@ -38,6 +38,8 @@ Add `--build-host spark-nix` to the usual `nixos-rebuild` command; the SSH host 
 
 Both containers share 24 GiB of memory and 14 CPUs' worth of time. A kernel build plus an ordinary Nix build fits. A kernel build plus a CUDA image build can go over, so run one heavy build at a time.
 
+Linking the TensorFold engine needs more memory mappings than the kernel's default limit of 65,530, so both Sparks set `vm.max_map_count` to 1,048,576 in [a shared Talos patch](../talos/patches/worker/machine-sysctls-build.yaml).
+
 | Build | Peak memory, not counting file cache |
 |---|---|
 | Talos kernel | 17–18 GiB for about a minute near the end, under 5 GiB otherwise |
