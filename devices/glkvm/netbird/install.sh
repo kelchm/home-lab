@@ -7,7 +7,7 @@
 set -euo pipefail
 
 # renovate: datasource=github-releases depName=netbirdio/netbird
-NETBIRD_VERSION=v0.85.2
+NETBIRD_VERSION=v0.86.0
 version=${NETBIRD_VERSION#v}
 
 if (( $# > 1 )); then
