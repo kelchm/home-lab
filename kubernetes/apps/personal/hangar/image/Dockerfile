@@ -1,11 +1,15 @@
 # syntax=docker/dockerfile:1
 # Hangar 1.4.2 with our changes, from the fork. README.md covers updating.
 
-FROM docker.io/library/node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS ui
+FROM docker.io/library/node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS ui
 # Tag lab-1.4.2-1. The commit ID is the pin: Git refuses content that does not match it.
 ADD https://github.com/kelchm/hangar.git#449bf70800a8bc1fde80bbfd8f88451e113c7694 /src
 WORKDIR /src/ui
-RUN corepack enable && pnpm install --frozen-lockfile && pnpm run build
+# Node 26 no longer bundles Corepack; match ui/package.json's packageManager pin.
+ARG PNPM_VERSION=11.28.2
+RUN npm install --global --no-audit --no-fund --ignore-scripts "pnpm@${PNPM_VERSION}" \
+    && pnpm install --frozen-lockfile \
+    && pnpm run build
 
 FROM docker.io/library/golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS build
 COPY --from=ui /src /src
