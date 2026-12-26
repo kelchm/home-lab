@@ -1,5 +1,8 @@
 # Talos 1.14 upgrade
 
+> [!NOTE]
+> Historical record: the October 2026 Talos 1.14 rollout used the archived `talhelper` renderer. The repository later replaced `talhelper` with native `talosctl` generation (`scripts/talos/genconfig.sh` and `talos/cluster.yaml`) in [#1967](https://github.com/kelchm/home-lab/issues/1967); do not follow the `talhelper genconfig` commands below for current operations.
+
 This procedure covers the k8s-prod v1.13.11 → v1.14.4 OS upgrade and the live Cilium SELinux acceptance check tracked in [#921](https://github.com/kelchm/home-lab/issues/921) and [#911](https://github.com/kelchm/home-lab/issues/911). The approved OS rollout ran on October 20, 2026 (October 21 UTC), in node order 2 → 1 → 3, leaving Kubernetes at v1.36.4. The separately approved configuration migration below ran on October 30 with all three nodes on Talos v1.14.4 and Kubernetes v1.36.5. Read-only host-label checks confirmed `pod_containerd_run_t` on `/run/cilium` and `/run/cilium/state` on every node; timed audit evidence and the remaining sources are recorded in [#911](https://github.com/kelchm/home-lab/issues/911).
 
 ## Compatibility and configuration

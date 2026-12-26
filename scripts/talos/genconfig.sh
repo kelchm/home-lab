@@ -184,8 +184,7 @@ validate_repo_path() {
     if [[ -z "${repo}" || "${repo}" == /* || "${repo}" == */ || "${repo}" == *//* || "${repo}" == :* ]]; then
         return 1
     fi
-    local base="${repo##*/}"
-    [[ -n "${base}" && "${base}" != :* ]]
+    [[ "${repo##*/}" != :* ]]
 }
 
 resolve_install_image() {
@@ -220,10 +219,6 @@ resolve_install_image() {
             fi
             expanded="${expanded}:${TALOS_VERSION}"
         fi
-    fi
-    if [[ "${expanded}" == :* || "${expanded}" == @* ]]; then
-        echo "malformed installer image: ${expanded}" >&2
-        return 1
     fi
     printf '%s\n' "${expanded}"
 }
@@ -295,10 +290,26 @@ if [[ -n "${raw_worker_patches}" ]]; then
     done <<<"${raw_worker_patches}"
 fi
 
-nodes_is_seq="$(yq -r '(.nodes | tag) == "!!seq"' "${CLUSTER_FILE}")" || exit 1
-[[ "${nodes_is_seq}" == "true" ]] || { echo "cluster.yaml: nodes must be a YAML sequence" >&2; exit 1; }
+nodes_is_seq="$(yq -r '(.nodes | tag) == "!!seq" and (.nodes | all_c(tag == "!!map"))' "${CLUSTER_FILE}")" || exit 1
+[[ "${nodes_is_seq}" == "true" ]] || { echo "cluster.yaml: nodes must be a YAML sequence of mappings" >&2; exit 1; }
 NODE_COUNT="$(yq --exit-status '.nodes | length' "${CLUSTER_FILE}")"
 (( NODE_COUNT > 0 )) || { echo "cluster.yaml defines no nodes" >&2; exit 1; }
+
+bad_node_keys="$(yq -r '
+    .nodes[]
+    | keys[]
+    | select(. != "hostname" and . != "ipAddress" and . != "controlPlane" and . != "installImage" and . != "patches")
+' "${CLUSTER_FILE}")" || exit 1
+if [[ -n "${bad_node_keys}" ]]; then
+    echo "cluster.yaml: unknown key(s) on node entry: $(tr '\n' ' ' <<<"${bad_node_keys}")" >&2
+    exit 1
+fi
+
+cp_bool_ok="$(yq -r '.nodes | all_c(.controlPlane == null or (.controlPlane | tag) == "!!bool")' "${CLUSTER_FILE}")" || exit 1
+if [[ "${cp_bool_ok}" != "true" ]]; then
+    echo "cluster.yaml: nodes[].controlPlane must be a YAML boolean (true or false)" >&2
+    exit 1
+fi
 
 umask 077
 TMP_DIR="$(mktemp -d)"
@@ -345,6 +356,8 @@ fi
 ALL_IPS=()
 CP_IPS=()
 STAGED_HOSTS=()
+SEEN_HOSTS=" "
+SEEN_IPS=" "
 MATCHED_NODES=0
 mkdir -p "${TMP_DIR}/staged"
 
@@ -354,10 +367,20 @@ for (( idx = 0; idx < NODE_COUNT; idx++ )); do
     node_cp="$(IDX="${idx}" yq -r 'if (.nodes[env(IDX)].controlPlane // false) then "true" else "false" end' "${CLUSTER_FILE}")"
     node_install_raw="$(IDX="${idx}" yq -r '.nodes[env(IDX)].installImage // ""' "${CLUSTER_FILE}")"
 
-    if [[ -z "${node_host}" || -z "${node_ip}" ]]; then
-        echo "cluster.yaml: nodes[${idx}] is missing hostname or ipAddress" >&2
+    if [[ -z "${node_host}" || -z "${node_ip}" || "${node_host}" =~ [[:space:]] || "${node_ip}" =~ [[:space:]] ]]; then
+        echo "cluster.yaml: nodes[${idx}] has missing or invalid hostname/ipAddress" >&2
         exit 1
     fi
+    if [[ "${SEEN_HOSTS}" == *" ${node_host} "* ]]; then
+        echo "cluster.yaml: duplicate node hostname: ${node_host}" >&2
+        exit 1
+    fi
+    SEEN_HOSTS+="${node_host} "
+    if [[ "${SEEN_IPS}" == *" ${node_ip} "* ]]; then
+        echo "cluster.yaml: duplicate node ipAddress: ${node_ip}" >&2
+        exit 1
+    fi
+    SEEN_IPS+="${node_ip} "
 
     ALL_IPS+=("${node_ip}")
     [[ "${node_cp}" == true ]] && CP_IPS+=("${node_ip}")
@@ -427,6 +450,29 @@ EOF
         echo "rendered config failed validation for ${node_host}:" >&2
         printf '%s\n' "${val_out}" >&2
         exit 1
+    fi
+
+    if [[ "${WITH_KUBERNETES}" == true ]] || (( ${#node_patches[@]} > 0 )); then
+        rendered_host="$(yq -r 'select(.kind == "HostnameConfig") | .hostname // ""' "${staged}")" || exit 1
+        if [[ "${rendered_host}" != "${node_host}" ]]; then
+            echo "rendered HostnameConfig.hostname (${rendered_host:-<unset>}) does not match cluster.yaml hostname (${node_host})" >&2
+            exit 1
+        fi
+        rendered_ips="$(yq -r 'select(.kind == "LinkConfig" or .kind == "VLANConfig") | (.addresses // [])[].address // ""' "${staged}")" || exit 1
+        ip_matched=0
+        if [[ -n "${rendered_ips}" ]]; then
+            while IFS= read -r cidr; do
+                [[ -n "${cidr}" ]] || continue
+                if [[ "${cidr%%/*}" == "${node_ip}" ]]; then
+                    ip_matched=1
+                    break
+                fi
+            done <<<"${rendered_ips}"
+        fi
+        if (( ! ip_matched )); then
+            echo "rendered LinkConfig/VLANConfig addresses for ${node_host} do not contain cluster.yaml ipAddress (${node_ip})" >&2
+            exit 1
+        fi
     fi
 
     STAGED_HOSTS+=("${node_host}")

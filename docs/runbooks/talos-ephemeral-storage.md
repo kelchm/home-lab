@@ -100,9 +100,9 @@ node_ip=10.32.30.11
 health_peer_ip=10.32.30.12 # Choose a healthy control-plane node other than node_ip.
 
 timeout 30 mise exec -- kubectl get --raw "/api/v1/nodes/${node_name}/proxy/configz" \
-  | jq '{machine:{kubelet:{extraConfig:(.kubeletconfig | {imageGCHighThresholdPercent,imageGCLowThresholdPercent})}}}' \
+  | jq '{apiVersion:"v1alpha1",kind:"KubeletConfig",config:(.kubeletconfig | {imageGCHighThresholdPercent,imageGCLowThresholdPercent})}' \
   > "$var_gc_dir/rollback.json"
-mise exec -- yq '{"machine":{"kubelet":{"extraConfig":(.machine.kubelet.extraConfig | {"imageGCHighThresholdPercent":.imageGCHighThresholdPercent,"imageGCLowThresholdPercent":.imageGCLowThresholdPercent})}}}' \
+mise exec -- yq 'select(.kind == "KubeletConfig") | {"apiVersion":"v1alpha1","kind":"KubeletConfig","config":(.config | {"imageGCHighThresholdPercent":.imageGCHighThresholdPercent,"imageGCLowThresholdPercent":.imageGCLowThresholdPercent})}' \
   talos/patches/global/machine-kubelet.yaml > "$var_gc_dir/gc.yaml"
 cat "$var_gc_dir/gc.yaml" "$var_gc_dir/rollback.json"
 # Inspect the local preview: only the two GC fields may differ.

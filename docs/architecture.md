@@ -29,7 +29,7 @@ coupling every control plane.
 
 **Prod Talos cluster:**
 
-- 3 control-plane + storage nodes (`k8s-prod-1`–`3`, `allowSchedulingOnControlPlanes: true`) and 2 tainted arm64 GPU worker nodes (`k8s-prod-spark-1`–`2`, `nvidia.com/gpu:NoSchedule`)
+- 3 control-plane + storage nodes (`k8s-prod-1`–`3`, control-plane taint removed via `KubeNodeConfig`) and 2 tainted arm64 GPU worker nodes (`k8s-prod-spark-1`–`2`, `nvidia.com/gpu:NoSchedule`)
 - HA etcd across all three nodes
 - Cilium CNI with kube-proxy replacement; **BGP control plane** advertises Service LB IPs as /32s to UniFi (no MetalLB; L2 announcements retired)
 - Longhorn for replicated block storage on NVMe
@@ -655,7 +655,7 @@ The full repo layout is in the [README](../README.md). The bootstrap sequence is
   Kubernetes keeps its immutable declarative host model while PVE remains an
   independently recoverable VM/LXC environment. Neither control plane hosts or
   applies the other.
-- **3-node combined CP+worker**: Best hardware utilization at homelab scale; etcd HA with 3 nodes; `allowSchedulingOnControlPlanes: true` is idiomatic.
+- **3-node combined CP+worker**: Best hardware utilization at homelab scale; etcd HA with 3 nodes; removing the control-plane taint via `KubeNodeConfig` allows workload scheduling directly on the control-plane nodes.
 - **PVE on the EliteDesk 800 G3 nodes**: Host updates stay deliberate and node-by-node, and PVE stays operable with Kubernetes unavailable. Guests are provisioned manually; adopting guest IaC is undecided ([#1511](https://github.com/kelchm/home-lab/issues/1511)). See the [operator reference](../proxmox/README.md#design-decisions-and-deferrals).
 - **Second Kubernetes cluster remains a reservation, not a hardware assignment**:
   VLAN 31 and its BGP/storage identities can support Talos VMs on PVE or future

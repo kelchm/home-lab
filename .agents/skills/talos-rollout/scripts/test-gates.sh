@@ -271,6 +271,36 @@ diff -u "$TEST_DIR/want-nodes" <(printf '%s\n' "$got_nodes") || fail 'list_clust
 printf 'nodes: []\n' > "$TEST_DIR/talconfig-empty.yaml"
 ! TALOS_CONFIG_FILE="$TEST_DIR/talconfig-empty.yaml" list_cluster_nodes "$TEST_DIR" >/dev/null 2>&1 \
     || fail 'list_cluster_nodes accepted an empty node list'
+cat > "$TEST_DIR/cluster-string-cp.yaml" <<'YAML'
+nodes:
+  - hostname: "spark-1"
+    ipAddress: "10.32.30.14"
+    controlPlane: "false"
+YAML
+! TALOS_CONFIG_FILE="$TEST_DIR/cluster-string-cp.yaml" list_cluster_nodes "$TEST_DIR" >/dev/null 2>&1 \
+    || fail 'list_cluster_nodes accepted quoted string controlPlane'
+cat > "$TEST_DIR/cluster-dup-host.yaml" <<'YAML'
+nodes:
+  - hostname: "k8s-prod-1"
+    ipAddress: "10.32.30.11"
+    controlPlane: true
+  - hostname: "k8s-prod-1"
+    ipAddress: "10.32.30.12"
+    controlPlane: true
+YAML
+! TALOS_CONFIG_FILE="$TEST_DIR/cluster-dup-host.yaml" list_cluster_nodes "$TEST_DIR" >/dev/null 2>&1 \
+    || fail 'list_cluster_nodes accepted duplicate hostname'
+cat > "$TEST_DIR/cluster-dup-ip.yaml" <<'YAML'
+nodes:
+  - hostname: "k8s-prod-1"
+    ipAddress: "10.32.30.11"
+    controlPlane: true
+  - hostname: "k8s-prod-2"
+    ipAddress: "10.32.30.11"
+    controlPlane: true
+YAML
+! TALOS_CONFIG_FILE="$TEST_DIR/cluster-dup-ip.yaml" list_cluster_nodes "$TEST_DIR" >/dev/null 2>&1 \
+    || fail 'list_cluster_nodes accepted duplicate ipAddress'
 # Verify bootstrap_mise_env preserves explicit KUBECONFIG/TALOSCONFIG when mise env runs.
 cat > "$TEST_DIR/bin/mise" <<'STUB'
 #!/usr/bin/env bash

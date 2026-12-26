@@ -45,6 +45,13 @@ list_cluster_nodes() {
     [[ -r "$config_file" ]] || { echo "cannot read Talos config: $config_file" >&2; return 1; }
     command -v yq >/dev/null 2>&1 || { echo "missing required tool: yq" >&2; return 1; }
 
+    local cp_bool_ok
+    cp_bool_ok="$(yq -r '(.nodes // []) | all_c(.controlPlane == null or (.controlPlane | tag) == "!!bool")' "$config_file")" || return 1
+    if [[ "$cp_bool_ok" != "true" ]]; then
+        echo "nodes[].controlPlane must be a YAML boolean in Talos config: $config_file" >&2
+        return 1
+    fi
+
     local rows
     rows="$(yq -r '
         (.nodes // [])[]
@@ -58,12 +65,22 @@ list_cluster_nodes() {
 
     [[ -n "$rows" ]] || { echo "no nodes defined in Talos config: $config_file" >&2; return 1; }
 
-    local host ip cp
+    local host ip cp seen_hosts=" " seen_ips=" "
     while IFS=$'\t' read -r host ip cp; do
-        if [[ -z "$host" || -z "$ip" ]]; then
+        if [[ -z "$host" || -z "$ip" || "$host" =~ [[:space:]] || "$ip" =~ [[:space:]] ]]; then
             echo "incomplete node entry in Talos config: $config_file" >&2
             return 1
         fi
+        if [[ "$seen_hosts" == *" $host "* ]]; then
+            echo "duplicate node hostname ($host) in Talos config: $config_file" >&2
+            return 1
+        fi
+        seen_hosts+="$host "
+        if [[ "$seen_ips" == *" $ip "* ]]; then
+            echo "duplicate node ipAddress ($ip) in Talos config: $config_file" >&2
+            return 1
+        fi
+        seen_ips+="$ip "
     done <<<"$rows"
 
     printf '%s\n' "$rows"

@@ -98,6 +98,12 @@ kind: UnattendedInstallConfig
 provisioning:
   diskSelector:
     match: disk.dev_path == "/dev/nvme0n1"
+---
+apiVersion: v1alpha1
+kind: LinkConfig
+name: eth0
+addresses:
+  - address: 10.32.30.214/24
 YAML
 yq -i '.nodes += [{
     "hostname": "spark-test-1",
@@ -150,6 +156,12 @@ kind: UnattendedInstallConfig
 provisioning:
   diskSelector:
     match: disk.dev_path == "/dev/nvme0n1"
+---
+apiVersion: v1alpha1
+kind: LinkConfig
+name: eth0
+addresses:
+  - address: 10.32.30.214/24
 YAML
 yq -i '.nodes += [{
     "hostname": "spark-test-1",
@@ -246,6 +258,30 @@ expect_failure 'scalar node patches list' 'must be a YAML sequence of non-empty 
 reset_fixture
 yq -i '.patches = "patches/global/machine-files.yaml"' "${TEST_DIR}/talos/cluster.yaml"
 expect_failure 'scalar global patches list' 'must be a YAML sequence of non-empty strings'
+
+reset_fixture
+yq -i '(.nodes[] | select(.hostname == "k8s-prod-spark-1")).controlPlane = "false"' "${TEST_DIR}/talos/cluster.yaml"
+expect_failure 'quoted string controlPlane value' 'nodes[].controlPlane must be a YAML boolean'
+
+reset_fixture
+yq -i '(.nodes[] | select(.hostname == "k8s-prod-1")).patches = ["patches/k8s-prod-2/machine.yaml", "patches/k8s-prod-2/network-extras.yaml"]' "${TEST_DIR}/talos/cluster.yaml"
+expect_failure 'swapped per-node patches (hostname/IP mismatch)' 'does not match cluster.yaml hostname'
+
+reset_fixture
+yq -i '(select(.kind == "LinkConfig") | .addresses[0].address) = "10.32.30.99/24"' "${TEST_DIR}/talos/patches/k8s-prod-1/machine.yaml"
+expect_failure 'mismatched rendered LinkConfig ipAddress' 'do not contain cluster.yaml ipAddress (10.32.30.11)'
+
+reset_fixture
+yq -i '(.nodes[] | select(.hostname == "k8s-prod-1")).patchs = ["patches/k8s-prod-1/machine.yaml"]' "${TEST_DIR}/talos/cluster.yaml"
+expect_failure 'unknown node key typo (patchs)' 'unknown key(s) on node entry'
+
+reset_fixture
+yq -i '.nodes[1].hostname = "k8s-prod-1"' "${TEST_DIR}/talos/cluster.yaml"
+expect_failure 'duplicate node hostname' 'duplicate node hostname: k8s-prod-1'
+
+reset_fixture
+yq -i '.nodes[1].ipAddress = "10.32.30.11"' "${TEST_DIR}/talos/cluster.yaml"
+expect_failure 'duplicate node ipAddress' 'duplicate node ipAddress: 10.32.30.11'
 
 reset_fixture
 yq -i '(select(.kind == "KubeletConfig") | .image) = "ghcr.io/siderolabs/kubelet:v1.36.1"' "${TEST_DIR}/talos/patches/global/machine-kubelet.yaml"
@@ -351,6 +387,12 @@ apiVersion: v1alpha1
 kind: HostnameConfig
 auto: "off"
 hostname: vm-host-1
+---
+apiVersion: v1alpha1
+kind: LinkConfig
+name: eth0
+addresses:
+  - address: 10.32.31.11/24
 ---
 apiVersion: v1alpha1
 kind: VirtualMachineConfig
