@@ -31,7 +31,7 @@ spec:
             image: &image
               # renovate: datasource=docker depName=freikin/dawarich
               repository: docker.io/freikin/dawarich
-              tag: 1.26.0@sha256:f6e803b5326119508e4e4014232e8b736d61e234161af151de0411d9def0b108
+              tag: 1.26.4@sha256:6c74f72f8739360f1df153febeb0b9e4151d245d618eaedbc5225d467d578742
             command: ["chmod", "1777", "/tmp"]
             securityContext:
               runAsUser: 0
