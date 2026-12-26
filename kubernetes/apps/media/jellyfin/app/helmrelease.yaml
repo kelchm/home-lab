@@ -31,7 +31,7 @@ spec:
         strategy: Recreate
         containers:
           app:
-            image:
+            image: &image
               # renovate: datasource=docker depName=docker.io/jellyfin/jellyfin
               # home-operations doesn't ship jellyfin; using upstream official.
               repository: docker.io/jellyfin/jellyfin
@@ -65,6 +65,25 @@ spec:
               limits:
                 memory: 4Gi
                 devic.es/dri: 1
+        # Ensure subPath directories exist with uid 1044 ownership before `app`
+        # mounts them, avoiding root-owned kubelet-created subPaths on fresh or
+        # DR PVCs while keeping ext4 lost+found out of Jellyfin's directories.
+        initContainers:
+          init-cache:
+            image: *image
+            command:
+              - /bin/sh
+              - -ec
+              - mkdir -p /config/data/trickplay /config/metadata /jellyfin-cache/trickplay /jellyfin-cache/metadata
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities: { drop: ["ALL"] }
+            resources:
+              requests:
+                cpu: 10m
+                memory: 32Mi
+              limits:
+                memory: 64Mi
     defaultPodOptions:
       securityContext:
         runAsNonRoot: true
@@ -82,13 +101,38 @@ spec:
     persistence:
       config:
         type: persistentVolumeClaim
+        # Preserve the existing `jellyfin` claim name now that a second managed
+        # PVC (`cache`) is declared in the same HelmRelease.
+        forceRename: jellyfin
         storageClass: longhorn
         size: 20Gi
         accessMode: ReadWriteOnce
         advancedMounts:
           jellyfin:
+            init-cache:
+              - path: /config
             app:
               - path: /config
+      # Regenerable trickplay thumbnails and library metadata/artwork cache;
+      # excluded from Longhorn and B2 off-site backups (#2055).
+      cache:
+        type: persistentVolumeClaim
+        forceRename: jellyfin-cache
+        storageClass: longhorn
+        size: 40Gi
+        accessMode: ReadWriteOnce
+        labels:
+          recurring-job.longhorn.io/source: enabled
+          recurring-job-group.longhorn.io/no-backup: enabled
+        advancedMounts:
+          jellyfin:
+            init-cache:
+              - path: /jellyfin-cache
+            app:
+              - path: /config/data/trickplay
+                subPath: trickplay
+              - path: /config/metadata
+                subPath: metadata
       # Media library — readOnly: Jellyfin should never write into the
       # library (*arr apps own library writes). Defense-in-depth.
       media:
