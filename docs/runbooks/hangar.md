@@ -8,7 +8,7 @@ It is private. The household gateway serves it at home, and NetBird's existing p
 
 | Part | Detail |
 |---|---|
-| App | One pod in `personal`, running Hangar 1.4.2 with [small changes from our fork](../../kubernetes/apps/personal/hangar/image/README.md). Downloads pass through it, so readers never need the S3 endpoint. While `HANGAR_STORAGE_S3_UPLOAD_MODE` is `direct`, large uploads go straight to that endpoint, so the machine that sends them must reach it. |
+| App | One pod in `personal`, running Hangar 1.4.2 with [small changes from our fork](../../kubernetes/apps/personal/hangar/image/README.md). Downloads pass through it, so readers never need the S3 endpoint. While `HANGAR_STORAGE_S3_UPLOAD_MODE` is `direct`, large files sent with the `hangar` CLI or Git LFS go straight to that endpoint, so the machine that sends them must reach it. `hf upload` normally still goes through the pod. Large uploads from the web page fail in this mode, because the bucket has no CORS rules. |
 | Database | `hangar-db`, two instances, with WAL archiving and daily base backups to `k8s-prod-hangar-db`. It holds every name, version and card. See the [CloudNativePG runbook](cnpg-backup-restore.md). |
 | Files | Bucket `k8s-prod-hangar` on [Athena's S3 store](../../synology/s3-storage/README.md). Large files are stored whole, once each, named by SHA-256; everything else is in ordinary Git packs. |
 | Sign-in | People use Kanidm (`ops-admins`, who are Hangar admins). Machines use local accounts and tokens. |
@@ -124,19 +124,22 @@ Files in Hugging Face's newest cache need our build of the CLI, which is in the 
 ```sh
 docker run --rm --platform linux/amd64 -v ~/.cache/huggingface:/cache:ro \
   -e HANGAR_CLI_URL=https://hangar.home.kelch.io -e HANGAR_CLI_TOKEN \
-  <image> import --from-hf-cache /cache/hub --only '<owner>/<model>'
+  <image> import --from-hf-cache /cache/hub --only '<owner>/<model>' --json
 ```
 
-That cache keeps large files in a shared `hub/blobs` folder. When importing a copy of a cache, bring the hidden file `hub/blobs/.huggingface-shared-blobs` too. Without it the import still succeeds, but skips every shared file with `it is a symbolic link to a file outside`. Read the `uploaded` list in the result rather than the exit code.
+That cache keeps large files in a shared `hub/blobs` folder. When importing a copy of a cache, bring the hidden file `hub/blobs/.huggingface-shared-blobs` too. Without it the import skips every shared file, says `it is a symbolic link to a file outside`, and can still exit 0. So do not rely on the exit code: check for skipped files, then check in Hangar that every file of the model is present.
 
-For a model that is gone upstream, create its owner as an organisation first, then tag the import with its old commit ID.
+For a model that is gone upstream, create its owner as an organisation first, then tag the import with its old commit ID. It becomes an ordinary repository, not a mirror, so add `--offline` if you have to run its import again.
 
 ### Copy SparkNest in
 
-SparkNest's export and the bucket are both on Athena, so run the importer there. This needs `HANGAR_STORAGE_S3_UPLOAD_MODE: direct`: uploads then go to Athena's own address and stay on the machine, and only Hangar's read-back, which checks each file's hash, crosses the network. The export is mounted read-only.
+SparkNest's export and the bucket are both on Athena, so run the importer there. This needs `HANGAR_STORAGE_S3_UPLOAD_MODE: direct`: the weights then go to Athena's own address and stay on the machine, and only Hangar's read-back, which checks each file's hash, crosses the network. The export is mounted read-only.
+
+This covers the export's Hugging Face cache, which is most of it. Another 113 GB under `imports/` needs its own imports: Ollama, ComfyUI, OCR models, and our own adapters and checkpoints. The LM Studio files are already in the cache. Leave out `imports/spark-1/runtime-inputs` and `imports/spark-2/runtime-inputs`, 212 GB of per-machine halves of a model that SparkNest also holds whole.
 
 ```sh
-# The token is read from standard input, so it is in no command line or file.
+# Use a short-lived admin token and cancel it afterwards. Standard input keeps
+# it off the command line, but Docker stores it with the container until exit.
 ssh kelchm@10.32.20.5 'export HANGAR_CLI_TOKEN="$(cat)" &&
   sudo --preserve-env=HANGAR_CLI_TOKEN /usr/local/bin/docker run --rm --name hangar-import \
     --network host --user 0:0 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp -e HOME=/tmp \
@@ -146,10 +149,10 @@ ssh kelchm@10.32.20.5 'export HANGAR_CLI_TOKEN="$(cat)" &&
 ```
 
 - Copy a few small models first, then work in batches. Between batches, look for [the signs of a hang](../../synology/s3-storage/README.md#if-writes-to-the-volume-hang).
-- To stop, run `sudo /usr/local/bin/docker kill hangar-import` on Athena. Run the import again to continue: it sends only the parts that are missing.
-- Athena writes each file about three times: the parts, the joined file and the final copy.
-- Leave out `imports/spark-1/runtime-inputs` and `imports/spark-2/runtime-inputs`, 212 GB of per-machine halves of a model that SparkNest also holds whole.
-- When the copy is done, set the upload mode back to `proxy`.
+- To stop, run `sudo /usr/local/bin/docker kill hangar-import` on Athena. No new file starts, but Hangar finishes joining and checking one that had fully arrived, so Athena can stay busy for a while.
+- To continue, run the import again within 24 hours. It sends only the parts that are missing; after that, an unfinished file starts over.
+- Athena writes a large file about four times: its parts, the joined file, and both again for the final copy.
+- When the copy is done, set the upload mode back to `proxy` and cancel the token.
 
 ## Upgrades
 
