@@ -512,6 +512,7 @@ grafana.home.kelch.io               10.32.130.1
 …etc                                10.32.130.1
 
 # Per-service household IPs (when allocated)
+irc.home.kelch.io                   10.32.140.30  (Lurker IRC bouncer, TCP/6697)
 jellyfin.home.kelch.io              10.32.140.50
 nextcloud.home.kelch.io             10.32.140.51
 
