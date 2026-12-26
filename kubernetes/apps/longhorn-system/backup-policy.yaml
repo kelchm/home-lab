@@ -1,26 +1,27 @@
 ---
-# Explicit backup policy registry for every Longhorn-backed volume declared
-# under kubernetes/apps/. Not applied by Flux; enforced by CI
-# (scripts/ci/validate-longhorn-backup-policy.py).
+# Explicit backup policy registry for every rendered Longhorn-backed volume in
+# k8s-prod. Not applied by Flux; enforced in CI against `flate build all`
+# output by scripts/ci/validate-longhorn-backup-policy.py.
 #
-# Longhorn's default group still backs up unlabeled volumes automatically, so
-# this file forces a deliberate `backup` or `no-backup` decision whenever a
-# Longhorn PVC, HelmRelease persistence block, or database Cluster is added or
-# removed, and verifies that every `no-backup` entry carries both required
-# Longhorn labels (`source=enabled` and `no-backup=enabled`) in its manifest.
+# Volume keys match rendered Kubernetes resources (`<ns>/<pvc>`,
+# `<ns>/<statefulset>/<vct>`, `<ns>/<cnpg-cluster>`, `<ns>/<kanidm>`, or
+# `<ns>/<vm-kind>/<name>`). Longhorn's default group still backs up unlabeled
+# volumes automatically, so this file forces a deliberate `backup` or
+# `no-backup` decision whenever a Longhorn volume is added or removed, and
+# verifies exact recurring-job labels on every rendered claim/template.
 #
 # See docs/runbooks/longhorn-backup-restore.md and #2055.
 volumes:
-  ai/digikey-mcp/config:
+  ai/digikey-mcp:
     policy: backup
     reason: Persisted rotating DigiKey OAuth refresh token cache (/data/tokens.json)
-  ai/lemon-manuals-mcp/search:
+  ai/lemon-manuals-mcp:
     policy: no-backup
     reason: Regenerable SQLite FTS index rebuilt lazily from the read-only lemon-manuals NFS share
-  ai/scrobl/data:
+  ai/scrobl:
     policy: no-backup
     reason: Owner-accepted exception while volume stays detached between nightly CronJob runs (docs/runbooks/scrobl.md)
-  ai/x-search-mcp/data:
+  ai/x-search-mcp:
     policy: backup
     reason: Persisted X Subscription OAuth token cache (/data/tokens.json)
   identity/kanidm:
@@ -29,96 +30,96 @@ volumes:
   iot/broadsheet:
     policy: backup
     reason: Irreplaceable archived newspaper front-page PDFs and broadsheet.db
+  iot/visionect:
+    policy: backup
+    reason: Visionect Software Suite configuration, certificates, device state, and custom fonts
   iot/visionect-db:
     policy: backup
     reason: Secondary backup layer until CNPG B2 restore is drilled (#224); one standby PVC planned for live opt-out (#2055)
-  iot/visionect/data:
-    policy: backup
-    reason: Visionect Software Suite configuration, certificates, device state, and custom fonts
-  iot/visionect/logs:
+  iot/visionect-logs:
     policy: no-backup
     reason: Dedicated /var/log/vss application log volume; persistent across restarts without off-site DR (#2055)
-  media/bazarr/config:
+  media/bazarr:
     policy: backup
     reason: Bazarr SQLite database and subtitle configuration
-  media/jellyfin/config:
+  media/jellyfin:
     policy: backup
     reason: Jellyfin database, watch history, config, and plugins (trickplay/metadata cache split tracked in #2055)
-  media/lidarr/config:
+  media/lidarr:
     policy: backup
-    reason: Lidarr database and music library configuration (rotating logs moved to emptyDir)
-  media/prowlarr/config:
+    reason: Lidarr database and music library configuration (rotating on-disk logs moved to emptyDir)
+  media/prowlarr:
     policy: backup
-    reason: Prowlarr indexer configuration and database (rotating logs moved to emptyDir)
-  media/qbittorrent/config:
+    reason: Prowlarr indexer configuration and database (rotating on-disk logs moved to emptyDir)
+  media/qbittorrent:
     policy: backup
     reason: qBittorrent configuration and active torrent state
-  media/radarr/config:
+  media/radarr:
     policy: backup
-    reason: Radarr movie database and configuration (rotating logs moved to emptyDir)
-  media/sabnzbd/config:
+    reason: Radarr movie database and configuration (rotating on-disk logs moved to emptyDir)
+  media/sabnzbd:
     policy: backup
     reason: SABnzbd configuration and history database
-  media/seerr/config:
+  media/seerr-config:
     policy: backup
     reason: Seerr user requests and service credentials (/app/config/settings.json)
-  media/sonarr/config:
+  media/sonarr:
     policy: backup
-    reason: Sonarr TV database and configuration (rotating logs moved to emptyDir)
+    reason: Sonarr TV database and configuration (rotating on-disk logs moved to emptyDir)
   observability/grafana:
     policy: backup
     reason: Preserves UI-created service accounts and API tokens (grafana-mcp, trmnl-inker) across rebuilds (#2055)
-  observability/victoria-logs-single/server:
+  observability/victoria-logs-single-server/server-volume:
     policy: no-backup
     reason: Ephemeral 30-day rolling log buffer (#2055)
-  observability/victoria-metrics-k8s-stack/alertmanager:
+  observability/vmalertmanager/victoria-metrics-k8s-stack:
     policy: backup
     reason: Small VMAlertmanager silence and notification state
-  observability/victoria-metrics-k8s-stack/vmsingle:
+  observability/vmsingle/victoria-metrics-k8s-stack:
     policy: no-backup
     reason: Ephemeral 30-day metrics store; dashboards and alert rules live in Git (#2055)
+  personal/dawarich:
+    policy: backup
+    reason: Dawarich uploaded location imports and exports
   personal/dawarich-db:
     policy: backup
     reason: Secondary backup layer until CNPG B2 restore is drilled (#224); one standby PVC planned for live opt-out (#2055)
-  personal/dawarich/storage:
-    policy: backup
-    reason: Dawarich uploaded location imports and exports
   personal/hangar-db:
     policy: backup
     reason: Secondary backup layer until CNPG B2 restore is drilled (#224); one standby PVC planned for live opt-out (#2055)
-  personal/lurker/data:
+  personal/lurker:
     policy: backup
     reason: Always-on IRC bouncer accounts, networks, and message history SQLite database
-  personal/photon/data:
+  personal/photon:
     policy: no-backup
     reason: Regenerable prebuilt US geocoding index downloaded from photon-docker mirror every 30 days
+  printing/bambuddy:
+    policy: backup
+    reason: Bambuddy 3D print archive files, notification photos, and encryption keys
   printing/bambuddy-db:
     policy: backup
     reason: Secondary backup layer until CNPG B2 restore is drilled (#224); one standby PVC planned for live opt-out (#2055)
-  printing/bambuddy/data:
-    policy: backup
-    reason: Bambuddy 3D print archive files, notification photos, and encryption keys
   trmnl-trials/byos-next-pg19:
     policy: no-backup
     reason: Temporary TRMNL trial evaluation database (#1219, #2055)
-  trmnl-trials/inker/uploads:
+  trmnl-trials/inker:
     policy: no-backup
     reason: Temporary TRMNL trial evaluation uploads (#1219, #2055)
-  trmnl-trials/larapaper/database:
+  trmnl-trials/larapaper-database:
     policy: no-backup
     reason: Temporary TRMNL trial evaluation database (#1219, #2055)
-  trmnl-trials/larapaper/images:
+  trmnl-trials/larapaper-images:
     policy: no-backup
     reason: Temporary TRMNL trial evaluation generated images (#1219, #2055)
+  trmnl-trials/terminus-fonts:
+    policy: no-backup
+    reason: Temporary TRMNL trial evaluation fonts (#1219, #2055)
   trmnl-trials/terminus-pg19:
     policy: no-backup
     reason: Temporary TRMNL trial evaluation database (#1219, #2055)
-  trmnl-trials/terminus/fonts:
-    policy: no-backup
-    reason: Temporary TRMNL trial evaluation fonts (#1219, #2055)
-  trmnl-trials/terminus/queue:
+  trmnl-trials/terminus-queue:
     policy: no-backup
     reason: Temporary TRMNL trial evaluation Valkey queue (#1219, #2055)
-  trmnl-trials/terminus/uploads:
+  trmnl-trials/terminus-uploads:
     policy: no-backup
     reason: Temporary TRMNL trial evaluation uploads (#1219, #2055)

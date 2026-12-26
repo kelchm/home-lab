@@ -47,7 +47,7 @@ EXPECTED_SOURCE_MOUNTS = {
 }
 
 
-def validate_compose_mounts(volumes, script):
+def validate_compose_mounts(volumes):
     """Verify Compose enforces an exact read-only, no-auto-create allowlist under /sources."""
     observed = set()
     for vol in volumes:
@@ -81,21 +81,26 @@ def validate_compose_mounts(volumes, script):
         extra = sorted(observed - EXPECTED_SOURCE_MOUNTS)
         raise AssertionError(f'Source mount set mismatch: missing={missing}, extra={extra}')
 
-    for bucket in sorted(EXPECTED_OBJECT_BUCKETS):
-        if f'/sources/object-storage/data/{bucket}/' not in script:
-            raise AssertionError(f'Missing check_sources marker for {bucket}')
-
 
 def expect_mount_rejection(label, volumes, needle):
     try:
-        validate_compose_mounts(volumes, SCRIPT)
+        validate_compose_mounts(volumes)
     except AssertionError as exc:
         assert needle in str(exc), (label, str(exc))
     else:
         raise AssertionError(f'Expected mount validation failure for {label}')
 
 
-validate_compose_mounts(config['volumes'], SCRIPT)
+validate_compose_mounts(config['volumes'])
+# Every allowlisted object-storage bucket must have a live marker test exercised by run_case.
+marker_buckets = {
+    rel.split('/')[2]
+    for rel in MARKERS.values()
+    if rel.startswith('object-storage/data/')
+}
+assert marker_buckets == EXPECTED_OBJECT_BUCKETS, (
+    f'Marker test coverage mismatch: {marker_buckets ^ EXPECTED_OBJECT_BUCKETS}'
+)
 
 # Regression checks proving the allowlist rejects bypasses and unsafe mount options.
 base_volumes = config['volumes']

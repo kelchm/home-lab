@@ -68,8 +68,8 @@ spec:
           lidarr:
             app:
               - path: /config
-      # Lidarr already logs to stdout (collected by Fluent Bit into VictoriaLogs);
-      # keep rotating on-disk text logs off the backed-up PVC (#2055).
+      # Info+ logs stream to stdout (collected by Fluent Bit into VictoriaLogs);
+      # rotating on-disk debug files stay ephemeral off the backed-up PVC (#2055).
       logs:
         type: emptyDir
         sizeLimit: 256Mi

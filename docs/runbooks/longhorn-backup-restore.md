@@ -46,7 +46,7 @@ Cron is evaluated in UTC, so the America/New_York wall time shifts an hour acros
 
 ## Group membership and opt-out
 
-**Policy: use recurring backups by default, with every Longhorn volume declared explicitly in [`kubernetes/apps/longhorn-system/backup-policy.yaml`](../../kubernetes/apps/longhorn-system/backup-policy.yaml).** Longhorn adds `recurring-job-group.longhorn.io/default: enabled` to a volume with no recurring-job labels, so a new PVC that says nothing is backed up unless its volume still carries `no-backup` from an earlier opt-out (see below before removing opt-out labels). CI (`scripts/ci/validate-longhorn-backup-policy.py`) rejects any Longhorn volume in `kubernetes/apps/` missing from that policy file or whose manifest labels disagree with its declared policy. Opt-outs are limited to regenerable data, ephemeral observability/log buffers, trials, and owner-approved exceptions below. Declare exclusions in the claim manifest for managed PVCs. Record exemptions for retained claims in this table and apply the labels to those PVCs directly.
+**Policy: use recurring backups by default, with every Longhorn volume declared explicitly in [`kubernetes/apps/longhorn-system/backup-policy.yaml`](../../kubernetes/apps/longhorn-system/backup-policy.yaml).** Longhorn adds `recurring-job-group.longhorn.io/default: enabled` to a volume with no recurring-job labels, so a new PVC that says nothing is backed up unless its volume still carries `no-backup` from an earlier opt-out (see below before removing opt-out labels). CI (`scripts/ci/validate-longhorn-backup-policy.py`) renders the cluster with `flate build all` and rejects any rendered Longhorn volume missing from that policy file or carrying missing or contradictory recurring-job labels. Opt-outs are limited to regenerable data, ephemeral observability/log buffers, trials, and owner-approved exceptions below. Declare exclusions in the claim manifest for managed PVCs. Record exemptions for retained claims in this table and apply the labels to those PVCs directly.
 
 Currently excluded:
 
@@ -56,7 +56,7 @@ Currently excluded:
 | `personal/photon` `data` (50 GiB) | Photon's US geocoding index, downloaded from the photon-docker mirror on start and every 30 days |
 | `ai/scrobl` `data` (1 GiB; prepared deployment) | Owner-accepted exception: normally detached outside the nightly sync, with detached-volume backups intentionally disabled. History can be fetched again, but `removed` cannot. Revisit when `serve` keeps the claim attached; see [scrobl](scrobl.md). |
 | `observability/vmsingle-victoria-metrics-k8s-stack` (50 GiB) | Ephemeral 30-day metrics store; dashboards and alert rules live in Git. Revisit if long-term metrics retention becomes required ([#2055](https://github.com/kelchm/home-lab/issues/2055)). |
-| `observability/victoria-logs-single` (30 GiB) | Ephemeral 30-day log buffer ([#2055](https://github.com/kelchm/home-lab/issues/2055)). Existing StatefulSet requires `--cascade=orphan` recreation and direct PVC labeling on rollout. |
+| `observability/victoria-logs-single` (30 GiB) | Ephemeral 30-day log buffer ([#2055](https://github.com/kelchm/home-lab/issues/2055)). Existing StatefulSet rejects in-place `volumeClaimTemplates` label changes; see [StatefulSet PVC opt-out rollout](#statefulset-pvc-opt-out-rollout) below. |
 | `iot/visionect-logs` (4 GiB) | Dedicated `/var/log/vss` log volume; stays persistent across restarts but needs no off-site copy ([#2055](https://github.com/kelchm/home-lab/issues/2055)). |
 | `trmnl-trials/*` (active trial claims + retained PG18 rollback claims `byos-next` and `terminus-database`) | Temporary evaluation deployments ([#1219](https://github.com/kelchm/home-lab/issues/1219), [#2055](https://github.com/kelchm/home-lab/issues/2055)). Re-enable backups if a selected server graduates to production. |
 | One standby PVC per CloudNativePG cluster (`iot/visionect-db`, `personal/dawarich-db`, `personal/hangar-db`, `printing/bambuddy-db`) *(planned live rollout)* | Intended to be applied directly to one standby PVC per cluster after merge to halve duplicate Longhorn block backups while Barman Cloud ships continuous WAL and daily base backups to Athena/B2 ([#2055](https://github.com/kelchm/home-lab/issues/2055)). Because the exclusion attaches to a specific instance PVC rather than the standby role, a switchover, failover, or instance PVC replacement can leave the current primary opted out and only a standby backed up by Longhorn; check and transfer the label to the new standby after role changes or PVC replacement. Opt all CNPG PVCs out declaratively via `Cluster.spec.inheritedMetadata.labels` after a verified B2 CNPG restore drill ([#224](https://github.com/kelchm/home-lab/issues/224)). |
@@ -88,6 +88,24 @@ kubectl -n longhorn-system get volumes.longhorn.io \
 `recurring-job-group.longhorn.io/default` must be gone and `no-backup` present.
 
 To put it back, drop **only** `no-backup` and leave `source` in place. Sync then removes `no-backup` from the `Volume`, which leaves zero recurring-job labels, and Longhorn re-adds `default`. Removing `source` in the same edit strands the volume: sync stops running, `no-backup` is never cleared off the `Volume`, and `default` never returns. `source` alone is a stable steady state meaning "backed up", so there is no need to take it off afterwards.
+
+### StatefulSet PVC opt-out rollout
+
+Kubernetes forbids in-place edits to `StatefulSet.spec.volumeClaimTemplates`, and cluster HelmReleases default to `RemediateOnFailure` with `retries: 2` (`kubernetes/flux/cluster/ks.yaml`). Once retries exhaust, an ordinary `flux reconcile helmrelease` refuses to upgrade without `--reset`.
+
+Preferred sequence (avoids failed upgrade attempts):
+
+```sh
+flux suspend helmrelease -n <ns> <release>
+# Merge the manifest change, then label the existing PVC and orphan-delete the StatefulSet:
+kubectl -n <ns> label pvc <pvc-name> \
+  recurring-job.longhorn.io/source=enabled \
+  recurring-job-group.longhorn.io/no-backup=enabled
+kubectl -n <ns> delete sts <sts-name> --cascade=orphan
+flux resume helmrelease -n <ns> <release>
+```
+
+If the change already merged and the HelmRelease exhausted its retries, wait for remediation to settle, apply the PVC labels and `--cascade=orphan` delete above, then run `flux reconcile helmrelease -n <ns> <release> --reset`. Afterward verify that the HelmRelease is Ready, the recreated StatefulSet adopted the running pod, the PVC UID did not change, and the Longhorn `Volume` carries `recurring-job-group.longhorn.io/no-backup: enabled` without `default`.
 
 ### Existing backups survive the opt-out
 
@@ -475,7 +493,7 @@ Run every command from the repository root.
          storage: <claim-size>
    ```
 
-   For a claim that a Helm chart creates (every `media`, `ai` and `iot` application claim except `broadsheet`, plus Grafana and Bambuddy's archive), also add the label `app.kubernetes.io/managed-by: Helm` and the annotations `meta.helm.sh/release-name: <release>` and `meta.helm.sh/release-namespace: <ns>`, so the release can adopt it.
+   For a claim that a Helm chart creates (every `media`, `ai`, `personal`, and `iot` application claim except `broadsheet`, plus Grafana and Bambuddy's archive), also add the label `app.kubernetes.io/managed-by: Helm` and the annotations `meta.helm.sh/release-name: <release>` and `meta.helm.sh/release-namespace: <ns>`, so the release can adopt it.
 
 4. Wait for the restore, then start the application:
 

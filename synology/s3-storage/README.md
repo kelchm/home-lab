@@ -91,7 +91,7 @@ Before merging, all on Athena and in UniFi:
 
    Check it: `ssh kelchm@10.32.20.5 'ls -ld /volume1/object-storage/data/* /volume1/object-storage/meta'` lists all three directories.
 
-   A database added later gets its bucket the same way: `sudo mkdir /volume1/object-storage/data/<bucket>`, then step 5 for its account. `k8s-prod-dawarich-db` was added this way on 2026-11-10, and `k8s-prod-hangar` and `k8s-prod-hangar-db` on 2026-12-22. On a rebuilt NAS, create every bucket in the [table above](#what-is-where).
+   A database added later gets its bucket the same way: `sudo mkdir -p /volume1/object-storage/data/<bucket> /volume1/object-storage/meta/<bucket>`, then step 5 for its account. `k8s-prod-dawarich-db` was added this way on 2026-11-10, and `k8s-prod-hangar` and `k8s-prod-hangar-db` on 2026-12-22. New buckets stay local on Athena until explicitly added to the [off-site backup allowlist](../offsite-backup/README.md#what-is-where) (both `data` and `meta` mounts in `synology/offsite-backup/compose.yaml`, a nonempty archive marker in `check_sources`, and the matching case in `scripts/ci/test-offsite-backup.py`) after the first base backup lands. On a rebuilt NAS, create every bucket in the [table above](#what-is-where).
 
 2. Confirm nothing on Athena already listens on `10.32.25.5:9000`.
 3. Add a static record `s3-storage.home.kelch.io` → `10.32.25.5` in UniFi. Without it the name resolves to the `*.home.kelch.io` wildcard.

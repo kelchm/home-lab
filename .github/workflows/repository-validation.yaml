@@ -347,7 +347,7 @@ jobs:
         if: needs.pre-job.outputs.kubernetes_changed == 'true'
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          install_args: "aqua:fluxcd/flux2 aqua:yannh/kubeconform aqua:mikefarah/yq aqua:prometheus/prometheus aqua:prometheus/alertmanager"
+          install_args: "aqua:fluxcd/flux2 aqua:yannh/kubeconform aqua:mikefarah/yq aqua:prometheus/prometheus aqua:prometheus/alertmanager github:home-operations/flate"
 
       - name: Validate PVE backup alerts
         if: needs.pre-job.outputs.kubernetes_changed == 'true'
@@ -383,6 +383,9 @@ jobs:
 
       - name: Validate Longhorn backup policy declarations
         if: needs.pre-job.outputs.kubernetes_changed == 'true'
+        env:
+          XDG_CACHE_HOME: /tmp/flate-cache
+          FLATE_NO_PROGRESS: "1"
         run: |
           python3 scripts/ci/test-longhorn-backup-policy.py
           python3 scripts/ci/validate-longhorn-backup-policy.py

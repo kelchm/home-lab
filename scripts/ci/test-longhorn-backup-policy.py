@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline unit tests for scripts/ci/validate-longhorn-backup-policy.py."""
+"""Offline unit and mutation regression tests for validate-longhorn-backup-policy.py."""
 
 from __future__ import annotations
 
@@ -18,52 +18,63 @@ assert SPEC and SPEC.loader
 SPEC.loader.exec_module(MOD)
 
 
-def write(base: Path, rel: str, content: str) -> None:
-    target = base / rel
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content)
-
-
-def make_fixture(base: Path) -> None:
-    write(
-        base,
-        "kubernetes/apps/longhorn-system/backup-policy.yaml",
-        """---
+BASE_POLICY = """---
 volumes:
-  app/my-pvc:
-    policy: backup
-    reason: App state (re-enabled with source=enabled retained)
-  app/my-hr/cache:
-    policy: no-backup
-    reason: Regenerable cache
-  app/my-hr/implicit-pvc:
-    policy: backup
-    reason: app-template entry omitting both type and storageClass
-  app/my-db:
-    policy: backup
-    reason: Postgres cluster
-  app/my-sts/server:
-    policy: no-backup
-    reason: Ephemeral logs omitting storageClassName
-  app/my-vm/vmsingle:
-    policy: no-backup
-    reason: Ephemeral metrics omitting storageClassName
-  app/my-grafana:
-    policy: no-backup
-    reason: Grafana-style single persistence with extraPvcLabels
-  app/default-sc-pvc:
+  app/pvc-default-sc:
     policy: backup
     reason: Implicit default StorageClass is longhorn
-""",
-    )
-    write(
-        base,
-        "kubernetes/apps/app/demo/pvc.yaml",
-        """---
+  app/pvc-source-only:
+    policy: backup
+    reason: Re-enabled backup keeping source=enabled
+  app/pvc-explicit-default:
+    policy: backup
+    reason: Explicit default recurring-job group
+  app/pvc-3replica:
+    policy: no-backup
+    reason: Longhorn-3replica class opted out
+  app/sts/data:
+    policy: no-backup
+    reason: StatefulSet VCT opted out
+  app/db:
+    policy: backup
+    reason: CNPG cluster primary data
+  app/db/wal:
+    policy: backup
+    reason: CNPG cluster WAL volume
+  app/db/tablespace/extra:
+    policy: backup
+    reason: CNPG cluster tablespace volume
+  identity/kanidm:
+    policy: backup
+    reason: Kanidm Kaniop VCT
+  obs/vmsingle/metrics:
+    policy: no-backup
+    reason: VMSingle ephemeral metrics omitting storageClassName
+  obs/vlsingle/logs:
+    policy: no-backup
+    reason: VLSingle ephemeral logs
+  obs/vmalertmanager/am:
+    policy: backup
+    reason: VMAlertmanager VCT
+  obs/vmcluster/cluster:
+    policy: backup
+    reason: VMCluster vmstorage VCT
+"""
+
+BASE_MANIFESTS = """---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: my-pvc
+  name: pvc-default-sc
+  namespace: app
+spec:
+  accessModes: [ReadWriteOnce]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pvc-source-only
+  namespace: app
   labels:
     recurring-job.longhorn.io/source: enabled
 spec:
@@ -72,343 +83,353 @@ spec:
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: default-sc-pvc
+  name: pvc-explicit-default
+  namespace: app
+  labels:
+    recurring-job.longhorn.io/source: enabled
+    recurring-job-group.longhorn.io/default: enabled
 spec:
-  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: static-no-sc
+  name: pvc-3replica
+  namespace: app
+  labels:
+    recurring-job.longhorn.io/source: enabled
+    recurring-job-group.longhorn.io/no-backup: enabled
+spec:
+  storageClassName: longhorn-3replica
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: static-empty-sc
+  namespace: app
 spec:
   storageClassName: ""
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: nfs-media
+  name: nfs-share
+  namespace: app
 spec:
   storageClassName: nfs-media-static
-""",
-    )
-    write(
-        base,
-        "kubernetes/apps/app/demo/hr.yaml",
-        """---
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
+---
+apiVersion: apps/v1
+kind: StatefulSet
 metadata:
-  name: my-hr
+  name: sts
+  namespace: app
 spec:
-  values:
-    persistence:
-      cache:
-        type: persistentVolumeClaim
-        storageClass: longhorn
+  volumeClaimTemplates:
+    - metadata:
+        name: data
         labels:
           recurring-job.longhorn.io/source: enabled
           recurring-job-group.longhorn.io/no-backup: enabled
-      implicit-pvc:
-        accessMode: ReadWriteOnce
-        size: 1Gi
-      existing:
-        type: persistentVolumeClaim
-        existingClaim: my-pvc
-      disabled-vol:
-        enabled: false
-        type: persistentVolumeClaim
-        storageClass: longhorn
-      empty-sc:
-        type: persistentVolumeClaim
-        storageClass: ""
-""",
-    )
-    write(
-        base,
-        "kubernetes/apps/app/demo/cluster.yaml",
-        """---
+      spec:
+        accessModes: [ReadWriteOnce]
+---
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
-  name: my-db
+  name: db
+  namespace: app
 spec:
   storage:
     storageClass: longhorn
-""",
-    )
-    write(
-        base,
-        "kubernetes/apps/app/demo/sts-hr.yaml",
-        """---
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
+  walStorage:
+    storageClass: longhorn-3replica
+  tablespaces:
+    - name: extra
+      storage:
+        size: 5Gi
+---
+apiVersion: kaniop.rs/v1beta1
+kind: Kanidm
 metadata:
-  name: my-sts
+  name: kanidm
+  namespace: identity
 spec:
-  values:
-    server:
-      persistentVolume:
-        enabled: true
-        size: 10Gi
-        extraLabels:
-          recurring-job.longhorn.io/source: enabled
-          recurring-job-group.longhorn.io/no-backup: enabled
-    existing-server:
-      persistentVolume:
-        enabled: true
-        existingClaim: my-pvc
-""",
-    )
-    write(
-        base,
-        "kubernetes/apps/app/demo/vm-hr.yaml",
-        """---
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: my-vm
-spec:
-  values:
-    vmsingle:
-      enabled: true
+  storage:
+    volumeClaimTemplate:
       spec:
-        storageMetadata:
-          labels:
-            recurring-job.longhorn.io/source: enabled
-            recurring-job-group.longhorn.io/no-backup: enabled
-        storage:
-          resources:
-            requests:
-              storage: 10Gi
-""",
-    )
-    write(
-        base,
-        "kubernetes/apps/app/demo/grafana-hr.yaml",
-        """---
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
+        storageClassName: longhorn
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMSingle
 metadata:
-  name: my-grafana
+  name: metrics
+  namespace: obs
 spec:
-  values:
-    persistence:
-      enabled: true
-      type: pvc
-      size: 5Gi
-      storageClassName: longhorn
-      extraPvcLabels:
-        recurring-job.longhorn.io/source: enabled
-        recurring-job-group.longhorn.io/no-backup: enabled
+  storageMetadata:
+    labels:
+      recurring-job.longhorn.io/source: enabled
+      recurring-job-group.longhorn.io/no-backup: enabled
+  storage:
+    resources:
+      requests:
+        storage: 10Gi
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VLSingle
+metadata:
+  name: logs
+  namespace: obs
+spec:
+  storageMetadata:
+    labels:
+      recurring-job.longhorn.io/source: enabled
+      recurring-job-group.longhorn.io/no-backup: enabled
+  storage:
+    resources:
+      requests:
+        storage: 10Gi
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMAlertmanager
+metadata:
+  name: am
+  namespace: obs
+spec:
+  storage:
+    volumeClaimTemplate:
+      spec:
+        storageClassName: longhorn
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMCluster
+metadata:
+  name: cluster
+  namespace: obs
+spec:
+  vmstorage:
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: longhorn
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: longhorn-3replica
+provisioner: driver.longhorn.io
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
-  name: my-grafana-existing
+  name: ignored-source-hr
+  namespace: app
 spec:
   values:
     persistence:
-      enabled: true
-      type: pvc
-      existingClaim: my-pvc
-""",
-    )
-    # Non-claim Longhorn chart config under longhorn-system must produce no false positives.
-    write(
-        base,
-        "kubernetes/apps/longhorn-system/longhorn/app/helmrelease.yaml",
-        """---
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: longhorn
-spec:
-  values:
-    persistence:
-      defaultClassReplicaCount: 2
-      reclaimPolicy: Delete
-""",
-    )
+      config:
+        storageClass: longhorn
+"""
 
 
-def expect_valid(base: Path, expected_count: int) -> None:
-    errors, count = MOD.validate(base)
+def run_fixture(policy: str, manifests: str) -> tuple[list[str], int]:
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        policy_path = base / MOD.POLICY_REL
+        policy_path.parent.mkdir(parents=True, exist_ok=True)
+        policy_path.write_text(policy)
+        manifest_path = base / "rendered.yaml"
+        manifest_path.write_text(manifests)
+        return MOD.validate(base, manifests=manifest_path)
+
+
+def expect_valid(policy: str, manifests: str, expected_count: int) -> None:
+    errors, count = run_fixture(policy, manifests)
     assert not errors, f"expected valid fixture, got: {errors}"
     assert count == expected_count, f"expected {expected_count} volumes, got {count}"
 
 
-def expect_error(base: Path, needle: str) -> None:
-    errors, _ = MOD.validate(base)
-    assert any(needle in err for err in errors), f"expected error containing {needle!r}, got: {errors}"
+def expect_error(policy: str, manifests: str, needle: str) -> None:
+    errors, _ = run_fixture(policy, manifests)
+    assert any(needle in err for err in errors), (
+        f"expected error containing {needle!r}, got: {errors}"
+    )
 
 
 def main() -> int:
-    # 1. Real repository must pass.
-    real_errors, real_count = MOD.validate(ROOT)
-    assert not real_errors, f"real repo validation failed: {real_errors}"
+    # 1. Baseline covering all supported resource kinds, default SC, longhorn-3replica,
+    #    backup with source-only or explicit default, and ignoring "" / NFS / StorageClass / HelmRelease.
+    expect_valid(BASE_POLICY, BASE_MANIFESTS, 13)
 
-    # 2. Healthy synthetic fixture passes (covers default SC, omitted app-template type,
-    #    VMSingle & VictoriaLogs without explicit SC, backup with source=enabled alone,
-    #    and ignores storageClassName: "", NFS, existingClaim, disabled, and longhorn chart config).
-    with tempfile.TemporaryDirectory() as td:
-        base = Path(td)
-        make_fixture(base)
-        expect_valid(base, 8)
+    # 2. Undeclared PVC inside a Kubernetes List fails.
+    list_doc = """---
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: hidden-in-list
+      namespace: app
+    spec:
+      accessModes: [ReadWriteOnce]
+"""
+    expect_error(BASE_POLICY, BASE_MANIFESTS + list_doc, "undeclared Longhorn volume 'app/hidden-in-list'")
 
-    # 3. Undeclared new Longhorn PVC fails (including inside longhorn-system/).
-    with tempfile.TemporaryDirectory() as td:
-        base = Path(td)
-        make_fixture(base)
-        write(
-            base,
-            "kubernetes/apps/longhorn-system/extra/pvc.yaml",
-            """---
+    # 3. Stale policy entry fails.
+    expect_error(
+        BASE_POLICY + "  app/removed:\n    policy: backup\n    reason: Gone\n",
+        BASE_MANIFESTS,
+        "stale policy entry 'app/removed'",
+    )
+
+    # 4. Duplicate Longhorn volume ID fails.
+    dup_pvc = """---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: surprise
+  name: pvc-default-sc
+  namespace: app
 spec:
   storageClassName: longhorn
-""",
-        )
-        expect_error(base, "undeclared Longhorn volume 'longhorn-system/surprise'")
-
-    # 4. Undeclared app-template PVC omitting both type and storageClass fails.
-    with tempfile.TemporaryDirectory() as td:
-        base = Path(td)
-        make_fixture(base)
-        p = base / "kubernetes/apps/longhorn-system/backup-policy.yaml"
-        p.write_text(
-            p.read_text().replace(
-                "  app/my-hr/implicit-pvc:\n    policy: backup\n    reason: app-template entry omitting both type and storageClass\n",
-                "",
-            )
-        )
-        expect_error(base, "undeclared Longhorn volume 'app/my-hr/implicit-pvc'")
-
-    # 5. Stale policy entry fails.
-    with tempfile.TemporaryDirectory() as td:
-        base = Path(td)
-        make_fixture(base)
-        p = base / "kubernetes/apps/longhorn-system/backup-policy.yaml"
-        p.write_text(p.read_text() + "  app/removed:\n    policy: backup\n    reason: Gone\n")
-        expect_error(base, "stale policy entry 'app/removed'")
-
-    # 6. no-backup declared in policy but missing labels in manifest fails.
-    with tempfile.TemporaryDirectory() as td:
-        base = Path(td)
-        make_fixture(base)
-        p = base / "kubernetes/apps/longhorn-system/backup-policy.yaml"
-        p.write_text(p.read_text().replace("app/my-pvc:\n    policy: backup", "app/my-pvc:\n    policy: no-backup"))
-        expect_error(base, "declared 'no-backup'")
-
-    # 7. backup declared in policy but manifest has no-backup label fails.
-    with tempfile.TemporaryDirectory() as td:
-        base = Path(td)
-        make_fixture(base)
-        p = base / "kubernetes/apps/longhorn-system/backup-policy.yaml"
-        p.write_text(p.read_text().replace("app/my-hr/cache:\n    policy: no-backup", "app/my-hr/cache:\n    policy: backup"))
-        expect_error(base, "declared 'backup'")
-
-    # 8. Misplaced labels fail: VictoriaLogs 'labels' instead of 'extraLabels'.
-    with tempfile.TemporaryDirectory() as td:
-        base = Path(td)
-        make_fixture(base)
-        sts = base / "kubernetes/apps/app/demo/sts-hr.yaml"
-        sts.write_text(sts.read_text().replace("extraLabels:", "labels:"))
-        expect_error(base, "app/my-sts/server: declared 'no-backup'")
-
-    # 9. Misplaced labels fail: app-template 'extraLabels' instead of 'labels'.
-    with tempfile.TemporaryDirectory() as td:
-        base = Path(td)
-        make_fixture(base)
-        hr = base / "kubernetes/apps/app/demo/hr.yaml"
-        hr.write_text(hr.read_text().replace("labels:", "extraLabels:"))
-        expect_error(base, "app/my-hr/cache: declared 'no-backup'")
-
-    # 10. Misplaced labels fail: VMSingle 'storage.labels' instead of 'storageMetadata.labels'.
-    with tempfile.TemporaryDirectory() as td:
-        base = Path(td)
-        make_fixture(base)
-        vm = base / "kubernetes/apps/app/demo/vm-hr.yaml"
-        vm.write_text(
-            """---
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: my-vm
-spec:
-  values:
-    vmsingle:
-      enabled: true
-      spec:
-        storage:
-          labels:
-            recurring-job.longhorn.io/source: enabled
-            recurring-job-group.longhorn.io/no-backup: enabled
-          resources:
-            requests:
-              storage: 10Gi
 """
-        )
-        expect_error(base, "app/my-vm/vmsingle: declared 'no-backup'")
+    expect_error(BASE_POLICY, BASE_MANIFESTS + dup_pvc, "duplicate Longhorn volume id 'app/pvc-default-sc'")
 
-    # 11. Misplaced labels fail: Grafana 'labels' instead of 'extraPvcLabels'.
-    with tempfile.TemporaryDirectory() as td:
-        base = Path(td)
-        make_fixture(base)
-        gr = base / "kubernetes/apps/app/demo/grafana-hr.yaml"
-        gr.write_text(gr.read_text().replace("extraPvcLabels:", "labels:"))
-        expect_error(base, "app/my-grafana: declared 'no-backup'")
-
-    # 12. Misplaced labels fail: CNPG 'storage.labels' instead of 'inheritedMetadata.labels'.
-    with tempfile.TemporaryDirectory() as td:
-        base = Path(td)
-        make_fixture(base)
-        p = base / "kubernetes/apps/longhorn-system/backup-policy.yaml"
-        p.write_text(p.read_text().replace("app/my-db:\n    policy: backup", "app/my-db:\n    policy: no-backup"))
-        cl = base / "kubernetes/apps/app/demo/cluster.yaml"
-        cl.write_text(
-            """---
-apiVersion: postgresql.cnpg.io/v1
-kind: Cluster
+    # 5. Unsupported rendered CRD declaring Longhorn storage fails closed.
+    unknown_crd = """---
+apiVersion: custom.example.io/v1
+kind: WidgetCluster
 metadata:
-  name: my-db
+  name: widgets
+  namespace: app
 spec:
-  storage:
-    storageClass: longhorn
-    labels:
-      recurring-job.longhorn.io/source: enabled
-      recurring-job-group.longhorn.io/no-backup: enabled
+  volumeClaimTemplate:
+    spec:
+      storageClassName: longhorn
 """
-        )
-        expect_error(base, "app/my-db: declared 'no-backup'")
+    expect_error(BASE_POLICY, BASE_MANIFESTS + unknown_crd, "unsupported rendered resource")
 
-    # 13. no-backup label without source=enabled fails (Longhorn ignores it).
-    with tempfile.TemporaryDirectory() as td:
-        base = Path(td)
-        make_fixture(base)
-        hr = base / "kubernetes/apps/app/demo/hr.yaml"
-        hr.write_text(hr.read_text().replace("          recurring-job.longhorn.io/source: enabled\n", ""))
-        expect_error(base, "without recurring-job.longhorn.io/source=enabled")
+    # 6. Pod template ephemeral Longhorn VCT on a Deployment fails closed.
+    ephemeral_deploy = """---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scratch
+  namespace: app
+spec:
+  template:
+    spec:
+      volumes:
+        - name: tmp
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes: [ReadWriteOnce]
+"""
+    expect_error(BASE_POLICY, BASE_MANIFESTS + ephemeral_deploy, "unsupported rendered resource")
 
-    # 14. Invalid label value (e.g. 'true' instead of 'enabled') fails.
-    with tempfile.TemporaryDirectory() as td:
-        base = Path(td)
-        make_fixture(base)
-        hr = base / "kubernetes/apps/app/demo/hr.yaml"
-        hr.write_text(hr.read_text().replace("no-backup: enabled", "no-backup: 'true'"))
-        expect_error(base, "must be 'enabled'")
+    # 7. no-backup declared in policy but labels missing in manifest fails.
+    expect_error(
+        BASE_POLICY.replace("app/pvc-default-sc:\n    policy: backup", "app/pvc-default-sc:\n    policy: no-backup"),
+        BASE_MANIFESTS,
+        "app/pvc-default-sc: declared 'no-backup'",
+    )
 
-    # 15. Invalid policy value or blank reason fails.
-    with tempfile.TemporaryDirectory() as td:
-        base = Path(td)
-        make_fixture(base)
-        p = base / "kubernetes/apps/longhorn-system/backup-policy.yaml"
-        p.write_text(p.read_text().replace("reason: App state (re-enabled with source=enabled retained)", "reason: ''"))
-        expect_error(base, "non-empty 'reason' is required")
+    # 8. no-backup carrying contradictory default group fails.
+    expect_error(
+        BASE_POLICY,
+        BASE_MANIFESTS.replace(
+            "    recurring-job-group.longhorn.io/no-backup: enabled\nspec:\n  storageClassName: longhorn-3replica",
+            "    recurring-job-group.longhorn.io/no-backup: enabled\n"
+            "    recurring-job-group.longhorn.io/default: enabled\nspec:\n  storageClassName: longhorn-3replica",
+        ),
+        "contradictory selectors",
+    )
 
-    print(f"Longhorn backup policy regression tests passed ({real_count} repo volumes verified).")
+    # 9. no-backup carrying an extra recurring-job selector fails.
+    expect_error(
+        BASE_POLICY,
+        BASE_MANIFESTS.replace(
+            "    recurring-job-group.longhorn.io/no-backup: enabled\nspec:\n  storageClassName: longhorn-3replica",
+            "    recurring-job-group.longhorn.io/no-backup: enabled\n"
+            "    recurring-job.longhorn.io/backup-daily: enabled\nspec:\n  storageClassName: longhorn-3replica",
+        ),
+        "contradictory selectors",
+    )
+
+    # 10. backup declared in policy but manifest sets no-backup fails.
+    expect_error(
+        BASE_POLICY.replace("app/pvc-3replica:\n    policy: no-backup", "app/pvc-3replica:\n    policy: backup"),
+        BASE_MANIFESTS,
+        "app/pvc-3replica: declared 'backup'",
+    )
+
+    # 11. backup with source=enabled + unrelated group (drops default!) fails.
+    expect_error(
+        BASE_POLICY,
+        BASE_MANIFESTS.replace(
+            "    recurring-job-group.longhorn.io/default: enabled",
+            "    recurring-job-group.longhorn.io/custom-only: enabled",
+        ),
+        "omit recurring-job-group.longhorn.io/default=enabled",
+    )
+
+    # 12. Recurring-job selector without source=enabled fails (Longhorn ignores it).
+    expect_error(
+        BASE_POLICY,
+        BASE_MANIFESTS.replace(
+            "  labels:\n    recurring-job.longhorn.io/source: enabled\n    recurring-job-group.longhorn.io/no-backup: enabled\nspec:\n  storageClassName: longhorn-3replica",
+            "  labels:\n    recurring-job-group.longhorn.io/no-backup: enabled\nspec:\n  storageClassName: longhorn-3replica",
+        ),
+        "without recurring-job.longhorn.io/source=enabled",
+    )
+
+    # 13. Non-'enabled' recurring-job label value fails.
+    expect_error(
+        BASE_POLICY,
+        BASE_MANIFESTS.replace(
+            "    recurring-job-group.longhorn.io/no-backup: enabled\nspec:\n  storageClassName: longhorn-3replica",
+            "    recurring-job-group.longhorn.io/no-backup: 'true'\nspec:\n  storageClassName: longhorn-3replica",
+        ),
+        "must be 'enabled'",
+    )
+
+    # 14. Invalid policy value fails.
+    expect_error(
+        BASE_POLICY.replace("app/pvc-default-sc:\n    policy: backup", "app/pvc-default-sc:\n    policy: maybe"),
+        BASE_MANIFESTS,
+        "policy must be one of",
+    )
+
+    # 15. Blank reason fails.
+    expect_error(
+        BASE_POLICY.replace("reason: Implicit default StorageClass is longhorn", "reason: ''"),
+        BASE_MANIFESTS,
+        "non-empty 'reason' is required",
+    )
+
+    # 16. Removing any of walStorage, tablespaces, VMSingle, VLSingle, or StatefulSet VCT from policy fails.
+    for dropped in (
+        "app/db/wal",
+        "app/db/tablespace/extra",
+        "obs/vmsingle/metrics",
+        "obs/vlsingle/logs",
+        "app/sts/data",
+        "app/pvc-3replica",
+    ):
+        lines = BASE_POLICY.splitlines()
+        out = []
+        skip = False
+        for line in lines:
+            if line == f"  {dropped}:":
+                skip = True
+                continue
+            if skip and line.startswith("    "):
+                continue
+            skip = False
+            out.append(line)
+        expect_error("\n".join(out) + "\n", BASE_MANIFESTS, f"undeclared Longhorn volume '{dropped}'")
+
+    print("Longhorn backup policy regression tests passed (16 offline scenarios verified).")
     return 0
 
 
