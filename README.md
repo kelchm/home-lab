@@ -15,7 +15,7 @@ Public visibility is also a runtime dependency: Flux on `k8s-prod` and the `doco
 | `pve-sbx` virtualization nodes (3×) | HP EliteDesk 800 G3 mini | Intel i5-6500T · 32 GB RAM · 1 TB NVMe (WD_BLACK SN770) · 1 GbE + PCIe 2.5 GbE |
 | NAS / bulk storage (Athena) | Synology DS1821+ | Ryzen V1500B · 8× 14 TB Exos X16 · 32 GB RAM · 2× SFP+ + 4× 1 GbE |
 
-`k8s-prod` is a five-node Talos cluster: three x86_64 control-plane + worker/storage nodes (HA etcd, `allowSchedulingOnControlPlanes`) plus two tainted arm64 DGX Spark GPU workers linked over a direct ConnectX-7 RoCE fabric. Separate from Kubernetes, `pve-sbx` is a three-node Proxmox VE cluster kept independently operable for VMs like the NetBird remote-access routers and Hermes Agent; see [`proxmox/README.md`](proxmox/README.md). Raspberry Pis handle local UPS monitoring and NTP, and a GL.iNet IP-KVM (`kvm-compute-rack`) provides out-of-band console access.
+`k8s-prod` is a five-node Talos cluster: three x86_64 control-plane + worker/storage nodes (HA etcd, control-plane taint removed via `KubeNodeConfig`) plus two tainted arm64 DGX Spark GPU workers linked over a direct ConnectX-7 RoCE fabric. Separate from Kubernetes, `pve-sbx` is a three-node Proxmox VE cluster kept independently operable for VMs like the NetBird remote-access routers and Hermes Agent; see [`proxmox/README.md`](proxmox/README.md). Raspberry Pis handle local UPS monitoring and NTP, and a GL.iNet IP-KVM (`kvm-compute-rack`) provides out-of-band console access.
 
 ## 🧱 The stack
 
@@ -62,7 +62,7 @@ Outside Kubernetes:
 
 ```text
 home-lab/
-├── talos/          # Talos machine config (talhelper input + global/controller/worker/per-node patches)
+├── talos/          # Talos machine config (cluster.yaml inventory + native global/controller/worker/per-node patches)
 ├── kubernetes/
 │   ├── flux/       # Flux bootstrap / cluster entrypoint
 │   ├── apps/       # workloads + cluster infra, one dir per namespace

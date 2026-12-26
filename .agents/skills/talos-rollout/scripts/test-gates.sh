@@ -271,6 +271,36 @@ diff -u "$TEST_DIR/want-nodes" <(printf '%s\n' "$got_nodes") || fail 'list_clust
 printf 'nodes: []\n' > "$TEST_DIR/talconfig-empty.yaml"
 ! TALOS_CONFIG_FILE="$TEST_DIR/talconfig-empty.yaml" list_cluster_nodes "$TEST_DIR" >/dev/null 2>&1 \
     || fail 'list_cluster_nodes accepted an empty node list'
+cat > "$TEST_DIR/cluster-string-cp.yaml" <<'YAML'
+nodes:
+  - hostname: "spark-1"
+    ipAddress: "10.32.30.14"
+    controlPlane: "false"
+YAML
+! TALOS_CONFIG_FILE="$TEST_DIR/cluster-string-cp.yaml" list_cluster_nodes "$TEST_DIR" >/dev/null 2>&1 \
+    || fail 'list_cluster_nodes accepted quoted string controlPlane'
+cat > "$TEST_DIR/cluster-dup-host.yaml" <<'YAML'
+nodes:
+  - hostname: "k8s-prod-1"
+    ipAddress: "10.32.30.11"
+    controlPlane: true
+  - hostname: "k8s-prod-1"
+    ipAddress: "10.32.30.12"
+    controlPlane: true
+YAML
+! TALOS_CONFIG_FILE="$TEST_DIR/cluster-dup-host.yaml" list_cluster_nodes "$TEST_DIR" >/dev/null 2>&1 \
+    || fail 'list_cluster_nodes accepted duplicate hostname'
+cat > "$TEST_DIR/cluster-dup-ip.yaml" <<'YAML'
+nodes:
+  - hostname: "k8s-prod-1"
+    ipAddress: "10.32.30.11"
+    controlPlane: true
+  - hostname: "k8s-prod-2"
+    ipAddress: "10.32.30.11"
+    controlPlane: true
+YAML
+! TALOS_CONFIG_FILE="$TEST_DIR/cluster-dup-ip.yaml" list_cluster_nodes "$TEST_DIR" >/dev/null 2>&1 \
+    || fail 'list_cluster_nodes accepted duplicate ipAddress'
 # Verify bootstrap_mise_env preserves explicit KUBECONFIG/TALOSCONFIG when mise env runs.
 cat > "$TEST_DIR/bin/mise" <<'STUB'
 #!/usr/bin/env bash
@@ -280,7 +310,7 @@ chmod +x "$TEST_DIR/bin/mise"
 printf 'explicit-talos\n' > "$TEST_DIR/explicit-talosconfig"
 (
     export KUBECONFIG="$TEST_DIR/kubeconfig" TALOSCONFIG="$TEST_DIR/explicit-talosconfig"
-    # Force need_mise by omitting yq/talhelper from PATH while keeping stubbed mise.
+    # Force need_mise by omitting yq/talosctl from PATH while keeping stubbed mise.
     PATH="$TEST_DIR/bin:/bin:/usr/bin" bootstrap_mise_env "$TEST_DIR" all
     [[ "$KUBECONFIG" == "$TEST_DIR/kubeconfig" ]] || fail "bootstrap_mise_env clobbered KUBECONFIG: $KUBECONFIG"
     [[ "$TALOSCONFIG" == "$TEST_DIR/explicit-talosconfig" ]] || fail "bootstrap_mise_env clobbered TALOSCONFIG: $TALOSCONFIG"
@@ -384,10 +414,6 @@ cat > "$TEST_DIR/verify-bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
 echo 'STOPPED_AFTER_VERSION_CHECK'
 exit 42
-STUB
-cat > "$TEST_DIR/verify-bin/talhelper" <<'STUB'
-#!/usr/bin/env bash
-exit 0
 STUB
 chmod +x "$TEST_DIR/verify-bin/"*
 

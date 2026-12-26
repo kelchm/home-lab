@@ -1,0 +1,49 @@
+apiVersion: v1alpha1
+kind: HostnameConfig
+auto: "off"
+hostname: k8s-prod-spark-1
+---
+apiVersion: v1alpha1
+kind: UnattendedInstallConfig
+provisioning:
+  diskSelector:
+    match: disk.serial == "S8C2NG0Y736521"
+---
+apiVersion: v1alpha1
+kind: LinkConfig
+name: enP7s7
+mtu: 9000
+---
+apiVersion: v1alpha1
+kind: LinkConfig
+name: enp1s0f0np0
+mtu: 9000
+addresses:
+  - address: 198.19.240.11/24
+---
+apiVersion: v1alpha1
+kind: LinkConfig
+name: enP2p1s0f0np0
+mtu: 9000
+addresses:
+  - address: 198.19.241.11/24
+---
+apiVersion: v1alpha1
+kind: VLANConfig
+name: enP7s7.30
+vlanID: 30
+parent: enP7s7
+mtu: 1500
+addresses:
+  - address: 10.32.30.14/24
+routes:
+  - gateway: 10.32.30.1
+---
+apiVersion: v1alpha1
+kind: VLANConfig
+name: enP7s7.25
+vlanID: 25
+parent: enP7s7
+mtu: 1500
+addresses:
+  - address: 10.32.25.14/24

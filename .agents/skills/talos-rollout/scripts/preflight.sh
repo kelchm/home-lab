@@ -54,7 +54,7 @@ while IFS=$'\t' read -r _host _ip _cp; do
         WORKER_IPS+=("$_ip")
     fi
 done < <(list_cluster_nodes "$ROOT_DIR")
-(( ${#NODES[@]} > 0 && ${#CP_IPS[@]} > 0 )) || { echo 'no control-plane nodes parsed from talos/talconfig.yaml' >&2; exit 1; }
+(( ${#NODES[@]} > 0 && ${#CP_IPS[@]} > 0 )) || { echo 'no control-plane nodes parsed from talos/cluster.yaml' >&2; exit 1; }
 readonly API_ENDPOINT=10.32.30.8
 readonly VERBOSE="${VERBOSE:-}"
 

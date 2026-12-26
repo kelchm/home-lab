@@ -452,7 +452,7 @@ jobs:
         if: needs.pre-job.outputs.talos_changed == 'true'
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          install_args: "aqua:budimanjojo/talhelper aqua:siderolabs/talos aqua:mikefarah/yq aqua:jqlang/jq"
+          install_args: "aqua:siderolabs/talos aqua:mikefarah/yq aqua:jqlang/jq"
 
       - name: Render and validate Talos machine configs with fixture secrets
         if: needs.pre-job.outputs.talos_changed == 'true'

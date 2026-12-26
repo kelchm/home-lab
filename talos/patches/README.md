@@ -1,15 +1,14 @@
 # Talos Patching
 
-This directory contains Kustomization patches that are added to the talhelper configuration file.
+This directory contains native Talos multi-document strategic-merge patches applied in order by `scripts/talos/genconfig.sh` (via `talosctl machineconfig patch`) from the manifest in [`talos/cluster.yaml`](../cluster.yaml).
 
-<https://www.talos.dev/v1.7/talos-guides/configuration/patching/>
+<https://www.talos.dev/latest/talos-guides/configuration/patching/>
 
 ## Patch Directories
 
-Under this `patches` directory, there are several sub-directories that can contain patches that are added to the talhelper configuration file.
-Each directory is optional and therefore might not created by default.
+Patches are plain native Talos YAML files (no template substitution or custom DSL) organized by scope:
 
-- `global/`: patches that are applied to both the controller and worker configurations
-- `controller/`: patches that are applied to the controller configurations
-- `worker/`: patches that are applied to the worker configurations
-- `${node-hostname}/`: patches that are applied to the node with the specified name
+- `global/`: patches applied to every node (control-plane and worker)
+- `controller/`: patches applied to control-plane nodes
+- `worker/`: patches applied to worker nodes (DGX Spark GPU nodes)
+- `<node-hostname>/`: per-node identity, install disk selector, and network patches (`HostnameConfig`, `UnattendedInstallConfig`, `LinkAliasConfig`, `Layer2VIPConfig`, `LinkConfig`, `VLANConfig`, and storage-bridge extras)

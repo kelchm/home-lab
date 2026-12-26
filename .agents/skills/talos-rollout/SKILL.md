@@ -5,7 +5,7 @@ description: Safely upgrade or reboot Talos nodes and upgrade Kubernetes in the 
 
 # Talos rollout
 
-Roll Talos through the `k8s-prod` nodes (the three combined control-plane/storage nodes and any dedicated worker nodes declared in `talos/talconfig.yaml`) without losing etcd quorum, storage health, or remote access. Treat every control-plane node as stateful.
+Roll Talos through the `k8s-prod` nodes (the three combined control-plane/storage nodes and any dedicated worker nodes declared in `talos/cluster.yaml`) without losing etcd quorum, storage health, or remote access. Treat every control-plane node as stateful.
 
 This is an operator-led procedure. The scripts collect facts and enforce mechanical invariants; they do not decide anything. Database strategy, recovery choices, and every go/no-go remain explicit human actions.
 
@@ -13,7 +13,7 @@ This is an operator-led procedure. The scripts collect facts and enforce mechani
 
 - Operate on exactly one node at a time.
 - Take an etcd snapshot before the first node and verify it at its path.
-- Use `task talos:upgrade-node IP=<node-ip>` for upgrades. It runs preflight for that node and stops if any gate fails, resolves the per-node `.machine.install.image` from the rendered Talos config (honoring custom worker installer patches), routes `--endpoints` through the control-plane nodes when upgrading a non-control-plane worker (so `talosctl upgrade`'s client-side drain/uncordon can fetch kubeconfig from a control plane), and pins `--reboot-mode=powercycle`; never use Talos's default kexec reboot path on these nodes.
+- Use `task talos:upgrade-node IP=<node-ip>` for upgrades. It runs preflight for that node and stops if any gate fails, resolves the per-node `UnattendedInstallConfig.installer.image` from the rendered Talos config (honoring custom worker installer overrides), routes `--endpoints` through the control-plane nodes when upgrading a non-control-plane worker (so `talosctl upgrade`'s client-side drain/uncordon can fetch kubeconfig from a control plane), and pins `--reboot-mode=powercycle`; never use Talos's default kexec reboot path on these nodes.
 - Never force a drain. `--force` and `--disable-eviction` bypass Longhorn's drain policy for every workload on the node, not only the one blocking you.
 - Check etcd and Talos health after every node.
 - Require every in-use Longhorn volume attached and healthy, no volume degraded or faulted, and every instance-manager Running and Ready with `longhorn-system/storage-network`, interface `lhnet1`, and a `10.32.25.x` address before moving to the next node. A sandbox recreated without Multus keeps the previous sandbox's network-status annotation, so the gates also require the annotation's default network to name the current `status.podIP` and ask the pod itself whether `lhnet1` carries the annotated address.
@@ -29,7 +29,7 @@ Two more, learned from the v1.13.9 rollout:
 ## Establish the rollout target
 
 1. Confirm the Talos image/version change is merged to `main`; Flux does not apply Talos configuration or OS upgrades.
-2. Update the checkout from `main` and compare the target in `talos/talenv.yaml`, the `talosctl` pin in `.mise.toml`, and the installer image in `talos/talconfig.yaml`.
+2. Update the checkout from `main` and compare the target in `talos/talenv.yaml`, the `talosctl` pin in `.mise.toml`, and the installer images in `talos/cluster.yaml`.
 3. Work where `KUBECONFIG` and `TALOSCONFIG` point to usable credentials. The bundled scripts honor explicit environment paths.
 
 Preflight selects the exact talosctl version independently for each node from Kubernetes's reported OS image, using `scripts/with-node-client.sh`. The guarded upgrade task uses the same helper for its candidate. This supports mixed Talos versions without relying on one global client override. The helper checks credential files and uses an explicit kubeconfig; a failed version lookup aborts execution. It is for healthy pre-upgrade nodes; after reboot, select the expected target client and verify the server version before further checks.
@@ -44,7 +44,7 @@ Run preflight against the node you intend to roll first. The candidate argument 
 
 Preflight prints a one-line summary per check and expands raw output only for checks that fail. Set `VERBOSE=1` to see every table. It exits non-zero listing every failed check, so read the whole list rather than fixing the first line and re-running. A query it cannot run at all stops it on the spot with that command's error.
 
-It gates on: routes to every rollout destination, Talos reachable at each node declared in `talos/talconfig.yaml`, `talosctl health` passing across all control-plane and worker nodes in `talconfig.yaml`, every control-plane node answering an etcd member query, all Kubernetes nodes Ready **and uncordoned**, Multus safeguards Ready, every in-use Longhorn volume attached and healthy, and all instance-managers Ready with `lhnet1` present in the pod at the address its network-status names. Because preflight reads the live node inventory from `talos/talconfig.yaml`, add new worker nodes to `talconfig.yaml` only in the same window they are installed and joined (one at a time) so unenrolled entries do not block x86 maintenance. Given a candidate, it also records how many endpoints already fail to enforce their Cilium policy, for comparison after the roll. It reports without judging: which interface carries your API and Talos paths, any idle Longhorn volume, every CloudNativePG cluster with its instance count and primary placement, every suspended Flux Kustomization, and every PodDisruptionBudget at zero allowed disruptions.
+It gates on: routes to every rollout destination, Talos reachable at each node declared in `talos/cluster.yaml`, `talosctl health` passing across all control-plane and worker nodes in `cluster.yaml`, every control-plane node answering an etcd member query, all Kubernetes nodes Ready **and uncordoned**, Multus safeguards Ready, every in-use Longhorn volume attached and healthy, and all instance-managers Ready with `lhnet1` present in the pod at the address its network-status names. Because preflight reads the live node inventory from `talos/cluster.yaml`, add new worker nodes to `cluster.yaml` only in the same window they are installed and joined (one at a time) so unenrolled entries do not block x86 maintenance. Given a candidate, it also records how many endpoints already fail to enforce their Cilium policy, for comparison after the roll. It reports without judging: which interface carries your API and Talos paths, any idle Longhorn volume, every CloudNativePG cluster with its instance count and primary placement, every suspended Flux Kustomization, and every PodDisruptionBudget at zero allowed disruptions.
 
 It also reads the `talosctl` client pin from `.mise.toml`, prints it alongside the desired target (`talos/talenv.yaml`) and each node's live version, and warns when any pair is more than one minor apart. The pin drives manual and `apply-node` commands; preflight's own queries select a matching client per node as described above. Talos upgrades only between adjacent minors, so a wider skew is an unsupported combination: settle it before go/no-go, but a warning does not by itself block the rollout. Unparsed versions make the comparison incomplete rather than confirming agreement.
 
@@ -68,7 +68,7 @@ Then, in order:
 
 ## Roll one node
 
-Use the inventory in `talos/talconfig.yaml` (control-plane/storage nodes `k8s-prod-1`–`k8s-prod-3` at `10.32.30.11`–`10.32.30.13`, plus any enrolled worker nodes). Non-control-plane workers do not run etcd or Longhorn instance-managers; `verify-node.sh` skips the per-node instance-manager wait for workers while still gating on Talos API version (matched to the node's rendered `.machine.install.image`), Kubernetes Ready, Multus CNI config, cluster-wide Longhorn health, and Cilium policy enforcement.
+Use the inventory in `talos/cluster.yaml` (control-plane/storage nodes `k8s-prod-1`–`k8s-prod-3` at `10.32.30.11`–`10.32.30.13`, plus any enrolled worker nodes). Non-control-plane workers do not run etcd or Longhorn instance-managers; `verify-node.sh` skips the per-node instance-manager wait for workers while still gating on Talos API version (matched to the node's rendered `UnattendedInstallConfig.installer.image`), Kubernetes Ready, Multus CNI config, cluster-wide Longhorn health, and Cilium policy enforcement.
 
 On NVIDIA DGX Sparks, AMI Aptio UEFI appends a freshly installed NVMe UKI entry (`UEFI OS (SAMSUNG MZALC4T0HBL1-00B07)`) behind PXE and USB in the boot order. After any fresh NVMe install or UEFI reset, move that NVMe entry to `Boot Option #1` in Aptio Setup (reachable from `systemd-boot` → `Reboot Into Firmware Interface`) before relying on unattended `--reboot-mode=powercycle` upgrades; otherwise cold reboots fall through to PXE or a plugged-in USB stick (`talos.halt_if_installed=1`).
 
@@ -101,7 +101,7 @@ For the selected node:
 
 ## Apply a configuration change
 
-`task talos:apply-node IP=<node-ip>` regenerates `talos/clusterconfig/` from `talconfig.yaml`, `talenv.yaml`, the patches, and the secrets on every run, prints the requested Talos and Kubernetes versions, shows the dry-run diff against the node, and asks before applying. The generated directory is gitignored and is never trusted as-is.
+`task talos:apply-node IP=<node-ip>` regenerates `talos/clusterconfig/` from `cluster.yaml`, `talenv.yaml`, the patches, and the secrets on every run, prints the requested Talos and Kubernetes versions, shows the dry-run diff against the node, and asks before applying. The generated directory is gitignored and is never trusted as-is.
 
 Read the dry-run before answering: the diff must contain only the change you intend. On the pinned Talos 1.14.4, `auto` mode becomes `no-reboot`; the dry-run summary alone does not prove that every intended change takes effect live. Check the change's supported application behavior and verify the resulting state after applying. The task does not gate on cluster health. If the change needs a reboot, treat it as a node roll: preflight first, one node at a time, and verify afterwards. A change Talos applies live does not restart the kubelet; reboot deliberately when the change needs a fresh one.
 
@@ -131,7 +131,7 @@ Report the node order, target version, etcd snapshot path, any drain, database, 
 
 Flux does not apply `talos/`. Confirm the `kubernetesVersion` change in `talos/talenv.yaml` is merged to `main` and pulled locally. When upgrading both Talos and Kubernetes in the same maintenance window, finish rolling Talos on all nodes first so every node runs a Talos release that supports the target Kubernetes version; minor and major Kubernetes upgrades are paired manually with a compatible Talos upgrade.
 
-`task talos:upgrade-k8s` reads `.kubernetesVersion` from `talos/talenv.yaml` and runs `talosctl upgrade-k8s` via `talhelper gencommand`, updating the control-plane static pods (`kube-apiserver`, `kube-controller-manager`, `kube-scheduler`) and kubelet across all nodes in place without rebooting them. Unlike `task talos:upgrade-node`, it does not run `preflight.sh` automatically, and it requires `talos/clusterconfig/talosconfig` to exist (run `task talos:generate-config` first if this checkout does not have it yet).
+`task talos:upgrade-k8s` reads `.kubernetesVersion` from `talos/talenv.yaml` and runs `talosctl upgrade-k8s` via `scripts/talos/run-command.sh`, updating the control-plane static pods (`kube-apiserver`, `kube-controller-manager`, `kube-scheduler`) and kubelet across all nodes in place without rebooting them. Unlike `task talos:upgrade-node`, it does not run `preflight.sh` automatically, and it requires `talos/clusterconfig/talosconfig` to exist (run `task talos:generate-config` first if this checkout does not have it yet).
 
 1. Run cluster preflight to confirm Talos health, etcd quorum, Ready and uncordoned nodes, Longhorn volume and `lhnet1` health, and no unexpected Flux suspensions:
 
@@ -139,7 +139,7 @@ Flux does not apply `talos/`. Confirm the `kubernetesVersion` change in `talos/t
    .agents/skills/talos-rollout/scripts/preflight.sh
    ```
 
-2. For any minor or major Kubernetes upgrade (skip for patch bumps), verify no workload or manifest uses an API removed in the target release and preview the upgrade plan before taking the snapshot: query `max_over_time(apiserver_requested_deprecated_apis{removed_release!=""}[30d])` in VictoriaMetrics, check the target Kubernetes release's removed APIs against the rendered cluster manifests (and `kubeconform` schemas for the target version), and run `(cd talos && ../scripts/talos/run-gencommand.sh upgrade-k8s --extra-flags "--to '$(yq .kubernetesVersion talenv.yaml)' --dry-run")`. Do not proceed until every API removed in the target release has zero active consumers.
+2. For any minor or major Kubernetes upgrade (skip for patch bumps), verify no workload or manifest uses an API removed in the target release and preview the upgrade plan before taking the snapshot: query `max_over_time(apiserver_requested_deprecated_apis{removed_release!=""}[30d])` in VictoriaMetrics, check the target Kubernetes release's removed APIs against the rendered cluster manifests (and `kubeconform` schemas for the target version), and run `(cd talos && ../scripts/talos/run-command.sh upgrade-k8s --extra-flags "--to '$(yq .kubernetesVersion talenv.yaml)' --dry-run")`. Do not proceed until every API removed in the target release has zero active consumers.
 
 3. Save an off-cluster etcd snapshot to a local path outside the repository and verify it at that path before modifying the control plane:
 

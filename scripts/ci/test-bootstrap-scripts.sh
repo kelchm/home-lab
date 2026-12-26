@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fixture tests for the fail-closed paths in scripts/lib/common.sh,
 # scripts/bootstrap-apps.sh, scripts/synology/apply-media-acls.sh and
-# scripts/talos/run-gencommand.sh.
+# scripts/talos/run-command.sh.
 
 set -euo pipefail
 
@@ -138,50 +138,112 @@ acl /volume1/media/.downloads "is_inherit,has_ACL,is_support_ACL" \
     "group:media:allow:${mgr}:fd-- (level:0)" "user:jellyfin:deny:rwxpdDaARWcCo:fd-- (level:0)" "${inherited[@]}"
 verify && fail "ACL verification accepted an allow entry before a deny entry"
 
-# --- generated talhelper commands ---------------------------------------
-# A stub talhelper prints a fixture script. run-gencommand.sh must stop at the
-# first failing command and fail, where `| bash` reported only the last one.
-cat >"${fixtures}/talhelper" <<'STUB'
-#!/bin/sh
-# talhelper gencommand ...: print the fixture, or fail like talhelper would.
-cat "${GENERATED}"
-[ -z "${TALHELPER_FAIL:-}" ] || exit 3
+# --- native talosctl command runner -------------------------------------
+# A stub talosctl records every invocation and simulates failures.
+# run-command.sh must stop at the first failing node, route worker requests
+# through control-plane endpoints, fail fast on invalid inputs, and retry
+# only transient talosctl failures under --retry.
+mkdir -p "${fixtures}/talos/clusterconfig"
+cat >"${fixtures}/talos/cluster.yaml" <<'YAML'
+clusterName: kubernetes
+endpoint: https://10.32.30.8:6443
+nodes:
+  - hostname: "node-1"
+    ipAddress: "10.32.30.11"
+    controlPlane: true
+  - hostname: "node-2"
+    ipAddress: "10.32.30.12"
+    controlPlane: true
+  - hostname: "worker-1"
+    ipAddress: "10.32.30.14"
+    controlPlane: false
+YAML
+printf 'cfg-1\n' >"${fixtures}/talos/clusterconfig/kubernetes-node-1.yaml"
+printf 'cfg-2\n' >"${fixtures}/talos/clusterconfig/kubernetes-node-2.yaml"
+printf 'cfg-w\n' >"${fixtures}/talos/clusterconfig/kubernetes-worker-1.yaml"
+printf 'talosconfig\n' >"${fixtures}/talos/clusterconfig/talosconfig"
+
+cat >"${fixtures}/talosctl" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$*" >>"${TALOSCTL_LOG}"
+if [[ -n "${FAIL_ON_NODE:-}" && "$*" == *"--nodes=${FAIL_ON_NODE}"* ]]; then
+    exit 3
+fi
+if [[ -n "${SUCCEED_ON_ATTEMPT:-}" ]]; then
+    count="$(wc -l <"${TALOSCTL_LOG}" | tr -d ' ')"
+    (( count >= SUCCEED_ON_ATTEMPT )) || exit 4
+fi
 STUB
-chmod +x "${fixtures}/talhelper"
+chmod +x "${fixtures}/talosctl"
 
-gencommand() {
-    # gencommand [--retry] LINE...: run the runner over a generated script of LINEs.
-    local retry=()
-    if [[ "$1" == "--retry" ]]; then
-        retry=(--retry)
-        shift
-    fi
-    printf '%s\n' "$@" >"${fixtures}/generated"
-    : >"${fixtures}/ran"
-    PATH="${fixtures}:${PATH}" GENERATED="${fixtures}/generated" RETRY_INTERVAL=0 \
-        scripts/talos/run-gencommand.sh "${retry[@]}" apply --extra-flags=--insecure >/dev/null 2>&1
+run_cmd() {
+    : >"${fixtures}/talosctl.log"
+    PATH="${fixtures}:${PATH}" TALOSCTL_LOG="${fixtures}/talosctl.log" \
+        TALOSCONFIG="${fixtures}/talos/clusterconfig/talosconfig" \
+        RETRY_INTERVAL=0 \
+        scripts/talos/run-command.sh --talos-dir "${fixtures}/talos" --out-dir "${fixtures}/talos/clusterconfig" "$@" >/dev/null 2>&1
 }
-node() { echo "echo $1 >>'${fixtures}/ran'"; }
 
-gencommand "$(node 1)" "$(node 2)" "$(node 3)" || fail "run-gencommand rejected commands that all succeed"
-[[ "$(tr '\n' ' ' <"${fixtures}/ran")" == "1 2 3 " ]] || fail "run-gencommand skipped a command"
+# apply --insecure targets every node directly without requiring talosconfig.
+run_cmd apply --extra-flags="--insecure" || fail "run-command apply --insecure failed"
+[[ "$(wc -l <"${fixtures}/talosctl.log" | tr -d ' ')" == "3" ]] || fail "run-command apply did not run for all 3 nodes"
+grep -q -- 'apply-config --nodes=10.32.30.14 --endpoints=10.32.30.14 .* --insecure' "${fixtures}/talosctl.log" \
+    || fail "run-command apply --insecure did not target worker directly"
 
-gencommand "$(node 1)" false "$(node 3)" && fail "run-gencommand hid an earlier node's failure"
-[[ "$(tr '\n' ' ' <"${fixtures}/ran")" == "1 " ]] || fail "run-gencommand continued past a failed command"
+# Live apply routes workers through control-plane endpoints and stops on first failure.
+run_cmd apply --node worker-1 --extra-flags '--mode=auto --dry-run' || fail "run-command apply --node worker-1 failed"
+grep -q -- 'apply-config --talosconfig=.* --nodes=10.32.30.14 --endpoints=10.32.30.11,10.32.30.12 .* --mode=auto --dry-run' "${fixtures}/talosctl.log" \
+    || fail "run-command live worker apply did not route through control-plane endpoints"
 
-TALHELPER_FAIL=1 gencommand "$(node 1)" && fail "run-gencommand ignored a talhelper failure"
-gencommand "" && fail "run-gencommand accepted an empty command list"
+# Empty or whitespace --node must fail closed and never target the whole cluster.
+for bad_node_args in "--node=" "--node"; do
+    : >"${fixtures}/talosctl.log"
+    if [[ "${bad_node_args}" == "--node=" ]]; then
+        run_cmd reset --node= && fail "run-command reset --node= unexpectedly succeeded"
+    else
+        run_cmd reset --node "" && fail "run-command reset --node '' unexpectedly succeeded"
+    fi
+    [[ ! -s "${fixtures}/talosctl.log" ]] || fail "run-command reset with empty --node still invoked talosctl"
+done
+: >"${fixtures}/talosctl.log"
+run_cmd apply --node "   " && fail "run-command apply --node whitespace unexpectedly succeeded"
+[[ ! -s "${fixtures}/talosctl.log" ]] || fail "run-command apply with whitespace --node still invoked talosctl"
 
-# --retry reruns until the commands succeed: here, on the third attempt.
-gencommand --retry "$(node x)" "[ \$(grep -c x '${fixtures}/ran') -ge 3 ]" ||
-    fail "run-gencommand --retry gave up on commands that later succeed"
-# A generation failure must not be retried forever.
-TALHELPER_FAIL=1 gencommand --retry true && fail "run-gencommand --retry ignored a talhelper failure"
-gencommand --retry "" && fail "run-gencommand --retry accepted an empty command list"
+# Cluster-wide reset must target workers before control-plane endpoints are torn down.
+run_cmd reset --extra-flags="--reboot" || fail "run-command reset failed"
+reset_order="$(awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^--nodes=/) { sub(/^--nodes=/, "", $i); printf "%s ", $i } }' "${fixtures}/talosctl.log")"
+[[ "${reset_order}" == "10.32.30.14 10.32.30.11 10.32.30.12 " ]] \
+    || fail "run-command reset did not reset workers before control planes (got: ${reset_order})"
+
+# Empty EXTRA_ARGS must work cleanly (including under macOS /bin/bash 3.2).
+: >"${fixtures}/talosctl.log"
+PATH="${fixtures}:${PATH}" TALOSCTL_LOG="${fixtures}/talosctl.log" \
+    TALOSCONFIG="${fixtures}/talos/clusterconfig/talosconfig" \
+    /bin/bash scripts/talos/run-command.sh --talos-dir "${fixtures}/talos" --out-dir "${fixtures}/talos/clusterconfig" bootstrap >/dev/null 2>&1 \
+    || fail "run-command bootstrap without extra flags failed under /bin/bash"
+
+FAIL_ON_NODE=10.32.30.12 run_cmd apply --extra-flags="--insecure" && fail "run-command hid node-2 failure"
+[[ "$(wc -l <"${fixtures}/talosctl.log" | tr -d ' ')" == "2" ]] || fail "run-command continued past failed node-2"
+
+# bootstrap, kubeconfig, upgrade-k8s target the first control-plane node.
+run_cmd upgrade-k8s --extra-flags "--to 'v1.36.8' --dry-run" || fail "run-command upgrade-k8s failed"
+grep -q -- 'upgrade-k8s --talosconfig=.* --nodes=10.32.30.11 --endpoints=10.32.30.11 --to v1.36.8 --dry-run' "${fixtures}/talosctl.log" \
+    || fail "run-command upgrade-k8s did not parse quoted --extra-flags cleanly"
+
+# --retry reruns transient talosctl failures until the 3rd attempt succeeds.
+SUCCEED_ON_ATTEMPT=3 run_cmd --retry bootstrap || fail "run-command --retry gave up before succeeding"
+[[ "$(wc -l <"${fixtures}/talosctl.log" | tr -d ' ')" == "3" ]] || fail "run-command --retry did not attempt 3 times"
+
+# Invalid inputs must fail immediately even under --retry (never spin forever).
+run_cmd --retry apply --node does-not-exist && fail "run-command --retry accepted unknown node"
+rm -f "${fixtures}/talos/clusterconfig/kubernetes-node-1.yaml"
+run_cmd --retry apply --node node-1 && fail "run-command --retry accepted missing rendered config"
+run_cmd --retry apply --extra-flags "'unterminated" && fail "run-command accepted unterminated quote in --extra-flags"
 
 # Every Taskfile must go through the runner rather than pipe into bash.
 if grep -nE '\|[[:space:]]*bash([^[:alnum:]_-]|$)' Taskfile.yaml .taskfiles/*/Taskfile.yaml; then
-    fail "a Taskfile pipes generated commands into bash; use scripts/talos/run-gencommand.sh"
+    fail "a Taskfile pipes generated commands into bash; use scripts/talos/run-command.sh"
 fi
 
 if ((failures > 0)); then

@@ -222,10 +222,10 @@ The rollback has two deliberately ordered phases:
    apiVersion: v1alpha1
    kind: KubeAdmissionControlConfig
    name: PodSecurity
-   $$patch: delete
+   $patch: delete
    ```
 
-   The doubled dollar is intentional in the repository source: Talhelper's environment expansion emits `$patch: delete`. Confirm the generated configuration contains no `KubeAdmissionControlConfig` document and no legacy admission configuration before applying it. Other configuration documents must remain unchanged.
+   Confirm the generated configuration contains no `KubeAdmissionControlConfig` document and no legacy admission configuration before applying it. Other configuration documents must remain unchanged.
 2. Regenerate and validate the Talos configuration, then apply it only to nodes
    already changed, one at a time in reverse order. Run the direct API-server,
    node readiness, workload, and `talosctl health` checks after every node.

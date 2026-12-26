@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Shared node inventory lookup from talos/talconfig.yaml for talos-rollout scripts.
+# Shared node inventory lookup from talos/cluster.yaml for talos-rollout scripts.
 # Sourced by sibling scripts; requires yq and no cluster access.
 
 # Load mise-managed tools/defaults without overwriting explicit KUBECONFIG or
 # TALOSCONFIG paths that already point to existing files.
-# Mode: "all" (default: yq + talhelper + both creds), "kube" (yq + KUBECONFIG),
-# or "tools" (yq + talhelper only).
+# Mode: "all" (default: yq + talosctl + both creds), "kube" (yq + KUBECONFIG),
+# or "tools" (yq + talosctl only).
 bootstrap_mise_env() {
     local root_dir="${1:?root_dir is required}"
     local mode="${2:-all}"
@@ -17,7 +17,7 @@ bootstrap_mise_env() {
     command -v yq >/dev/null 2>&1 || need_mise=1
     case "$mode" in
         all)
-            command -v talhelper >/dev/null 2>&1 || need_mise=1
+            command -v talosctl >/dev/null 2>&1 || need_mise=1
             [[ -n "$saved_kubeconfig" ]] || need_mise=1
             [[ -n "$saved_talosconfig" ]] || need_mise=1
             ;;
@@ -25,7 +25,7 @@ bootstrap_mise_env() {
             [[ -n "$saved_kubeconfig" ]] || need_mise=1
             ;;
         tools)
-            command -v talhelper >/dev/null 2>&1 || need_mise=1
+            command -v talosctl >/dev/null 2>&1 || need_mise=1
             ;;
     esac
 
@@ -41,9 +41,16 @@ bootstrap_mise_env() {
 # Print TSV rows: hostname<TAB>ipAddress<TAB>controlPlane (true|false)
 list_cluster_nodes() {
     local root_dir="${1:?root_dir is required}"
-    local config_file="${TALOS_CONFIG_FILE:-$root_dir/talos/talconfig.yaml}"
+    local config_file="${TALOS_CONFIG_FILE:-$root_dir/talos/cluster.yaml}"
     [[ -r "$config_file" ]] || { echo "cannot read Talos config: $config_file" >&2; return 1; }
     command -v yq >/dev/null 2>&1 || { echo "missing required tool: yq" >&2; return 1; }
+
+    local cp_bool_ok
+    cp_bool_ok="$(yq -r '(.nodes // []) | all_c(.controlPlane == null or (.controlPlane | tag) == "!!bool")' "$config_file")" || return 1
+    if [[ "$cp_bool_ok" != "true" ]]; then
+        echo "nodes[].controlPlane must be a YAML boolean in Talos config: $config_file" >&2
+        return 1
+    fi
 
     local rows
     rows="$(yq -r '
@@ -58,18 +65,28 @@ list_cluster_nodes() {
 
     [[ -n "$rows" ]] || { echo "no nodes defined in Talos config: $config_file" >&2; return 1; }
 
-    local host ip cp
+    local host ip cp seen_hosts=" " seen_ips=" "
     while IFS=$'\t' read -r host ip cp; do
-        if [[ -z "$host" || -z "$ip" ]]; then
+        if [[ -z "$host" || -z "$ip" || "$host" =~ [[:space:]] || "$ip" =~ [[:space:]] ]]; then
             echo "incomplete node entry in Talos config: $config_file" >&2
             return 1
         fi
+        if [[ "$seen_hosts" == *" $host "* ]]; then
+            echo "duplicate node hostname ($host) in Talos config: $config_file" >&2
+            return 1
+        fi
+        seen_hosts+="$host "
+        if [[ "$seen_ips" == *" $ip "* ]]; then
+            echo "duplicate node ipAddress ($ip) in Talos config: $config_file" >&2
+            return 1
+        fi
+        seen_ips+="$ip "
     done <<<"$rows"
 
     printf '%s\n' "$rows"
 }
 
-# Resolve a hostname or IP against talos/talconfig.yaml.
+# Resolve a hostname or IP against talos/cluster.yaml.
 # Sets RESOLVED_NODE_NAME, RESOLVED_NODE_IP, and RESOLVED_NODE_CONTROL_PLANE.
 resolve_cluster_node() {
     local root_dir="${1:?root_dir is required}"
@@ -96,7 +113,7 @@ resolve_cluster_node() {
     return 1
 }
 
-# Print comma-separated IPs of all control-plane nodes declared in talos/talconfig.yaml.
+# Print comma-separated IPs of all control-plane nodes declared in talos/cluster.yaml.
 control_plane_endpoints() {
     local root_dir="${1:?root_dir is required}"
     local rows host ip cp

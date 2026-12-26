@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Adapt talhelper 3.1.17's new-cluster encryption defaults for this existing cluster.
+# Adapt talosctl's new-cluster encryption defaults for this existing cluster.
 # Only provider metadata changes; key material stays in the generated file.
 set -Eeuo pipefail
 

@@ -68,4 +68,4 @@ TALOS_CONFIG_FILE="$TEST_DIR/talconfig-with-worker.yaml" \
     "$SCRIPT_DIR/with-node-client.sh" 10.32.30.14 talosctl version
 printf '%s\n' exec aqua:siderolabs/talos@1.14.7 -- talosctl version > "$TEST_DIR/expected"
 cmp "$TEST_DIR/expected" "$CLIENT_TEST_LOG"
-echo 'ok: worker nodes resolve from talconfig.yaml and strip custom Talos suffixes'
+echo 'ok: worker nodes resolve from cluster.yaml and strip custom Talos suffixes'

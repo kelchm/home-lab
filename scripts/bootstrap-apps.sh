@@ -24,10 +24,10 @@ function node_readiness() {
     ' <<<"${nodes}" >/dev/null
 }
 
-# Waits for every node in talconfig.yaml to register. BOOTSTRAP_NODE_COUNT
+# Waits for every node in cluster.yaml to register. BOOTSTRAP_NODE_COUNT
 # lowers the count when bootstrapping with nodes deliberately offline.
 function wait_for_nodes() {
-    local -r expected="${BOOTSTRAP_NODE_COUNT:-$(yq '.nodes | length' "${ROOT_DIR}/talos/talconfig.yaml")}"
+    local -r expected="${BOOTSTRAP_NODE_COUNT:-$(yq '.nodes | length' "${ROOT_DIR}/talos/cluster.yaml")}"
     local -r timeout="${BOOTSTRAP_NODE_TIMEOUT:-600}"
     local -r deadline=$((SECONDS + timeout))
     local summary
@@ -149,7 +149,7 @@ function sync_helm_releases() {
 
 function main() {
     check_env KUBECONFIG TALOSCONFIG
-    check_cli helmfile jq kubectl kustomize sops talhelper yq
+    check_cli helmfile jq kubectl kustomize sops talosctl yq
 
     # Apply resources and Helm releases
     wait_for_nodes
