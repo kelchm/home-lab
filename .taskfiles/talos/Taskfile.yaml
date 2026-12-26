@@ -7,13 +7,14 @@ tasks:
     desc: Generate Talos configuration
     dir: '{{.TALOS_DIR}}'
     cmds:
-      - talhelper genconfig
-      - '{{.ROOT_DIR}}/scripts/talos/preserve-encryption.sh {{.TALOS_DIR}}/clusterconfig/*.yaml'
+      - '{{.ROOT_DIR}}/scripts/talos/genconfig.sh --talos-dir {{.TALOS_DIR}} --out-dir {{.TALOS_DIR}}/clusterconfig'
     preconditions:
-      - test -f {{.TALOS_DIR}}/talconfig.yaml
+      - test -f {{.TALOS_DIR}}/cluster.yaml
+      - test -f {{.TALOS_DIR}}/talenv.yaml
+      - test -f {{.TALOS_DIR}}/talsecret.sops.yaml
       - test -f {{.ROOT_DIR}}/.sops.yaml
       - test -f {{.SOPS_AGE_KEY_FILE}}
-      - which talhelper yq jq
+      - which talosctl sops yq jq
 
   apply-node:
     desc: Regenerate Talos config, show the dry-run diff, then apply to a node after confirmation [IP=required]
@@ -24,7 +25,7 @@ tasks:
       - task: generate-config
       - yq '"Requested Talos " + .talosVersion + " and Kubernetes " + .kubernetesVersion' talenv.yaml
       - >-
-        {{.ROOT_DIR}}/scripts/talos/run-gencommand.sh apply --node {{.IP}} --extra-flags '--mode={{.MODE}} --dry-run'
+        {{.ROOT_DIR}}/scripts/talos/run-command.sh apply --node {{.IP}} --extra-flags '--mode={{.MODE}} --dry-run'
       - task: apply-node-confirmed
         vars:
           IP: '{{.IP}}'
@@ -34,14 +35,14 @@ tasks:
     requires:
       vars: [IP]
     preconditions:
-      - which talhelper talosctl yq
+      - which talosctl yq
 
   apply-node-confirmed:
     internal: true
     dir: '{{.TALOS_DIR}}'
     prompt: Apply the configuration shown above to {{.IP}} with --mode={{.MODE}}?
     cmd: >-
-      {{.ROOT_DIR}}/scripts/talos/run-gencommand.sh apply --node {{.IP}} --extra-flags '--mode={{.MODE}}'
+      {{.ROOT_DIR}}/scripts/talos/run-command.sh apply --node {{.IP}} --extra-flags '--mode={{.MODE}}'
     requires:
       vars: [IP, MODE]
 
@@ -49,32 +50,33 @@ tasks:
     desc: Upgrade Talos on a single node with a full power cycle, if preflight passes [IP=required]
     dir: '{{.TALOS_DIR}}'
     cmds:
-      # Runs preflight.sh for this node, resolves its rendered .machine.install.image
-      # (honoring per-node patches like Kindling Spark builds), and pins --reboot-mode=powercycle.
+      # Runs preflight.sh for this node, resolves its rendered
+      # UnattendedInstallConfig.installer.image (honoring per-node overrides
+      # like Kindling Spark builds), and pins --reboot-mode=powercycle.
       - '{{.ROOT_DIR}}/scripts/talos/upgrade-node.sh {{.IP}}'
     requires:
       vars: [IP]
     preconditions:
-      - which jq kubectl talhelper yq mise
+      - which jq kubectl talosctl yq mise
 
   upgrade-k8s:
     desc: Upgrade Kubernetes
     dir: '{{.TALOS_DIR}}'
     cmd: >-
-      {{.ROOT_DIR}}/scripts/talos/run-gencommand.sh upgrade-k8s --extra-flags "--to '{{.KUBERNETES_VERSION}}'"
+      {{.ROOT_DIR}}/scripts/talos/run-command.sh upgrade-k8s --extra-flags "--to '{{.KUBERNETES_VERSION}}'"
     vars:
       KUBERNETES_VERSION:
         sh: yq '.kubernetesVersion' {{.TALOS_DIR}}/talenv.yaml
     preconditions:
       - talosctl config info
       - test -f {{.TALOSCONFIG}}
-      - which talhelper talosctl yq
+      - which talosctl yq
 
   reset:
     desc: Resets nodes back to maintenance mode
     dir: '{{.TALOS_DIR}}'
     prompt: This will destroy your cluster and reset the nodes back to maintenance mode... continue?
     cmd: >-
-      {{.ROOT_DIR}}/scripts/talos/run-gencommand.sh reset --extra-flags="--reboot {{- if eq .CLI_FORCE false }} --system-labels-to-wipe STATE --system-labels-to-wipe EPHEMERAL{{ end }} --graceful=false --wait=false"
+      {{.ROOT_DIR}}/scripts/talos/run-command.sh reset --extra-flags="--reboot {{- if eq .CLI_FORCE false }} --system-labels-to-wipe STATE --system-labels-to-wipe EPHEMERAL{{ end }} --graceful=false --wait=false"
     preconditions:
-      - which talhelper
+      - which talosctl yq

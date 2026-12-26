@@ -1,7 +1,7 @@
 # Attaches the 2.5GbE VLAN 25 storage NIC to `br-storage` by MAC and assigns
 # the node's storage IP to the bridge. The primary VLAN 30 NIC and Kubernetes
-# API VIP are rendered solely from talos/talconfig.yaml as multi-document
-# LinkAliasConfig, LinkConfig, and Layer2VIPConfig resources.
+# API VIP are configured in talos/patches/k8s-prod-1/machine.yaml as
+# multi-document LinkAliasConfig, LinkConfig, and Layer2VIPConfig resources.
 machine:
   network:
     interfaces:

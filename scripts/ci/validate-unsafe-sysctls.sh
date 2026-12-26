@@ -60,7 +60,7 @@ function is_allowed_unsafe_sysctl() {
             return 0
         fi
     done < <(yq eval --unwrapScalar \
-        '.machine.kubelet.extraConfig.allowedUnsafeSysctls[]?' \
+        '(select(.kind == "KubeletConfig") | .config.allowedUnsafeSysctls[]?), .machine.kubelet.extraConfig.allowedUnsafeSysctls[]?' \
         "${KUBELET_PATCH}")
 
     return 1

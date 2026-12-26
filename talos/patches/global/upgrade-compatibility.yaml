@@ -1,6 +1,16 @@
-# Talos 1.14's generator enables weekly filesystem trim for new clusters.
-# Keep trim disabled, as it is on the existing cluster without this document.
+# Talos 1.14's generator enables weekly filesystem trim, workload isolation,
+# and secure EPHEMERAL mount options for new clusters. Keep all three disabled
+# on this existing cluster until deliberately rolled out.
 apiVersion: v1alpha1
 kind: FilesystemTrimConfig
-# Escape the dollar sign through talhelper's environment substitution.
-$$patch: delete
+$patch: delete
+---
+apiVersion: v1alpha1
+kind: SecurityProfileConfig
+$patch: delete
+---
+apiVersion: v1alpha1
+kind: VolumeConfig
+name: EPHEMERAL
+mount:
+  $patch: delete

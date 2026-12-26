@@ -1,0 +1,30 @@
+apiVersion: v1alpha1
+kind: HostnameConfig
+auto: "off"
+hostname: k8s-prod-1
+---
+apiVersion: v1alpha1
+kind: UnattendedInstallConfig
+provisioning:
+  diskSelector:
+    match: disk.serial == "23030W803073"
+---
+apiVersion: v1alpha1
+kind: LinkAliasConfig
+name: ethSel0
+selector:
+  match: glob("80:e8:2c:22:6a:33", mac(link.hardware_addr))
+---
+apiVersion: v1alpha1
+kind: Layer2VIPConfig
+name: 10.32.30.8
+link: ethSel0
+---
+apiVersion: v1alpha1
+kind: LinkConfig
+name: ethSel0
+mtu: 1500
+addresses:
+  - address: 10.32.30.11/24
+routes:
+  - gateway: 10.32.30.1

@@ -1,0 +1,7 @@
+# Load NVIDIA GPU and RDMA kernel modules on DGX Spark workers.
+machine:
+  kernel:
+    modules:
+      - name: nvidia
+      - name: nvidia_uvm
+      - name: rdma_ucm

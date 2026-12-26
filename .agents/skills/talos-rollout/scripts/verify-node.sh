@@ -30,7 +30,7 @@ node_is_control_plane="$RESOLVED_NODE_CONTROL_PLANE"
 # The shared helpers resolve the kubeconfig the same way.
 export KUBECONFIG="${KUBECONFIG:-$ROOT_DIR/kubeconfig}"
 
-for bin in jq kubectl talhelper talosctl yq; do
+for bin in jq kubectl talosctl yq; do
     command -v "$bin" >/dev/null 2>&1 || { echo "missing required tool: $bin" >&2; exit 1; }
 done
 

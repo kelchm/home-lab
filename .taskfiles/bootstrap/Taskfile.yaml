@@ -7,17 +7,17 @@ tasks:
     desc: Bootstrap the Talos cluster
     dir: '{{.TALOS_DIR}}'
     cmds:
-      - '[ -f talsecret.sops.yaml ] || talhelper gensecret | sops --filename-override talos/talsecret.sops.yaml --encrypt /dev/stdin > talsecret.sops.yaml'
+      - '[ -f talsecret.sops.yaml ] || talosctl gen secrets -o - | sops --filename-override talos/talsecret.sops.yaml --encrypt /dev/stdin > talsecret.sops.yaml'
       - task: :talos:generate-config
       - >-
-        {{.ROOT_DIR}}/scripts/talos/run-gencommand.sh apply --extra-flags="--insecure"
-      - '{{.ROOT_DIR}}/scripts/talos/run-gencommand.sh --retry bootstrap'
-      - '{{.ROOT_DIR}}/scripts/talos/run-gencommand.sh --retry kubeconfig --extra-flags="{{.ROOT_DIR}} --force"'
+        {{.ROOT_DIR}}/scripts/talos/run-command.sh apply --extra-flags="--insecure"
+      - '{{.ROOT_DIR}}/scripts/talos/run-command.sh --retry bootstrap'
+      - '{{.ROOT_DIR}}/scripts/talos/run-command.sh --retry kubeconfig --extra-flags="{{.ROOT_DIR}} --force"'
     preconditions:
       - test -f {{.ROOT_DIR}}/.sops.yaml
       - test -f {{.SOPS_AGE_KEY_FILE}}
-      - test -f {{.TALOS_DIR}}/talconfig.yaml
-      - which talhelper talosctl sops
+      - test -f {{.TALOS_DIR}}/cluster.yaml
+      - which talosctl sops yq jq
 
   apps:
     desc: Bootstrap apps into the Talos cluster

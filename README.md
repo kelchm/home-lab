@@ -62,7 +62,7 @@ Outside Kubernetes:
 
 ```text
 home-lab/
-├── talos/          # Talos machine config (talhelper input + global/controller/worker/per-node patches)
+├── talos/          # Talos machine config (cluster.yaml inventory + native global/controller/worker/per-node patches)
 ├── kubernetes/
 │   ├── flux/       # Flux bootstrap / cluster entrypoint
 │   ├── apps/       # workloads + cluster infra, one dir per namespace

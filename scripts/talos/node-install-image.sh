@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Print the rendered .machine.install.image for a single node without decrypting
-# SOPS secrets or mutating talos/clusterconfig/.
+# Print the rendered UnattendedInstallConfig.installer.image for a single node
+# without decrypting SOPS secrets or mutating talos/clusterconfig/.
 set -euo pipefail
 
 usage() {
@@ -18,15 +18,15 @@ readonly QUERY="${1:-}"
 [[ -n "${QUERY}" ]] || usage
 readonly TALOS_DIR="${2:-${ROOT_DIR}/talos}"
 
-for bin in talhelper yq; do
+for bin in talosctl yq jq; do
     command -v "$bin" >/dev/null 2>&1 || { echo "missing required tool: $bin" >&2; exit 1; }
 done
 
-TALOS_CONFIG_FILE="${TALOS_DIR}/talconfig.yaml" resolve_cluster_node "${ROOT_DIR}" "${QUERY}" \
+TALOS_CONFIG_FILE="${TALOS_DIR}/cluster.yaml" resolve_cluster_node "${ROOT_DIR}" "${QUERY}" \
     || { echo "unknown Talos node: ${QUERY}" >&2; exit 1; }
 readonly NODE_NAME="${RESOLVED_NODE_NAME}"
 
-CLUSTER_NAME="$(yq --exit-status '.clusterName' "${TALOS_DIR}/talconfig.yaml")"
+CLUSTER_NAME="$(yq --exit-status '.clusterName' "${TALOS_DIR}/cluster.yaml")"
 readonly CLUSTER_NAME
 
 umask 077
@@ -34,19 +34,14 @@ TMP_DIR="$(mktemp -d)"
 readonly TMP_DIR
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
-(
-    cd "${TALOS_DIR}"
-    talhelper gensecret > "${TMP_DIR}/talsecret.yaml"
-    talhelper genconfig \
-        --config-file talconfig.yaml \
-        --env-file talenv.yaml \
-        --secret-file "${TMP_DIR}/talsecret.yaml" \
-        --out-dir "${TMP_DIR}/clusterconfig" \
-        --offline-mode \
-        --no-gitignore >/dev/null
-)
+talosctl gen secrets --output-file "${TMP_DIR}/talsecret.yaml" >/dev/null
+"${SCRIPT_DIR}/genconfig.sh" \
+    --talos-dir "${TALOS_DIR}" \
+    --out-dir "${TMP_DIR}/clusterconfig" \
+    --secret-file "${TMP_DIR}/talsecret.yaml" \
+    --node "${NODE_NAME}"
 
 readonly RENDERED="${TMP_DIR}/clusterconfig/${CLUSTER_NAME}-${NODE_NAME}.yaml"
 [[ -r "${RENDERED}" ]] || { echo "missing rendered config for ${NODE_NAME}: ${RENDERED}" >&2; exit 1; }
 
-yq --exit-status 'select(has("machine")) | .machine.install.image' "${RENDERED}"
+yq --exit-status 'select(.kind == "UnattendedInstallConfig") | .installer.image' "${RENDERED}"

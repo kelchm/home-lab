@@ -1,0 +1,75 @@
+---
+clusterName: kubernetes
+endpoint: https://10.32.30.8:6443
+# Talos Image Factory schematic matching talos/schematic.yaml.
+# The tag comes from talosVersion in talos/talenv.yaml.
+defaultInstallImage: factory.talos.dev/installer/7c9e329e408b058e4bdb5e18e4af75eed95d5b53944d6024fa59f8fa235e1741:${talosVersion}
+additionalSANs:
+  - "127.0.0.1"
+  - "10.32.30.8"
+  - "k8s-prod.home.kelch.io"
+
+# Ordered patch sets applied via `talosctl machineconfig patch`.
+patches:
+  - patches/global/machine-files.yaml
+  - patches/global/machine-kubelet.yaml
+  - patches/global/machine-logging.yaml
+  - patches/global/machine-network.yaml
+  - patches/global/machine-sysctls.yaml
+  - patches/global/machine-time.yaml
+  - patches/global/upgrade-compatibility.yaml
+
+controlPlane:
+  patches:
+    - patches/controller/cluster.yaml
+    - patches/controller/terminated-pod-gc.yaml
+    - patches/controller/volume-ephemeral.yaml
+    - patches/controller/user-volume-longhorn.yaml
+
+# Worker patches (DGX Spark GPU nodes)
+worker:
+  patches:
+    - patches/worker/machine-kernel-gpu.yaml
+    - patches/worker/machine-kubelet-gpu.yaml
+    - patches/worker/machine-memory-thp.yaml
+    - patches/worker/machine-sysctls-build.yaml
+    - patches/worker/machine-sysctls-fabric.yaml
+    - patches/worker/volume-ephemeral.yaml
+    - patches/worker/user-volume-spark-data.yaml
+    - patches/worker/watchdog.yaml
+
+nodes:
+  - hostname: "k8s-prod-1"
+    ipAddress: "10.32.30.11"
+    controlPlane: true
+    patches:
+      - patches/k8s-prod-1/machine.yaml
+      - patches/k8s-prod-1/network-extras.yaml
+  - hostname: "k8s-prod-2"
+    ipAddress: "10.32.30.12"
+    controlPlane: true
+    patches:
+      - patches/k8s-prod-2/machine.yaml
+      - patches/k8s-prod-2/network-extras.yaml
+  - hostname: "k8s-prod-3"
+    ipAddress: "10.32.30.13"
+    controlPlane: true
+    patches:
+      - patches/k8s-prod-3/machine.yaml
+      - patches/k8s-prod-3/network-extras.yaml
+  # Pin DGX Spark workers to the digest-only Kindling arm64 64K installer.
+  # Talos v1.14 strips the tag when storing a combined repo:tag@sha256:... ref
+  # in containerd and fails upgrade lookup, so installImage uses the digest
+  # alone while talos/talenv.yaml pairs it with sparkTalosVersion.
+  - hostname: "k8s-prod-spark-1"
+    ipAddress: "10.32.30.14"
+    controlPlane: false
+    installImage: "ghcr.io/kindlingai/talos-dgx-kernel/installer@${sparkTalosDigest}"
+    patches:
+      - patches/k8s-prod-spark-1/machine.yaml
+  - hostname: "k8s-prod-spark-2"
+    ipAddress: "10.32.30.15"
+    controlPlane: false
+    installImage: "ghcr.io/kindlingai/talos-dgx-kernel/installer@${sparkTalosDigest}"
+    patches:
+      - patches/k8s-prod-spark-2/machine.yaml

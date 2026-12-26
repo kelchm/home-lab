@@ -280,7 +280,7 @@ chmod +x "$TEST_DIR/bin/mise"
 printf 'explicit-talos\n' > "$TEST_DIR/explicit-talosconfig"
 (
     export KUBECONFIG="$TEST_DIR/kubeconfig" TALOSCONFIG="$TEST_DIR/explicit-talosconfig"
-    # Force need_mise by omitting yq/talhelper from PATH while keeping stubbed mise.
+    # Force need_mise by omitting yq/talosctl from PATH while keeping stubbed mise.
     PATH="$TEST_DIR/bin:/bin:/usr/bin" bootstrap_mise_env "$TEST_DIR" all
     [[ "$KUBECONFIG" == "$TEST_DIR/kubeconfig" ]] || fail "bootstrap_mise_env clobbered KUBECONFIG: $KUBECONFIG"
     [[ "$TALOSCONFIG" == "$TEST_DIR/explicit-talosconfig" ]] || fail "bootstrap_mise_env clobbered TALOSCONFIG: $TALOSCONFIG"
@@ -384,10 +384,6 @@ cat > "$TEST_DIR/verify-bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
 echo 'STOPPED_AFTER_VERSION_CHECK'
 exit 42
-STUB
-cat > "$TEST_DIR/verify-bin/talhelper" <<'STUB'
-#!/usr/bin/env bash
-exit 0
 STUB
 chmod +x "$TEST_DIR/verify-bin/"*
 

@@ -1,20 +1,28 @@
 cluster:
-  allowSchedulingOnControlPlanes: true
-  coreDNS:
-    disabled: true
   etcd:
     extraArgs:
       listen-metrics-urls: http://0.0.0.0:2381
     advertisedSubnets:
       - 10.32.30.0/24
 ---
+# Allow workloads on control-plane nodes (replaces cluster.allowSchedulingOnControlPlanes).
+apiVersion: v1alpha1
+kind: KubeNodeConfig
+taints:
+  $patch: delete
+---
+# Disable built-in Flannel CNI in favor of Cilium.
+apiVersion: v1alpha1
+kind: KubeFlannelCNIConfig
+$patch: delete
+---
+# Disable built-in CoreDNS (managed by Helmfile / Flux instead).
+apiVersion: v1alpha1
+kind: KubeCoreDNSConfig
+enabled: false
+---
 apiVersion: v1alpha1
 kind: KubeAPIServerConfig
-# talhelper 3.1.17 does not carry additionalApiServerCertSans into this document.
-certExtraSANs:
-  - "127.0.0.1"
-  - "10.32.30.8"
-  - "k8s-prod.home.kelch.io"
 extraArgs:
   # https://kubernetes.io/docs/tasks/extend-kubernetes/configure-aggregation-layer/
   enable-aggregator-routing: "true"
