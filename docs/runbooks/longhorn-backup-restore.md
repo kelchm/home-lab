@@ -46,7 +46,7 @@ Cron is evaluated in UTC, so the America/New_York wall time shifts an hour acros
 
 ## Group membership and opt-out
 
-**Policy: use recurring backups by default, with every Longhorn volume declared explicitly in [`kubernetes/apps/longhorn-system/backup-policy.yaml`](../../kubernetes/apps/longhorn-system/backup-policy.yaml).** Longhorn adds `recurring-job-group.longhorn.io/default: enabled` to a volume with no recurring-job labels, so a new PVC that says nothing is backed up unless its volume still carries `no-backup` from an earlier opt-out (see below before removing opt-out labels). CI (`scripts/ci/validate-longhorn-backup-policy.py`) renders the cluster with `flate build all` and rejects any rendered Longhorn volume missing from that policy file or carrying missing or contradictory recurring-job labels. Opt-outs are limited to regenerable data, ephemeral observability/log buffers, trials, and owner-approved exceptions below. Declare exclusions in the claim manifest for managed PVCs. Record exemptions for retained claims in this table and apply the labels to those PVCs directly.
+**Policy: use recurring backups by default, with explicit opt-outs recorded below.** Longhorn adds `recurring-job-group.longhorn.io/default: enabled` to a volume with no recurring-job labels, so a new PVC that says nothing is backed up unless its volume still carries `no-backup` from an earlier opt-out (see below before removing opt-out labels). Opt-outs are limited to regenerable data, ephemeral observability/log buffers, trials, and owner-approved exceptions below. Declare exclusions in the claim manifest for managed PVCs. Record exemptions for retained claims in this table and apply the labels to those PVCs directly.
 
 Currently excluded:
 
@@ -510,7 +510,7 @@ Run every command from the repository root.
 
 ### Restore order
 
-Claims and sizes reflect the active `policy: backup` inventory in [`kubernetes/apps/longhorn-system/backup-policy.yaml`](../../kubernetes/apps/longhorn-system/backup-policy.yaml). Restore each group before the one below it.
+Claims and sizes reflect the active backed-up Longhorn inventory (2026-12-26). Restore each group before the one below it.
 
 | Order | Application | Claims | Notes |
 |---|---|---|---|

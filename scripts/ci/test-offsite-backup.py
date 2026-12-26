@@ -147,9 +147,10 @@ expect_mount_rejection(
     [{**v, 'bind': {'create_host_path': True}} if v.get('target') == '/sources/longhorn' else v for v in base_volumes],
     'create_host_path: false',
 )
+sample_bucket = sorted(EXPECTED_OBJECT_BUCKETS)[0]
 expect_mount_rejection(
     'missing-meta-mount',
-    [v for v in base_volumes if v.get('target') != '/sources/object-storage/meta/k8s-prod-hangar-db'],
+    [v for v in base_volumes if v.get('target') != f'/sources/object-storage/meta/{sample_bucket}'],
     'Source mount set mismatch',
 )
 STUBS = r'''
