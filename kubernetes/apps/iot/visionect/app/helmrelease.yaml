@@ -320,6 +320,11 @@ spec:
         storageClass: longhorn
         size: 4Gi
         accessMode: ReadWriteOnce
+        # /var/log/vss application logs stay persistent across restarts but do
+        # not need Longhorn or off-site B2 backups (#2055).
+        labels:
+          recurring-job.longhorn.io/source: enabled
+          recurring-job-group.longhorn.io/no-backup: enabled
         advancedMounts:
           visionect:
             app:

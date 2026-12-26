@@ -218,6 +218,9 @@ spec:
         size: 1Gi
         storageClass: longhorn
         retain: true
+        labels:
+          recurring-job.longhorn.io/source: enabled
+          recurring-job-group.longhorn.io/no-backup: enabled
         advancedMounts:
           main:
             keyvalue:
@@ -228,6 +231,9 @@ spec:
         size: 2Gi
         storageClass: longhorn
         retain: true
+        labels:
+          recurring-job.longhorn.io/source: enabled
+          recurring-job-group.longhorn.io/no-backup: enabled
         advancedMounts:
           main:
             app:
@@ -240,6 +246,9 @@ spec:
         size: 1Gi
         storageClass: longhorn
         retain: true
+        labels:
+          recurring-job.longhorn.io/source: enabled
+          recurring-job-group.longhorn.io/no-backup: enabled
         advancedMounts:
           main:
             app:

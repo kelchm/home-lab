@@ -30,15 +30,16 @@ services:
           require_marker visionect-db /sources/object-storage/data/k8s-prod-visionect-db/visionect-db-pg17/base/*/backup.info || status=1
           require_marker bambuddy-db /sources/object-storage/data/k8s-prod-bambuddy-db/bambuddy-db-pg18/base/*/backup.info || status=1
           require_marker dawarich-db /sources/object-storage/data/k8s-prod-dawarich-db/dawarich-db-pg17/base/*/backup.info || status=1
+          require_marker hangar-db /sources/object-storage/data/k8s-prod-hangar-db/hangar-db-pg18/base/*/backup.info || status=1
+          require_marker visionect-re-archive /sources/object-storage/data/visionect-re-archive/visionect-re/snapshots/* || status=1
           return "$$status"
         }
         kopia repository connect s3 \
           --bucket "$$B2_BUCKET" --endpoint "$$B2_ENDPOINT" --prefix kopia/ \
           --override-hostname athena --override-username offsite
-        # Hangar's files stay on Athena: docs/runbooks/hangar.md. Every other
-        # bucket is sent. Kopia keeps this rule in the repository.
-        kopia policy set /sources/object-storage --no-auto-maintenance \
-          --add-ignore /data/k8s-prod-hangar/ --add-ignore /meta/k8s-prod-hangar/
+        # Bucket selection is an explicit mount allowlist below, so clear any
+        # legacy repo-stored ignore rules on /sources/object-storage.
+        kopia policy set /sources/object-storage --no-auto-maintenance --clear-ignore
         while true; do
           now="$$(date -u +%s)"
           next="$$(date -u -d "today $$RUN_AT_UTC" +%s)"
@@ -66,8 +67,76 @@ services:
       # Longhorn's 07:00 and 08:00 UTC jobs finish within minutes.
       RUN_AT_UTC: "10:00"
     volumes:
-      - /volume1/backups-k8s-prod/longhorn:/sources/longhorn:ro
-      - /volume1/object-storage:/sources/object-storage:ro
+      - type: bind
+        source: /volume1/backups-k8s-prod/longhorn
+        target: /sources/longhorn
+        read_only: true
+        bind:
+          create_host_path: false
+      # Explicit object-storage bucket allowlist: only mounted buckets enter the
+      # container, keeping k8s-prod-hangar and any future scratch buckets off B2.
+      # create_host_path: false refuses container start if any data/meta directory
+      # is missing rather than silently creating an empty path on the host.
+      - type: bind
+        source: /volume1/object-storage/data/k8s-prod-visionect-db
+        target: /sources/object-storage/data/k8s-prod-visionect-db
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /volume1/object-storage/meta/k8s-prod-visionect-db
+        target: /sources/object-storage/meta/k8s-prod-visionect-db
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /volume1/object-storage/data/k8s-prod-bambuddy-db
+        target: /sources/object-storage/data/k8s-prod-bambuddy-db
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /volume1/object-storage/meta/k8s-prod-bambuddy-db
+        target: /sources/object-storage/meta/k8s-prod-bambuddy-db
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /volume1/object-storage/data/k8s-prod-dawarich-db
+        target: /sources/object-storage/data/k8s-prod-dawarich-db
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /volume1/object-storage/meta/k8s-prod-dawarich-db
+        target: /sources/object-storage/meta/k8s-prod-dawarich-db
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /volume1/object-storage/data/k8s-prod-hangar-db
+        target: /sources/object-storage/data/k8s-prod-hangar-db
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /volume1/object-storage/meta/k8s-prod-hangar-db
+        target: /sources/object-storage/meta/k8s-prod-hangar-db
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /volume1/object-storage/data/visionect-re-archive
+        target: /sources/object-storage/data/visionect-re-archive
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /volume1/object-storage/meta/visionect-re-archive
+        target: /sources/object-storage/meta/visionect-re-archive
+        read_only: true
+        bind:
+          create_host_path: false
       - /volume1/docker/offsite-backup/cache:/app/cache
       - /volume1/docker/offsite-backup/logs:/app/logs
     tmpfs:

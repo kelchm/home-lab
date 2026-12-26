@@ -29,6 +29,11 @@ spec:
         enabled: true
         size: 30Gi
         storageClassName: longhorn
+        # 30-day log buffer; excluded from Longhorn and B2 off-site backups
+        # (docs/runbooks/longhorn-backup-restore.md, #2055).
+        extraLabels:
+          recurring-job.longhorn.io/source: enabled
+          recurring-job-group.longhorn.io/no-backup: enabled
       resources:
         requests:
           cpu: 100m
