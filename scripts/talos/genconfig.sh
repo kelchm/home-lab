@@ -144,10 +144,13 @@ if [[ "${WITH_KUBERNETES}" == true ]]; then
 fi
 
 expand_talenv_vars() {
-    local value="$1"
-    local var_name="" replacement=""
-    while [[ "${value}" =~ \$\{([A-Za-z0-9_]+)\} ]]; do
+    local rest="$1"
+    local out="" match="" prefix="" var_name="" replacement=""
+    while [[ "${rest}" =~ \$\{([A-Za-z0-9_]+)\} ]]; do
+        match="${BASH_REMATCH[0]}"
         var_name="${BASH_REMATCH[1]}"
+        prefix="${rest%%"${match}"*}"
+        rest="${rest#*"${match}"}"
         case "${var_name}" in
             talosVersion) replacement="${TALOS_VERSION}" ;;
             kubernetesVersion) replacement="${KUBERNETES_VERSION}" ;;
@@ -162,13 +165,27 @@ expand_talenv_vars() {
             echo "talenv.yaml is missing required value for \${${var_name}}" >&2
             return 1
         fi
-        value="${value//\$\{${var_name}\}/${replacement}}"
+        if [[ "${replacement}" == *"\${"* ]]; then
+            echo "talenv.yaml value for \${${var_name}} cannot contain template expressions" >&2
+            return 1
+        fi
+        out+="${prefix}${replacement}"
     done
-    if [[ "${value}" == *"\${"* ]]; then
-        echo "unexpanded template expression in installImage: ${value}" >&2
+    out+="${rest}"
+    if [[ "${out}" == *"\${"* ]]; then
+        echo "unexpanded template expression in installImage: ${out}" >&2
         return 1
     fi
-    printf '%s\n' "${value}"
+    printf '%s\n' "${out}"
+}
+
+validate_repo_path() {
+    local repo="$1"
+    if [[ -z "${repo}" || "${repo}" == /* || "${repo}" == */ || "${repo}" == *//* || "${repo}" == :* ]]; then
+        return 1
+    fi
+    local base="${repo##*/}"
+    [[ -n "${base}" && "${base}" != :* ]]
 }
 
 resolve_install_image() {
@@ -183,7 +200,7 @@ resolve_install_image() {
     if [[ "${expanded}" == *@* ]]; then
         repo_part="${expanded%@*}"
         digest_part="${expanded#*@}"
-        if [[ -z "${repo_part}" || -z "${digest_part}" || "${repo_part}" == :* ]]; then
+        if ! validate_repo_path "${repo_part}" || [[ -z "${digest_part}" ]]; then
             echo "malformed digest installer image: ${expanded}" >&2
             return 1
         fi
@@ -192,11 +209,15 @@ resolve_install_image() {
         if [[ "${last_seg}" == *:* ]]; then
             repo_part="${expanded%:*}"
             tag_part="${expanded##*:}"
-            if [[ -z "${repo_part}" || -z "${tag_part}" || "${repo_part}" == :* ]]; then
+            if ! validate_repo_path "${repo_part}" || [[ -z "${tag_part}" ]]; then
                 echo "malformed tagged installer image: ${expanded}" >&2
                 return 1
             fi
         else
+            if ! validate_repo_path "${expanded}"; then
+                echo "malformed installer image repository: ${expanded}" >&2
+                return 1
+            fi
             expanded="${expanded}:${TALOS_VERSION}"
         fi
     fi

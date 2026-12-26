@@ -210,6 +210,15 @@ reset_x86_fixture
 set_all_install_image "factory.talos.dev/installer:${talos_version}"
 expect_failure 'missing schematic ID' 'must include a 64-hex schematic ID matching talos/schematic.yaml'
 
+reset_x86_fixture
+rm -f "${TEST_DIR}/talos/schematic.yaml"
+expect_failure 'missing schematic.yaml for Factory installer' 'missing talos/schematic.yaml for Factory installer'
+
+reset_fixture
+yq -i '(.nodes[] | select(.hostname == "k8s-prod-spark-2")).installImage = "ghcr.io/kindlingai/talos-dgx-kernel/installer"' \
+    "${TEST_DIR}/talos/cluster.yaml"
+expect_failure 'bare Kindling repo receiving stock Talos tag' "UnattendedInstallConfig.installer.image version ${talos_version} does not match talenv.yaml"
+
 reset_fixture
 yq -i 'del((.nodes[] | select(.hostname == "k8s-prod-spark-2")).installImage)' "${TEST_DIR}/talos/cluster.yaml"
 expect_failure 'Spark worker missing Kindling override' 'Spark GPU worker must use ghcr.io/kindlingai/talos-dgx-kernel/installer'
@@ -218,9 +227,17 @@ reset_fixture
 yq -i 'del(.sparkTalosDigest)' "${TEST_DIR}/talos/talenv.yaml"
 expect_failure 'missing sparkTalosDigest template variable' "talenv.yaml is missing required value for \${sparkTalosDigest}"
 
+reset_fixture
+yq -i ".sparkTalosDigest = \"\${sparkTalosDigest}\"" "${TEST_DIR}/talos/talenv.yaml"
+expect_failure 'self-referential talenv template variable' 'cannot contain template expressions'
+
 reset_x86_fixture
 set_all_install_image ":${talos_version}"
 expect_failure 'malformed empty-repo installer image' 'malformed'
+
+reset_x86_fixture
+set_all_install_image "ghcr.io/:${talos_version}"
+expect_failure 'malformed empty-basename installer image' 'malformed'
 
 reset_fixture
 yq -i '.nodes[0].patches = "patches/k8s-prod-1/machine.yaml"' "${TEST_DIR}/talos/cluster.yaml"
@@ -416,7 +433,12 @@ ln -s "${TEST_DIR}/perm-targets/talosconfig" "${TEST_DIR}/perm-out/talosconfig"
     --node k8s-prod-1
 [[ -L "${TEST_DIR}/perm-out/talosconfig" ]] || { echo 'FAIL: genconfig.sh replaced talosconfig symlink' >&2; exit 1; }
 file_mode() {
-    stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1"
+    local mode=""
+    if mode="$(stat -c '%a' "$1" 2>/dev/null)"; then
+        printf '%s\n' "${mode}"
+    else
+        stat -f '%Lp' "$1"
+    fi
 }
 [[ "$(file_mode "${TEST_DIR}/perm-out/kubernetes-k8s-prod-1.yaml")" == "600" ]] \
     || { echo 'FAIL: rendered node config did not enforce mode 0600' >&2; exit 1; }

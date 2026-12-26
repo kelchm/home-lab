@@ -128,8 +128,22 @@ function check_install_image_version() {
     fi
     repo="${image%:*}"
     tag="${image##*:}"
+    # Custom Kindling DGX Spark builds must always carry a DGX open-64k tag
+    # within the same Talos minor, never a stock Talos tag.
+    expected_minor="${expected%.*}"
+    if [[ "${repo}" == "ghcr.io/kindlingai/talos-dgx-kernel/installer" ]]; then
+        if [[ "${tag}" =~ ^${expected_minor//./\\.}\.[0-9]+-dgx[0-9]+\.[0-9]+-open-64k$ ]]; then
+            return 0
+        fi
+        echo "${config##*/}: UnattendedInstallConfig.installer.image version ${tag} does not match talenv.yaml (${expected})" >&2
+        return 1
+    fi
     if [[ "${tag}" == "${expected}" ]]; then
-        if [[ -n "${SCHEMATIC_ID}" && ( "${repo}" == factory.talos.dev/installer || "${repo}" == factory.talos.dev/installer/* || "${repo}" == factory.talos.dev/metal-installer || "${repo}" == factory.talos.dev/metal-installer/* ) ]]; then
+        if [[ "${repo}" == factory.talos.dev/installer || "${repo}" == factory.talos.dev/installer/* || "${repo}" == factory.talos.dev/metal-installer || "${repo}" == factory.talos.dev/metal-installer/* ]]; then
+            if [[ -z "${SCHEMATIC_ID}" ]]; then
+                echo "${config##*/}: missing talos/schematic.yaml for Factory installer (${image})" >&2
+                return 1
+            fi
             if [[ "${repo}" =~ ^factory\.talos\.dev/(metal-)?installer/([0-9a-f]{64})$ ]]; then
                 img_schematic="${BASH_REMATCH[2]}"
                 if [[ "${img_schematic}" != "${SCHEMATIC_ID}" ]]; then
@@ -141,14 +155,6 @@ function check_install_image_version() {
                 return 1
             fi
         fi
-        return 0
-    fi
-    # Custom Kindling DGX Spark builds track their own patch cadence within the
-    # same Talos minor (e.g. v1.14.8-dgx1022.13-open-64k alongside v1.14.8 x86),
-    # while stock Factory nodes must match talenv.yaml exactly.
-    expected_minor="${expected%.*}"
-    if [[ "${repo}" == "ghcr.io/kindlingai/talos-dgx-kernel/installer" \
-        && "${tag}" =~ ^${expected_minor//./\\.}\.[0-9]+-dgx[0-9]+\.[0-9]+-open-64k$ ]]; then
         return 0
     fi
     echo "${config##*/}: UnattendedInstallConfig.installer.image version ${tag} does not match talenv.yaml (${expected})" >&2
