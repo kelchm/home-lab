@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+env:
+  KUBECONFORM_KUBERNETES_VERSION: "1.36.0"
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.number || github.ref }}
   # PR runs cover the complete PR diff; main runs validate every surface. In
@@ -54,6 +57,7 @@ jobs:
               - '.taskfiles/bootstrap/**'
               - 'Taskfile.yaml'
               - 'bootstrap/**'
+              - 'scripts/ci/fetch-kubeconform-schemas.sh'
             docs:
               - '.github/workflows/repository-validation.yaml'
               - '.mise.toml'
@@ -103,6 +107,7 @@ jobs:
               - 'scripts/ci/validate-cilium-policies.sh'
               - 'scripts/ci/test-validate-unsafe-sysctls.sh'
               - 'scripts/ci/validate-unsafe-sysctls.sh'
+              - 'scripts/ci/fetch-kubeconform-schemas.sh'
               - 'talos/patches/global/machine-kubelet.yaml'
             labels:
               - '.github/workflows/repository-validation.yaml'
@@ -114,6 +119,7 @@ jobs:
               - '.github/workflows/repository-validation.yaml'
               - '.mise.toml'
               - 'network/**'
+              - 'scripts/ci/fetch-kubeconform-schemas.sh'
             scripts:
               - '.github/workflows/repository-validation.yaml'
               - '.github/workflows/renovate-problems.yaml'
@@ -411,13 +417,25 @@ jobs:
             --local-sources GitRepository/flux-system/flux-system=. \
             --dry-run > /tmp/flux-render.yaml
 
+      - name: Restore kubeconform schemas cache
+        if: needs.pre-job.outputs.kubernetes_changed == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/kubeconform-schemas
+          key: kubeconform-schemas-v${{ env.KUBECONFORM_KUBERNETES_VERSION }}-standalone-strict-v1
+
+      - name: Ensure kubeconform schemas are present
+        if: needs.pre-job.outputs.kubernetes_changed == 'true'
+        run: scripts/ci/fetch-kubeconform-schemas.sh "${KUBECONFORM_KUBERNETES_VERSION}" "${RUNNER_TEMP}/kubeconform-schemas"
+
       - name: Validate rendered resources
         if: needs.pre-job.outputs.kubernetes_changed == 'true'
         run: >-
           kubeconform
           -strict
           -ignore-missing-schemas
-          -kubernetes-version 1.36.0
+          -kubernetes-version "${KUBECONFORM_KUBERNETES_VERSION}"
+          -schema-location "${RUNNER_TEMP}/kubeconform-schemas"
           -summary
           /tmp/flux-render.yaml
 
@@ -486,13 +504,25 @@ jobs:
           helmfile --file bootstrap/helmfile.d/00-crds.yaml template --quiet > /tmp/helmfile-render/crds.yaml
           helmfile --file bootstrap/helmfile.d/01-apps.yaml template --quiet > /tmp/helmfile-render/apps.yaml
 
+      - name: Restore kubeconform schemas cache
+        if: needs.pre-job.outputs.bootstrap_changed == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/kubeconform-schemas
+          key: kubeconform-schemas-v${{ env.KUBECONFORM_KUBERNETES_VERSION }}-standalone-strict-v1
+
+      - name: Ensure kubeconform schemas are present
+        if: needs.pre-job.outputs.bootstrap_changed == 'true'
+        run: scripts/ci/fetch-kubeconform-schemas.sh "${KUBECONFORM_KUBERNETES_VERSION}" "${RUNNER_TEMP}/kubeconform-schemas"
+
       - name: Validate rendered resources
         if: needs.pre-job.outputs.bootstrap_changed == 'true'
         run: >-
           kubeconform
           -strict
           -ignore-missing-schemas
-          -kubernetes-version 1.36.0
+          -kubernetes-version "${KUBECONFORM_KUBERNETES_VERSION}"
+          -schema-location "${RUNNER_TEMP}/kubeconform-schemas"
           -summary
           /tmp/helmfile-render/*.yaml
 
@@ -655,6 +685,10 @@ jobs:
         if: needs.pre-job.outputs.scripts_changed == 'true'
         run: scripts/ci/test-bootstrap-scripts.sh
 
+      - name: Test kubeconform schema fetch helper offline
+        if: needs.pre-job.outputs.scripts_changed == 'true'
+        run: scripts/ci/test-fetch-kubeconform-schemas.sh
+
       - name: Test healthchecks apply safety without credentials or network access
         if: needs.pre-job.outputs.scripts_changed == 'true'
         run: python3 scripts/ci/test-healthchecks.py
@@ -733,14 +767,28 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Restore kubeconform schemas cache
+        if: needs.pre-job.outputs.network_changed == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/kubeconform-schemas
+          key: kubeconform-schemas-v${{ env.KUBECONFORM_KUBERNETES_VERSION }}-standalone-strict-v1
+
+      - name: Ensure kubeconform schemas are present
+        if: needs.pre-job.outputs.network_changed == 'true'
+        run: scripts/ci/fetch-kubeconform-schemas.sh "${KUBECONFORM_KUBERNETES_VERSION}" "${RUNNER_TEMP}/kubeconform-schemas"
+
       - name: Validate synthetic test manifest
         if: needs.pre-job.outputs.network_changed == 'true'
         run: >-
           docker run --rm
+          --network none
           --volume "${GITHUB_WORKSPACE}:/workspace:ro"
+          --volume "${RUNNER_TEMP}/kubeconform-schemas:/schemas:ro"
           ghcr.io/yannh/kubeconform:v0.8.0-amd64@sha256:5103f6f5e89061728aad4ad5a250627dd0fc9b2a92eb876f3762677a4222f9e0
           -strict
-          -kubernetes-version 1.36.0
+          -kubernetes-version "${KUBECONFORM_KUBERNETES_VERSION}"
+          -schema-location /schemas
           -summary
           /workspace/network/unifi/bgp-test.yaml
 
