@@ -412,6 +412,7 @@ Sandbox-side pools (`admin-sandbox` 10.32.131.0/24, `services-sandbox` 10.32.141
 ```
 .1     traefik-services         Household apps without mature native auth via HTTPRoute.
 .30-.99 per-service IPs:
+  .30  lurker-bouncer           Lurker built-in IRC bouncer (irc.home.kelch.io, TCP/6697, externalTrafficPolicy: Local)
   .50  jellyfin                 Native auth, dedicated IP   (example, future)
   .51  nextcloud                Native auth, dedicated IP   (example, future)
   .52  home-assistant           Native auth, dedicated IP   (example, future)
@@ -511,6 +512,7 @@ grafana.home.kelch.io               10.32.130.1
 …etc                                10.32.130.1
 
 # Per-service household IPs (when allocated)
+irc.home.kelch.io                   10.32.140.30  (Lurker IRC bouncer, TCP/6697)
 jellyfin.home.kelch.io              10.32.140.50
 nextcloud.home.kelch.io             10.32.140.51
 

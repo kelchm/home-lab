@@ -1,8 +1,9 @@
 ---
 # Lurker: an always-on IRC client and bouncer with a web app.
 #
-# Private only: the household gateway serves it at home, and NetBird's
-# existing permit to that gateway serves it away. Accounts, networks and
+# Private only: the household gateway serves the web app at home and over
+# NetBird, while the built-in IRC bouncer listens on its own services-prod VIP
+# (irc.home.kelch.io:6697) for native IRC clients. Accounts, networks and
 # message history are in one SQLite database on the data volume.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -41,6 +42,13 @@ spec:
               LURKER_SECRET_KEY:
                 valueFrom:
                   secretKeyRef: { name: lurker-secret, key: SECRET_KEY }
+              # Built-in IRC bouncer (ZNC- and soju-compatible) with TLS
+              # terminated directly in the pod using the cert-manager Secret.
+              LURKER_BOUNCER_ENABLED: "true"
+              LURKER_BOUNCER_PORT: &bouncerPort 6697
+              LURKER_BOUNCER_PUBLIC_URL: ircs://irc.home.kelch.io:6697
+              LURKER_BOUNCER_TLS_CERT: /certs/tls.crt
+              LURKER_BOUNCER_TLS_KEY: /certs/tls.key
             probes:
               startup:
                 enabled: true
@@ -88,10 +96,26 @@ spec:
         seccompProfile: { type: RuntimeDefault }
     service:
       app:
+        forceRename: lurker
         controller: lurker
         ports:
           http:
             port: *port
+      bouncer:
+        controller: lurker
+        type: LoadBalancer
+        externalTrafficPolicy: Local
+        labels:
+          lb-pool: services-prod
+        annotations:
+          # Service records otherwise default to name.namespace.<zone>.
+          coredns.io/hostname: irc.home.kelch.io
+          lbipam.cilium.io/ips: "10.32.140.30"
+        ports:
+          ircs:
+            port: *bouncerPort
+            targetPort: *bouncerPort
+            protocol: TCP
     persistence:
       # In Longhorn's default backup group.
       data:
@@ -113,6 +137,12 @@ spec:
             subPath: exports
           - path: /app/data/tmp
             subPath: data-tmp
+      bouncer-tls:
+        type: secret
+        name: lurker-bouncer-tls
+        globalMounts:
+          - path: /certs
+            readOnly: true
     route:
       app:
         annotations:
