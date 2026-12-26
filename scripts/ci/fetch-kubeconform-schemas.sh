@@ -12,10 +12,14 @@ readonly DEFAULT_FETCH_ATTEMPTS=3
 readonly DEFAULT_RETRY_DELAY=5
 
 staging_dir=""
+verify_file=""
 
 function cleanup() {
     if [[ -n "${staging_dir}" ]]; then
         rm -rf "${staging_dir}"
+    fi
+    if [[ -n "${verify_file}" ]]; then
+        rm -f "${verify_file}"
     fi
 }
 
@@ -27,7 +31,51 @@ function usage() {
 
 function schemas_present() {
     local dir="$1"
-    [[ -f "${dir}/namespace-v1.json" && -f "${dir}/deployment-apps-v1.json" ]]
+    [[ -f "${dir}/namespace-v1.json" && ! -L "${dir}/namespace-v1.json" \
+        && -f "${dir}/deployment-apps-v1.json" && ! -L "${dir}/deployment-apps-v1.json" ]]
+}
+
+function directory_has_disallowed_entries() {
+    local dir="$1"
+    [[ -n "$(find "${dir}" -mindepth 1 ! -type f ! -type d)" ]]
+}
+
+function generate_manifest() {
+    local dir="$1"
+    local output_file="$2"
+
+    [[ -d "${dir}" && ! -L "${dir}" ]] || return 1
+    ! directory_has_disallowed_entries "${dir}" || return 1
+    schemas_present "${dir}" || return 1
+
+    local -a sha256_cmd
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256_cmd=(sha256sum)
+    elif command -v shasum >/dev/null 2>&1; then
+        sha256_cmd=(shasum -a 256)
+    else
+        echo "Neither sha256sum nor shasum is available." >&2
+        return 1
+    fi
+
+    (
+        cd "${dir}"
+        find . -type f -print0 | LC_ALL=C sort -z | xargs -0 "${sha256_cmd[@]}"
+    ) > "${output_file}"
+
+    [[ -s "${output_file}" ]]
+}
+
+function verify_cached_schemas() {
+    local target_dir="$1"
+    local manifest_file="$2"
+
+    [[ -d "${target_dir}" && ! -L "${target_dir}" ]] || return 1
+    [[ -f "${manifest_file}" && ! -L "${manifest_file}" && -s "${manifest_file}" ]] || return 1
+
+    verify_file="$(mktemp)"
+    generate_manifest "${target_dir}" "${verify_file}" || return 1
+    cmp -s "${manifest_file}" "${verify_file}"
 }
 
 function main() {
@@ -59,18 +107,23 @@ function main() {
         return 1
     fi
 
-    if [[ ! "${retry_delay}" =~ ^[0-9]+$ ]]; then
+    if [[ ! "${retry_delay}" =~ ^(0|[1-9][0-9]*)$ ]]; then
         echo "Invalid KUBECONFORM_SCHEMA_RETRY_DELAY: ${retry_delay}" >&2
         return 1
     fi
 
     local schema_subdir="v${version}-standalone-strict"
     local target_dir="${cache_dir}/${schema_subdir}"
+    local manifest_file="${cache_dir}/${schema_subdir}.sha256"
 
-    if schemas_present "${target_dir}"; then
+    if verify_cached_schemas "${target_dir}" "${manifest_file}"; then
         chmod a+rx "${cache_dir}"
         echo "Using cached kubeconform schemas for Kubernetes v${version} at ${target_dir}."
         return 0
+    fi
+
+    if [[ -e "${target_dir}" || -L "${target_dir}" || -e "${manifest_file}" || -L "${manifest_file}" ]]; then
+        echo "Cached kubeconform schemas for Kubernetes v${version} at ${target_dir} failed integrity check; re-fetching." >&2
     fi
 
     mkdir -p "${cache_dir}"
@@ -80,23 +133,48 @@ function main() {
     local attempt
     local repo_dir="${staging_dir}/repo"
     local log_file="${staging_dir}/git.log"
+    local staged_manifest="${staging_dir}/${schema_subdir}.sha256"
 
     for ((attempt = 1; attempt <= max_attempts; attempt++)); do
-        rm -rf "${repo_dir}" "${log_file}"
+        rm -rf "${repo_dir}" "${log_file}" "${staged_manifest}"
 
         if GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 --filter=blob:none --no-checkout \
                 "${repo_url}" "${repo_dir}" >"${log_file}" 2>&1 \
             && GIT_TERMINAL_PROMPT=0 git -C "${repo_dir}" sparse-checkout init --cone --sparse-index >>"${log_file}" 2>&1 \
             && GIT_TERMINAL_PROMPT=0 git -C "${repo_dir}" sparse-checkout set "${schema_subdir}" >>"${log_file}" 2>&1 \
             && GIT_TERMINAL_PROMPT=0 git -C "${repo_dir}" checkout --quiet >>"${log_file}" 2>&1; then
-            if ! schemas_present "${repo_dir}/${schema_subdir}"; then
-                echo "Schema directory ${schema_subdir} was not found or is incomplete in ${repo_url}." >&2
+            local staged_dir="${repo_dir}/${schema_subdir}"
+
+            if [[ ! -d "${staged_dir}" || -L "${staged_dir}" ]]; then
+                echo "Schema directory ${schema_subdir} was not found in ${repo_url}." >&2
                 return 1
             fi
 
-            chmod -R a+rX "${repo_dir}/${schema_subdir}"
-            rm -rf "${target_dir}"
-            mv "${repo_dir}/${schema_subdir}" "${target_dir}"
+            if directory_has_disallowed_entries "${staged_dir}"; then
+                echo "Schema directory ${schema_subdir} in ${repo_url} contains symlinks or non-regular files." >&2
+                return 1
+            fi
+
+            if ! schemas_present "${staged_dir}"; then
+                echo "Schema directory ${schema_subdir} in ${repo_url} is missing required core schemas." >&2
+                return 1
+            fi
+
+            if ! generate_manifest "${staged_dir}" "${staged_manifest}"; then
+                echo "Failed to generate SHA-256 manifest for ${schema_subdir}." >&2
+                return 1
+            fi
+
+            chmod -R a+rX "${staged_dir}"
+            chmod a+r "${staged_manifest}"
+
+            # Remove any stale manifest before replacing the schema directory and
+            # publish the new manifest last so an interrupted fetch never leaves
+            # a valid manifest over partial schema files.
+            rm -rf "${manifest_file}" "${target_dir}"
+            mv "${staged_dir}" "${target_dir}"
+            mv "${staged_manifest}" "${manifest_file}"
+
             echo "Fetched kubeconform schemas for Kubernetes v${version} to ${target_dir}."
             return 0
         fi

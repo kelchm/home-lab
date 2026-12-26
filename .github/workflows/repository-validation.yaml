@@ -422,7 +422,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/kubeconform-schemas
-          key: kubeconform-schemas-v${{ env.KUBECONFORM_KUBERNETES_VERSION }}-standalone-strict-v1
+          key: kubeconform-schemas-v${{ env.KUBECONFORM_KUBERNETES_VERSION }}-standalone-strict-v2
 
       - name: Ensure kubeconform schemas are present
         if: needs.pre-job.outputs.kubernetes_changed == 'true'
@@ -509,7 +509,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/kubeconform-schemas
-          key: kubeconform-schemas-v${{ env.KUBECONFORM_KUBERNETES_VERSION }}-standalone-strict-v1
+          key: kubeconform-schemas-v${{ env.KUBECONFORM_KUBERNETES_VERSION }}-standalone-strict-v2
 
       - name: Ensure kubeconform schemas are present
         if: needs.pre-job.outputs.bootstrap_changed == 'true'
@@ -772,7 +772,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/kubeconform-schemas
-          key: kubeconform-schemas-v${{ env.KUBECONFORM_KUBERNETES_VERSION }}-standalone-strict-v1
+          key: kubeconform-schemas-v${{ env.KUBECONFORM_KUBERNETES_VERSION }}-standalone-strict-v2
 
       - name: Ensure kubeconform schemas are present
         if: needs.pre-job.outputs.network_changed == 'true'
