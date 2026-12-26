@@ -196,6 +196,33 @@ run_cmd apply --node worker-1 --extra-flags '--mode=auto --dry-run' || fail "run
 grep -q -- 'apply-config --talosconfig=.* --nodes=10.32.30.14 --endpoints=10.32.30.11,10.32.30.12 .* --mode=auto --dry-run' "${fixtures}/talosctl.log" \
     || fail "run-command live worker apply did not route through control-plane endpoints"
 
+# Empty or whitespace --node must fail closed and never target the whole cluster.
+for bad_node_args in "--node=" "--node"; do
+    : >"${fixtures}/talosctl.log"
+    if [[ "${bad_node_args}" == "--node=" ]]; then
+        run_cmd reset --node= && fail "run-command reset --node= unexpectedly succeeded"
+    else
+        run_cmd reset --node "" && fail "run-command reset --node '' unexpectedly succeeded"
+    fi
+    [[ ! -s "${fixtures}/talosctl.log" ]] || fail "run-command reset with empty --node still invoked talosctl"
+done
+: >"${fixtures}/talosctl.log"
+run_cmd apply --node "   " && fail "run-command apply --node whitespace unexpectedly succeeded"
+[[ ! -s "${fixtures}/talosctl.log" ]] || fail "run-command apply with whitespace --node still invoked talosctl"
+
+# Cluster-wide reset must target workers before control-plane endpoints are torn down.
+run_cmd reset --extra-flags="--reboot" || fail "run-command reset failed"
+reset_order="$(awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^--nodes=/) { sub(/^--nodes=/, "", $i); printf "%s ", $i } }' "${fixtures}/talosctl.log")"
+[[ "${reset_order}" == "10.32.30.14 10.32.30.11 10.32.30.12 " ]] \
+    || fail "run-command reset did not reset workers before control planes (got: ${reset_order})"
+
+# Empty EXTRA_ARGS must work cleanly (including under macOS /bin/bash 3.2).
+: >"${fixtures}/talosctl.log"
+PATH="${fixtures}:${PATH}" TALOSCTL_LOG="${fixtures}/talosctl.log" \
+    TALOSCONFIG="${fixtures}/talos/clusterconfig/talosconfig" \
+    /bin/bash scripts/talos/run-command.sh --talos-dir "${fixtures}/talos" --out-dir "${fixtures}/talos/clusterconfig" bootstrap >/dev/null 2>&1 \
+    || fail "run-command bootstrap without extra flags failed under /bin/bash"
+
 FAIL_ON_NODE=10.32.30.12 run_cmd apply --extra-flags="--insecure" && fail "run-command hid node-2 failure"
 [[ "$(wc -l <"${fixtures}/talosctl.log" | tr -d ' ')" == "2" ]] || fail "run-command continued past failed node-2"
 

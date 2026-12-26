@@ -14,6 +14,13 @@ trap 'rm -rf "${TEST_DIR}"' EXIT
 
 "${SCRIPT_DIR}/validate-talos.sh" "${TALOS_DIR}"
 
+# Relative TALOS_DIR path must resolve cleanly before validate-talos.sh changes directories.
+(
+    cd "${SCRIPT_DIR}/../.."
+    scripts/ci/validate-talos.sh talos >/dev/null
+)
+echo 'ok: validate-talos.sh accepts a relative talos directory path'
+
 function reset_fixture() {
     rm -rf "${TEST_DIR}/talos"
     mkdir "${TEST_DIR}/talos"
@@ -195,6 +202,34 @@ wrong_schematic="$(printf '0%.0s' {1..64})"
 set_all_install_image "factory.talos.dev/installer/${wrong_schematic}:${talos_version}"
 expect_failure 'schematic ID mismatch' 'does not match talos/schematic.yaml'
 
+reset_x86_fixture
+set_all_install_image "factory.talos.dev/installer/deadbeef:${talos_version}"
+expect_failure 'truncated schematic ID' 'must include a 64-hex schematic ID matching talos/schematic.yaml'
+
+reset_x86_fixture
+set_all_install_image "factory.talos.dev/installer:${talos_version}"
+expect_failure 'missing schematic ID' 'must include a 64-hex schematic ID matching talos/schematic.yaml'
+
+reset_fixture
+yq -i 'del((.nodes[] | select(.hostname == "k8s-prod-spark-2")).installImage)' "${TEST_DIR}/talos/cluster.yaml"
+expect_failure 'Spark worker missing Kindling override' 'Spark GPU worker must use ghcr.io/kindlingai/talos-dgx-kernel/installer'
+
+reset_fixture
+yq -i 'del(.sparkTalosDigest)' "${TEST_DIR}/talos/talenv.yaml"
+expect_failure 'missing sparkTalosDigest template variable' "talenv.yaml is missing required value for \${sparkTalosDigest}"
+
+reset_x86_fixture
+set_all_install_image ":${talos_version}"
+expect_failure 'malformed empty-repo installer image' 'malformed'
+
+reset_fixture
+yq -i '.nodes[0].patches = "patches/k8s-prod-1/machine.yaml"' "${TEST_DIR}/talos/cluster.yaml"
+expect_failure 'scalar node patches list' 'must be a YAML sequence of non-empty strings'
+
+reset_fixture
+yq -i '.patches = "patches/global/machine-files.yaml"' "${TEST_DIR}/talos/cluster.yaml"
+expect_failure 'scalar global patches list' 'must be a YAML sequence of non-empty strings'
+
 reset_fixture
 yq -i '(select(.kind == "KubeletConfig") | .image) = "ghcr.io/siderolabs/kubelet:v1.36.1"' "${TEST_DIR}/talos/patches/global/machine-kubelet.yaml"
 expect_failure 'kubelet version drift' 'KubeletConfig.image version v1.36.1 does not match talenv.yaml'
@@ -344,3 +379,84 @@ if [[ -n "$(yq 'select(.kind == "KubeletConfig" or .kind == "KubeClusterConfig" 
     exit 1
 fi
 echo 'ok: standalone --with-kubernetes=false host config renders and validates cleanly'
+
+# --- Secret isolation, permissions, invalid --with-kubernetes=false, Bash 3.2 -
+reset_fixture
+talosctl gen secrets --output-file "${TEST_DIR}/sec-test.yaml" >/dev/null
+
+# Empty --secret-file must fail closed and never fall back to talsecret.sops.yaml.
+for flag in "--secret-file=" "--secret-file"; do
+    if [[ "${flag}" == "--secret-file=" ]]; then
+        if "${SCRIPT_DIR}/../talos/genconfig.sh" --talos-dir "${TEST_DIR}/talos" --out-dir "${TEST_DIR}/empty-sec-out" --secret-file= > "${TEST_DIR}/output.log" 2>&1; then
+            echo 'FAIL: genconfig.sh --secret-file= unexpectedly succeeded' >&2
+            exit 1
+        fi
+    else
+        if "${SCRIPT_DIR}/../talos/genconfig.sh" --talos-dir "${TEST_DIR}/talos" --out-dir "${TEST_DIR}/empty-sec-out" --secret-file "" > "${TEST_DIR}/output.log" 2>&1; then
+            echo 'FAIL: genconfig.sh --secret-file "" unexpectedly succeeded' >&2
+            exit 1
+        fi
+    fi
+    grep -Fq -- '--secret-file requires a non-empty file path' "${TEST_DIR}/output.log" \
+        || { cat "${TEST_DIR}/output.log" >&2; echo 'FAIL: empty --secret-file failed for unexpected reason' >&2; exit 1; }
+done
+echo 'ok: empty --secret-file fails closed without touching SOPS'
+
+# Pre-existing permissive output files and symlink targets are tightened to 0600 without replacing symlinks.
+mkdir -p "${TEST_DIR}/perm-out" "${TEST_DIR}/perm-targets"
+printf 'stale\n' > "${TEST_DIR}/perm-out/kubernetes-k8s-prod-1.yaml"
+chmod 0644 "${TEST_DIR}/perm-out/kubernetes-k8s-prod-1.yaml"
+printf 'stale\n' > "${TEST_DIR}/perm-targets/talosconfig"
+chmod 0644 "${TEST_DIR}/perm-targets/talosconfig"
+ln -s "${TEST_DIR}/perm-targets/talosconfig" "${TEST_DIR}/perm-out/talosconfig"
+"${SCRIPT_DIR}/../talos/genconfig.sh" \
+    --talos-dir "${TEST_DIR}/talos" \
+    --out-dir "${TEST_DIR}/perm-out" \
+    --secret-file "${TEST_DIR}/sec-test.yaml" \
+    --node k8s-prod-1
+[[ -L "${TEST_DIR}/perm-out/talosconfig" ]] || { echo 'FAIL: genconfig.sh replaced talosconfig symlink' >&2; exit 1; }
+file_mode() {
+    stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1"
+}
+[[ "$(file_mode "${TEST_DIR}/perm-out/kubernetes-k8s-prod-1.yaml")" == "600" ]] \
+    || { echo 'FAIL: rendered node config did not enforce mode 0600' >&2; exit 1; }
+[[ "$(file_mode "${TEST_DIR}/perm-targets/talosconfig")" == "600" ]] \
+    || { echo 'FAIL: talosconfig symlink target did not enforce mode 0600' >&2; exit 1; }
+echo 'ok: genconfig.sh enforces mode 0600 on existing files and symlink targets'
+
+# Incompatible --with-kubernetes=false override on a Kubernetes inventory must fail validation and publish nothing.
+rm -rf "${TEST_DIR}/bad-nok8s-out"
+if "${SCRIPT_DIR}/../talos/genconfig.sh" \
+    --talos-dir "${TEST_DIR}/talos" \
+    --out-dir "${TEST_DIR}/bad-nok8s-out" \
+    --secret-file "${TEST_DIR}/sec-test.yaml" \
+    --with-kubernetes=false > "${TEST_DIR}/output.log" 2>&1; then
+    echo 'FAIL: --with-kubernetes=false with Kubernetes patches unexpectedly succeeded' >&2
+    exit 1
+fi
+grep -Fq 'rendered config failed validation' "${TEST_DIR}/output.log" \
+    || { cat "${TEST_DIR}/output.log" >&2; echo 'FAIL: incompatible --with-kubernetes=false failed for unexpected reason' >&2; exit 1; }
+[[ ! -e "${TEST_DIR}/bad-nok8s-out" ]] \
+    || { echo 'FAIL: failed genconfig.sh still created output directory' >&2; exit 1; }
+echo 'ok: incompatible --with-kubernetes=false fails validation and writes no output files'
+
+# Patchless standalone inventory must work cleanly even under macOS /bin/bash (3.2).
+rm -rf "${TEST_DIR}/patchless" "${TEST_DIR}/patchless-out"
+mkdir -p "${TEST_DIR}/patchless"
+cat > "${TEST_DIR}/patchless/talenv.yaml" <<'YAML'
+talosVersion: v1.15.0
+YAML
+cat > "${TEST_DIR}/patchless/cluster.yaml" <<'YAML'
+clusterName: bare-lab
+withKubernetes: false
+nodes:
+  - hostname: "bare-1"
+    ipAddress: "10.32.31.21"
+    controlPlane: true
+YAML
+/bin/bash "${SCRIPT_DIR}/../talos/genconfig.sh" \
+    --talos-dir "${TEST_DIR}/patchless" \
+    --out-dir "${TEST_DIR}/patchless-out" \
+    --secret-file "${TEST_DIR}/standalone-secrets.yaml"
+talosctl validate --config "${TEST_DIR}/patchless-out/bare-lab-bare-1.yaml" --mode metal >/dev/null
+echo 'ok: patchless standalone inventory renders cleanly under /bin/bash'

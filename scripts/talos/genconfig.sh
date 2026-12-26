@@ -11,14 +11,18 @@ EOF
     exit 2
 }
 
-readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-readonly ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+readonly SCRIPT_DIR ROOT_DIR
 
 TALOS_DIR="${ROOT_DIR}/talos"
 OUT_DIR=""
 SECRET_FILE=""
+SECRET_FILE_SET=0
 FILTER_NODE=""
+NODE_FLAG_SET=0
 WITH_KUBERNETES_OVERRIDE=""
+WITH_KUBERNETES_SET=0
 
 while (( $# > 0 )); do
     case "$1" in
@@ -43,28 +47,34 @@ while (( $# > 0 )); do
         --secret-file)
             (( $# >= 2 )) || usage
             SECRET_FILE="$2"
+            SECRET_FILE_SET=1
             shift 2
             ;;
         --secret-file=*)
             SECRET_FILE="${1#*=}"
+            SECRET_FILE_SET=1
             shift
             ;;
         --node)
             (( $# >= 2 )) || usage
             FILTER_NODE="$2"
+            NODE_FLAG_SET=1
             shift 2
             ;;
         --node=*)
             FILTER_NODE="${1#*=}"
+            NODE_FLAG_SET=1
             shift
             ;;
         --with-kubernetes)
             (( $# >= 2 )) || usage
             WITH_KUBERNETES_OVERRIDE="$2"
+            WITH_KUBERNETES_SET=1
             shift 2
             ;;
         --with-kubernetes=*)
             WITH_KUBERNETES_OVERRIDE="${1#*=}"
+            WITH_KUBERNETES_SET=1
             shift
             ;;
         -h|--help)
@@ -77,6 +87,23 @@ while (( $# > 0 )); do
     esac
 done
 
+if (( SECRET_FILE_SET )) && [[ -z "${SECRET_FILE//[[:space:]]/}" ]]; then
+    echo "--secret-file requires a non-empty file path" >&2
+    exit 2
+fi
+if (( NODE_FLAG_SET )) && [[ -z "${FILTER_NODE//[[:space:]]/}" ]]; then
+    echo "--node requires a non-empty node name or IP" >&2
+    exit 2
+fi
+if (( WITH_KUBERNETES_SET )) && [[ -z "${WITH_KUBERNETES_OVERRIDE//[[:space:]]/}" ]]; then
+    echo "--with-kubernetes requires true or false" >&2
+    exit 2
+fi
+if [[ -z "${TALOS_DIR//[[:space:]]/}" ]]; then
+    echo "--talos-dir requires a non-empty directory path" >&2
+    exit 2
+fi
+
 TALOS_DIR="$(cd "${TALOS_DIR}" && pwd)"
 if [[ -z "${OUT_DIR}" ]]; then
     OUT_DIR="${TALOS_DIR}/clusterconfig"
@@ -85,7 +112,7 @@ fi
 for bin in talosctl yq jq; do
     command -v "$bin" >/dev/null 2>&1 || { echo "missing required tool: $bin" >&2; exit 1; }
 done
-if [[ -z "${SECRET_FILE}" ]]; then
+if (( ! SECRET_FILE_SET )); then
     command -v sops >/dev/null 2>&1 || { echo "missing required tool: sops" >&2; exit 1; }
 fi
 
@@ -98,7 +125,7 @@ CLUSTER_NAME="$(yq --exit-status '.clusterName' "${CLUSTER_FILE}")"
 ENDPOINT="$(yq '.endpoint // ""' "${CLUSTER_FILE}")"
 DEFAULT_INSTALL_IMAGE_RAW="$(yq '.defaultInstallImage // ""' "${CLUSTER_FILE}")"
 WITH_KUBERNETES="$(yq 'if has("withKubernetes") then .withKubernetes else true end' "${CLUSTER_FILE}")"
-if [[ -n "${WITH_KUBERNETES_OVERRIDE}" ]]; then
+if (( WITH_KUBERNETES_SET )); then
     WITH_KUBERNETES="${WITH_KUBERNETES_OVERRIDE}"
 fi
 case "${WITH_KUBERNETES}" in
@@ -118,7 +145,7 @@ fi
 
 expand_talenv_vars() {
     local value="$1"
-    local var_name replacement
+    local var_name="" replacement=""
     while [[ "${value}" =~ \$\{([A-Za-z0-9_]+)\} ]]; do
         var_name="${BASH_REMATCH[1]}"
         case "${var_name}" in
@@ -137,18 +164,45 @@ expand_talenv_vars() {
         fi
         value="${value//\$\{${var_name}\}/${replacement}}"
     done
+    if [[ "${value}" == *"\${"* ]]; then
+        echo "unexpanded template expression in installImage: ${value}" >&2
+        return 1
+    fi
     printf '%s\n' "${value}"
 }
 
 resolve_install_image() {
-    local raw="$1" expanded last_seg
+    local raw="$1"
+    local expanded="" last_seg="" repo_part="" digest_part="" tag_part=""
     [[ -n "${raw}" ]] || { printf '\n'; return 0; }
-    expanded="$(expand_talenv_vars "${raw}")"
-    if [[ "${expanded}" != *@* ]]; then
+    expanded="$(expand_talenv_vars "${raw}")" || return 1
+    if [[ -z "${expanded}" || "${expanded}" =~ [[:space:]] ]]; then
+        echo "invalid installer image: ${raw}" >&2
+        return 1
+    fi
+    if [[ "${expanded}" == *@* ]]; then
+        repo_part="${expanded%@*}"
+        digest_part="${expanded#*@}"
+        if [[ -z "${repo_part}" || -z "${digest_part}" || "${repo_part}" == :* ]]; then
+            echo "malformed digest installer image: ${expanded}" >&2
+            return 1
+        fi
+    else
         last_seg="${expanded##*/}"
-        if [[ "${last_seg}" != *:* ]]; then
+        if [[ "${last_seg}" == *:* ]]; then
+            repo_part="${expanded%:*}"
+            tag_part="${expanded##*:}"
+            if [[ -z "${repo_part}" || -z "${tag_part}" || "${repo_part}" == :* ]]; then
+                echo "malformed tagged installer image: ${expanded}" >&2
+                return 1
+            fi
+        else
             expanded="${expanded}:${TALOS_VERSION}"
         fi
+    fi
+    if [[ "${expanded}" == :* || "${expanded}" == @* ]]; then
+        echo "malformed installer image: ${expanded}" >&2
+        return 1
     fi
     printf '%s\n' "${expanded}"
 }
@@ -162,28 +216,66 @@ resolve_patch_path() {
     fi
 }
 
-DEFAULT_INSTALL_IMAGE="$(resolve_install_image "${DEFAULT_INSTALL_IMAGE_RAW}")"
+# Validate that a YAML field is absent/null or a sequence of non-empty strings,
+# and print one item per line. Propagates yq errors cleanly.
+read_yaml_string_list() {
+    local expr="$1" label="$2"
+    local ok=""
+    ok="$(yq -r "((${expr}) == null) or (((${expr}) | tag) == \"!!seq\" and ((${expr}) | all_c(tag == \"!!str\" and length > 0)))" "${CLUSTER_FILE}")" || return 1
+    if [[ "${ok}" != "true" ]]; then
+        echo "cluster.yaml: ${label} must be a YAML sequence of non-empty strings" >&2
+        return 1
+    fi
+    yq -r "((${expr}) // [])[]" "${CLUSTER_FILE}"
+}
+
+write_private_file() {
+    local src="$1" dest="$2"
+    if [[ -e "${dest}" ]]; then
+        chmod 0600 "${dest}"
+    else
+        (umask 077 && : > "${dest}")
+        chmod 0600 "${dest}"
+    fi
+    cat "${src}" > "${dest}"
+}
+
+DEFAULT_INSTALL_IMAGE="$(resolve_install_image "${DEFAULT_INSTALL_IMAGE_RAW}")" || exit 1
 
 ADDITIONAL_SANS=()
-while IFS= read -r san; do
-    [[ -n "${san}" ]] && ADDITIONAL_SANS+=("${san}")
-done < <(yq -r '(.additionalSANs // [])[]' "${CLUSTER_FILE}")
+raw_sans="$(read_yaml_string_list '.additionalSANs' 'additionalSANs')" || exit 1
+if [[ -n "${raw_sans}" ]]; then
+    while IFS= read -r san; do
+        [[ -n "${san}" ]] && ADDITIONAL_SANS+=("${san}")
+    done <<<"${raw_sans}"
+fi
 
 GLOBAL_PATCHES=()
-while IFS= read -r p; do
-    [[ -n "${p}" ]] && GLOBAL_PATCHES+=("$(resolve_patch_path "${p}")")
-done < <(yq -r '(.patches // [])[]' "${CLUSTER_FILE}")
+raw_global_patches="$(read_yaml_string_list '.patches' 'patches')" || exit 1
+if [[ -n "${raw_global_patches}" ]]; then
+    while IFS= read -r p; do
+        [[ -n "${p}" ]] && GLOBAL_PATCHES+=("$(resolve_patch_path "${p}")")
+    done <<<"${raw_global_patches}"
+fi
 
 CP_PATCHES=()
-while IFS= read -r p; do
-    [[ -n "${p}" ]] && CP_PATCHES+=("$(resolve_patch_path "${p}")")
-done < <(yq -r '(.controlPlane.patches // [])[]' "${CLUSTER_FILE}")
+raw_cp_patches="$(read_yaml_string_list '.controlPlane.patches' 'controlPlane.patches')" || exit 1
+if [[ -n "${raw_cp_patches}" ]]; then
+    while IFS= read -r p; do
+        [[ -n "${p}" ]] && CP_PATCHES+=("$(resolve_patch_path "${p}")")
+    done <<<"${raw_cp_patches}"
+fi
 
 WORKER_PATCHES=()
-while IFS= read -r p; do
-    [[ -n "${p}" ]] && WORKER_PATCHES+=("$(resolve_patch_path "${p}")")
-done < <(yq -r '(.worker.patches // [])[]' "${CLUSTER_FILE}")
+raw_worker_patches="$(read_yaml_string_list '.worker.patches' 'worker.patches')" || exit 1
+if [[ -n "${raw_worker_patches}" ]]; then
+    while IFS= read -r p; do
+        [[ -n "${p}" ]] && WORKER_PATCHES+=("$(resolve_patch_path "${p}")")
+    done <<<"${raw_worker_patches}"
+fi
 
+nodes_is_seq="$(yq -r '(.nodes | tag) == "!!seq"' "${CLUSTER_FILE}")" || exit 1
+[[ "${nodes_is_seq}" == "true" ]] || { echo "cluster.yaml: nodes must be a YAML sequence" >&2; exit 1; }
 NODE_COUNT="$(yq --exit-status '.nodes | length' "${CLUSTER_FILE}")"
 (( NODE_COUNT > 0 )) || { echo "cluster.yaml defines no nodes" >&2; exit 1; }
 
@@ -192,7 +284,7 @@ TMP_DIR="$(mktemp -d)"
 readonly TMP_DIR
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
-if [[ -n "${SECRET_FILE}" ]]; then
+if (( SECRET_FILE_SET )); then
     [[ -r "${SECRET_FILE}" ]] || { echo "cannot read secret file: ${SECRET_FILE}" >&2; exit 1; }
     RESOLVED_SECRET_FILE="${SECRET_FILE}"
 else
@@ -229,11 +321,11 @@ if ! gen_out="$(talosctl "${gen_args[@]}" 2>&1)"; then
     exit 1
 fi
 
-mkdir -p "${OUT_DIR}"
-
 ALL_IPS=()
 CP_IPS=()
+STAGED_HOSTS=()
 MATCHED_NODES=0
+mkdir -p "${TMP_DIR}/staged"
 
 for (( idx = 0; idx < NODE_COUNT; idx++ )); do
     node_host="$(IDX="${idx}" yq -r '.nodes[env(IDX)].hostname // ""' "${CLUSTER_FILE}")"
@@ -249,7 +341,7 @@ for (( idx = 0; idx < NODE_COUNT; idx++ )); do
     ALL_IPS+=("${node_ip}")
     [[ "${node_cp}" == true ]] && CP_IPS+=("${node_ip}")
 
-    if [[ -n "${FILTER_NODE}" && "${FILTER_NODE}" != "${node_host}" && "${FILTER_NODE}" != "${node_ip}" ]]; then
+    if (( NODE_FLAG_SET )) && [[ "${FILTER_NODE}" != "${node_host}" && "${FILTER_NODE}" != "${node_ip}" ]]; then
         continue
     fi
     MATCHED_NODES=$(( MATCHED_NODES + 1 ))
@@ -262,7 +354,7 @@ for (( idx = 0; idx < NODE_COUNT; idx++ )); do
 
     patch_args=()
     if [[ -n "${node_install_raw}" ]]; then
-        node_install_image="$(resolve_install_image "${node_install_raw}")"
+        node_install_image="$(resolve_install_image "${node_install_raw}")" || exit 1
         install_patch="${TMP_DIR}/install-image-${idx}.yaml"
         cat > "${install_patch}" <<EOF
 apiVersion: v1alpha1
@@ -286,31 +378,40 @@ EOF
             node_patches+=("${WORKER_PATCHES[@]}")
         fi
     fi
-    while IFS= read -r p; do
-        [[ -n "${p}" ]] && node_patches+=("$(resolve_patch_path "${p}")")
-    done < <(IDX="${idx}" yq -r '(.nodes[env(IDX)].patches // [])[]' "${CLUSTER_FILE}")
 
-    for patch_file in "${node_patches[@]}"; do
+    raw_node_patches="$(IDX="${idx}" read_yaml_string_list '.nodes[env(IDX)].patches' "nodes[${idx}].patches (${node_host})")" || exit 1
+    if [[ -n "${raw_node_patches}" ]]; then
+        while IFS= read -r p; do
+            [[ -n "${p}" ]] && node_patches+=("$(resolve_patch_path "${p}")")
+        done <<<"${raw_node_patches}"
+    fi
+
+    for patch_file in ${node_patches[@]+"${node_patches[@]}"}; do
         [[ -r "${patch_file}" ]] || { echo "missing patch file for ${node_host}: ${patch_file}" >&2; exit 1; }
         patch_args+=(--patch "@${patch_file}")
     done
 
-    rendered="${TMP_DIR}/rendered-${node_host}.yaml"
+    staged="${TMP_DIR}/staged/${CLUSTER_NAME}-${node_host}.yaml"
     if (( ${#patch_args[@]} > 0 )); then
-        talosctl machineconfig patch "${base_config}" "${patch_args[@]}" --output "${rendered}"
+        talosctl machineconfig patch "${base_config}" "${patch_args[@]}" --output "${staged}"
     else
-        cp "${base_config}" "${rendered}"
+        cp "${base_config}" "${staged}"
     fi
 
     if [[ "${WITH_KUBERNETES}" == true && "${node_cp}" == true ]]; then
-        "${SCRIPT_DIR}/preserve-encryption.sh" "${rendered}"
+        "${SCRIPT_DIR}/preserve-encryption.sh" "${staged}"
     fi
 
-    dest="${OUT_DIR}/${CLUSTER_NAME}-${node_host}.yaml"
-    cat "${rendered}" > "${dest}"
+    if ! val_out="$(talosctl validate --config "${staged}" --mode metal 2>&1)"; then
+        echo "rendered config failed validation for ${node_host}:" >&2
+        printf '%s\n' "${val_out}" >&2
+        exit 1
+    fi
+
+    STAGED_HOSTS+=("${node_host}")
 done
 
-if [[ -n "${FILTER_NODE}" ]] && (( MATCHED_NODES == 0 )); then
+if (( NODE_FLAG_SET )) && (( MATCHED_NODES == 0 )); then
     echo "unknown Talos node in ${CLUSTER_FILE}: ${FILTER_NODE}" >&2
     exit 1
 fi
@@ -321,4 +422,9 @@ else
     talosctl --talosconfig "${TMP_DIR}/base/talosconfig" config endpoint "${ALL_IPS[@]}" >/dev/null
 fi
 talosctl --talosconfig "${TMP_DIR}/base/talosconfig" config node "${ALL_IPS[@]}" >/dev/null
-cat "${TMP_DIR}/base/talosconfig" > "${OUT_DIR}/talosconfig"
+
+mkdir -p "${OUT_DIR}"
+for node_host in ${STAGED_HOSTS[@]+"${STAGED_HOSTS[@]}"}; do
+    write_private_file "${TMP_DIR}/staged/${CLUSTER_NAME}-${node_host}.yaml" "${OUT_DIR}/${CLUSTER_NAME}-${node_host}.yaml"
+done
+write_private_file "${TMP_DIR}/base/talosconfig" "${OUT_DIR}/talosconfig"

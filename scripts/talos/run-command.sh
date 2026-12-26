@@ -16,8 +16,9 @@ EOF
     exit 2
 }
 
-readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-readonly ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+readonly SCRIPT_DIR ROOT_DIR
 # shellcheck source=../../.agents/skills/talos-rollout/scripts/nodes.sh
 source "${ROOT_DIR}/.agents/skills/talos-rollout/scripts/nodes.sh"
 
@@ -26,6 +27,7 @@ TALOS_DIR="${ROOT_DIR}/talos"
 OUT_DIR=""
 SUBCOMMAND=""
 FILTER_NODE=""
+NODE_FLAG_SET=0
 EXTRA_ARGS=()
 
 # Split a shell-quoted flag string into EXTRA_ARGS without eval or subshells.
@@ -122,10 +124,12 @@ while (( $# > 0 )); do
         --node)
             (( $# >= 2 )) || usage
             FILTER_NODE="$2"
+            NODE_FLAG_SET=1
             shift 2
             ;;
         --node=*)
             FILTER_NODE="${1#*=}"
+            NODE_FLAG_SET=1
             shift
             ;;
         --extra-flags)
@@ -161,6 +165,14 @@ while (( $# > 0 )); do
 done
 
 [[ -n "${SUBCOMMAND}" ]] || usage
+if (( NODE_FLAG_SET )) && [[ -z "${FILTER_NODE//[[:space:]]/}" ]]; then
+    echo "--node requires a non-empty node name or IP" >&2
+    exit 2
+fi
+if [[ -z "${TALOS_DIR//[[:space:]]/}" ]]; then
+    echo "--talos-dir requires a non-empty directory path" >&2
+    exit 2
+fi
 
 for bin in talosctl yq; do
     command -v "$bin" >/dev/null 2>&1 || { echo "missing required tool: $bin" >&2; exit 1; }
@@ -180,12 +192,13 @@ ALL_HOSTS=()
 ALL_IPS=()
 ALL_CPS=()
 CP_IPS=()
+node_rows="$(TALOS_CONFIG_FILE="${CLUSTER_FILE}" list_cluster_nodes "${ROOT_DIR}")" || exit 1
 while IFS=$'\t' read -r host ip cp; do
     ALL_HOSTS+=("${host}")
     ALL_IPS+=("${ip}")
     ALL_CPS+=("${cp}")
     [[ "${cp}" == true ]] && CP_IPS+=("${ip}")
-done < <(TALOS_CONFIG_FILE="${CLUSTER_FILE}" list_cluster_nodes "${ROOT_DIR}")
+done <<<"${node_rows}"
 
 (( ${#ALL_HOSTS[@]} > 0 )) || { echo "no nodes defined in ${CLUSTER_FILE}" >&2; exit 1; }
 
@@ -198,7 +211,7 @@ TARGET_HOSTS=()
 TARGET_IPS=()
 TARGET_CPS=()
 
-if [[ -n "${FILTER_NODE}" ]]; then
+if (( NODE_FLAG_SET )); then
     for i in "${!ALL_HOSTS[@]}"; do
         if [[ "${FILTER_NODE}" == "${ALL_HOSTS[$i]}" || "${FILTER_NODE}" == "${ALL_IPS[$i]}" ]]; then
             TARGET_HOSTS+=("${ALL_HOSTS[$i]}")
@@ -213,10 +226,27 @@ if [[ -n "${FILTER_NODE}" ]]; then
     fi
 else
     case "${SUBCOMMAND}" in
-        apply|reset)
+        apply)
             TARGET_HOSTS=("${ALL_HOSTS[@]}")
             TARGET_IPS=("${ALL_IPS[@]}")
             TARGET_CPS=("${ALL_CPS[@]}")
+            ;;
+        reset)
+            # Reset workers first while control-plane apid endpoints are still up.
+            for i in "${!ALL_HOSTS[@]}"; do
+                if [[ "${ALL_CPS[$i]}" != true ]]; then
+                    TARGET_HOSTS+=("${ALL_HOSTS[$i]}")
+                    TARGET_IPS+=("${ALL_IPS[$i]}")
+                    TARGET_CPS+=("${ALL_CPS[$i]}")
+                fi
+            done
+            for i in "${!ALL_HOSTS[@]}"; do
+                if [[ "${ALL_CPS[$i]}" == true ]]; then
+                    TARGET_HOSTS+=("${ALL_HOSTS[$i]}")
+                    TARGET_IPS+=("${ALL_IPS[$i]}")
+                    TARGET_CPS+=("${ALL_CPS[$i]}")
+                fi
+            done
             ;;
         bootstrap|kubeconfig|upgrade-k8s)
             if (( ${#CP_IPS[@]} == 0 )); then
@@ -236,7 +266,7 @@ else
 fi
 
 INSECURE=0
-for arg in "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}"; do
+for arg in ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}; do
     if [[ "${arg}" == "--insecure" || "${arg}" == "--insecure=true" || "${arg}" == "-i" ]]; then
         INSECURE=1
         break
@@ -245,7 +275,7 @@ done
 
 # Fail fast on missing files before running any command or entering --retry.
 if [[ "${SUBCOMMAND}" == "apply" ]]; then
-    for host in "${TARGET_HOSTS[@]}"; do
+    for host in ${TARGET_HOSTS[@]+"${TARGET_HOSTS[@]}"}; do
         cfg="${OUT_DIR}/${CLUSTER_NAME}-${host}.yaml"
         [[ -r "${cfg}" ]] || { echo "missing rendered config for ${host}: ${cfg}" >&2; exit 1; }
     done
@@ -277,15 +307,15 @@ run_once() {
                         --nodes="${ip}" \
                         --endpoints="${ip}" \
                         --file="${cfg}" \
-                        "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" || return $?
+                        ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} || return $?
                 else
-                    ep="$(endpoint_for_node "${ip}" "${cp}")"
+                    ep="$(endpoint_for_node "${ip}" "${cp}")" || return $?
                     talosctl apply-config \
                         --talosconfig="${TALOSCONFIG_PATH}" \
                         --nodes="${ip}" \
                         --endpoints="${ep}" \
                         --file="${cfg}" \
-                        "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" || return $?
+                        ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} || return $?
                 fi
             done
             ;;
@@ -295,7 +325,7 @@ run_once() {
                 --talosconfig="${TALOSCONFIG_PATH}" \
                 --nodes="${ip}" \
                 --endpoints="${ip}" \
-                "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" || return $?
+                ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} || return $?
             ;;
         kubeconfig)
             ip="${TARGET_IPS[0]}"
@@ -303,7 +333,7 @@ run_once() {
                 --talosconfig="${TALOSCONFIG_PATH}" \
                 --nodes="${ip}" \
                 --endpoints="${ip}" \
-                "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" || return $?
+                ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} || return $?
             ;;
         upgrade-k8s)
             ip="${TARGET_IPS[0]}"
@@ -311,18 +341,18 @@ run_once() {
                 --talosconfig="${TALOSCONFIG_PATH}" \
                 --nodes="${ip}" \
                 --endpoints="${ip}" \
-                "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" || return $?
+                ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} || return $?
             ;;
         reset)
             for i in "${!TARGET_HOSTS[@]}"; do
                 ip="${TARGET_IPS[$i]}"
                 cp="${TARGET_CPS[$i]}"
-                ep="$(endpoint_for_node "${ip}" "${cp}")"
+                ep="$(endpoint_for_node "${ip}" "${cp}")" || return $?
                 talosctl reset \
                     --talosconfig="${TALOSCONFIG_PATH}" \
                     --nodes="${ip}" \
                     --endpoints="${ep}" \
-                    "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" || return $?
+                    ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} || return $?
             done
             ;;
     esac

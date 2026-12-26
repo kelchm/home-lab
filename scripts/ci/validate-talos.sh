@@ -5,15 +5,19 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
-readonly TALOS_DIR="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../talos" && pwd)}"
-readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TALOS_DIR_ARG="${1:-${SCRIPT_DIR}/../../talos}"
+TALOS_DIR="$(cd "${TALOS_DIR_ARG}" && pwd)"
+readonly SCRIPT_DIR TALOS_DIR
 
 umask 077
-readonly FIXTURE_DIR="$(mktemp -d)"
+FIXTURE_DIR="$(mktemp -d)"
+readonly FIXTURE_DIR
 trap 'rm -rf "${FIXTURE_DIR}"' EXIT
 
 cd "${TALOS_DIR}"
-readonly WITH_KUBERNETES="$(yq 'if has("withKubernetes") then .withKubernetes else true end' cluster.yaml)"
+WITH_KUBERNETES="$(yq 'if has("withKubernetes") then .withKubernetes else true end' cluster.yaml)"
+readonly WITH_KUBERNETES
 
 if [[ "${WITH_KUBERNETES}" == true ]]; then
     talosctl gen secrets --output-file "${FIXTURE_DIR}/talsecret.yaml" >/dev/null
@@ -26,9 +30,10 @@ fi
     --out-dir "${FIXTURE_DIR}/clusterconfig" \
     --secret-file "${FIXTURE_DIR}/talsecret.yaml"
 
-readonly TALOS_VERSION="$(yq --exit-status '.talosVersion' talenv.yaml)"
-readonly KUBERNETES_VERSION="$(yq '.kubernetesVersion // ""' talenv.yaml)"
-readonly EXPECTED_NODES="$(yq --exit-status '.nodes | length' cluster.yaml)"
+TALOS_VERSION="$(yq --exit-status '.talosVersion' talenv.yaml)"
+KUBERNETES_VERSION="$(yq '.kubernetesVersion // ""' talenv.yaml)"
+EXPECTED_NODES="$(yq --exit-status '.nodes | length' cluster.yaml)"
+readonly TALOS_VERSION KUBERNETES_VERSION EXPECTED_NODES
 
 SCHEMATIC_ID=""
 if [[ -r "${TALOS_DIR}/schematic.yaml" ]]; then
@@ -41,8 +46,9 @@ fi
 readonly SCHEMATIC_ID
 
 function check_image_version() {
-    local config="$1" field="$2" expected="$3" label="${4:-$2}" image tag
-    image="$(yq --exit-status "${field}" "${config}")"
+    local config="$1" field="$2" expected="$3" label="${4:-$2}"
+    local image="" tag=""
+    image="$(yq --exit-status "${field}" "${config}")" || return 1
     # A digest can follow the tag; an image with only a digest has no matching version.
     image="${image%@*}"
     if [[ "${image}" != *:* ]]; then
@@ -56,9 +62,27 @@ function check_image_version() {
     fi
 }
 
+function is_spark_gpu_worker() {
+    local config="$1"
+    local hostname="" gpu_label=""
+    hostname="$(yq -r 'select(.kind == "HostnameConfig") | .hostname // ""' "${config}")" || return 1
+    gpu_label="$(yq -r 'select(.kind == "KubeNodeConfig") | .labels["nvidia.com/gpu.present"] // ""' "${config}")" || return 1
+    [[ "${hostname}" == k8s-prod-spark-* || "${gpu_label}" == "true" ]]
+}
+
 function check_install_image_version() {
-    local config="$1" expected="$2" image name_part last_seg repo tag digest expected_minor spark_ver spark_dig img_schematic
-    image="$(yq --exit-status 'select(.kind == "UnattendedInstallConfig") | .installer.image' "${config}")"
+    local config="$1" expected="$2"
+    local image="" name_part="" last_seg="" repo="" tag="" digest="" expected_minor="" spark_ver="" spark_dig="" img_schematic=""
+    image="$(yq --exit-status 'select(.kind == "UnattendedInstallConfig") | .installer.image' "${config}")" || return 1
+
+    # Enrolled Spark GPU workers must use the Kindling arm64 64K installer rather
+    # than silently inheriting the x86 Image Factory default.
+    if is_spark_gpu_worker "${config}"; then
+        if [[ "${image}" != ghcr.io/kindlingai/talos-dgx-kernel/installer[@:]* ]]; then
+            echo "${config##*/}: Spark GPU worker must use ghcr.io/kindlingai/talos-dgx-kernel/installer (got ${image})" >&2
+            return 1
+        fi
+    fi
 
     # Talos v1.14 strips the tag when storing a combined repo:tag@sha256:... ref
     # in containerd, then fails looking up the original combined string during
@@ -105,10 +129,15 @@ function check_install_image_version() {
     repo="${image%:*}"
     tag="${image##*:}"
     if [[ "${tag}" == "${expected}" ]]; then
-        if [[ -n "${SCHEMATIC_ID}" && "${repo}" =~ ^factory\.talos\.dev/installer/([0-9a-f]{64})$ ]]; then
-            img_schematic="${BASH_REMATCH[1]}"
-            if [[ "${img_schematic}" != "${SCHEMATIC_ID}" ]]; then
-                echo "${config##*/}: UnattendedInstallConfig.installer.image schematic ID (${img_schematic}) does not match talos/schematic.yaml (${SCHEMATIC_ID})" >&2
+        if [[ -n "${SCHEMATIC_ID}" && ( "${repo}" == factory.talos.dev/installer || "${repo}" == factory.talos.dev/installer/* || "${repo}" == factory.talos.dev/metal-installer || "${repo}" == factory.talos.dev/metal-installer/* ) ]]; then
+            if [[ "${repo}" =~ ^factory\.talos\.dev/(metal-)?installer/([0-9a-f]{64})$ ]]; then
+                img_schematic="${BASH_REMATCH[2]}"
+                if [[ "${img_schematic}" != "${SCHEMATIC_ID}" ]]; then
+                    echo "${config##*/}: UnattendedInstallConfig.installer.image schematic ID (${img_schematic}) does not match talos/schematic.yaml (${SCHEMATIC_ID})" >&2
+                    return 1
+                fi
+            else
+                echo "${config##*/}: UnattendedInstallConfig.installer.image (${image}) must include a 64-hex schematic ID matching talos/schematic.yaml (${SCHEMATIC_ID})" >&2
                 return 1
             fi
         fi
