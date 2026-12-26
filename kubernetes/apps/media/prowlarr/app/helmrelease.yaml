@@ -72,6 +72,15 @@ spec:
           prowlarr:
             app:
               - path: /config
+      # Info+ logs stream to stdout (collected by Fluent Bit into VictoriaLogs);
+      # rotating on-disk debug files stay ephemeral off the backed-up PVC (#2055).
+      logs:
+        type: emptyDir
+        sizeLimit: 256Mi
+        advancedMounts:
+          prowlarr:
+            app:
+              - path: /config/logs
     route:
       app:
         annotations:

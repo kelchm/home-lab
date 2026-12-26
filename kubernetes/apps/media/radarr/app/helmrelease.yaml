@@ -68,6 +68,15 @@ spec:
           radarr:
             app:
               - path: /config
+      # Info+ logs stream to stdout (collected by Fluent Bit into VictoriaLogs);
+      # rotating on-disk debug files stay ephemeral off the backed-up PVC (#2055).
+      logs:
+        type: emptyDir
+        sizeLimit: 256Mi
+        advancedMounts:
+          radarr:
+            app:
+              - path: /config/logs
       media:
         type: persistentVolumeClaim
         existingClaim: media-library

@@ -27,7 +27,131 @@ MARKERS = {
     'visionect-db': 'object-storage/data/k8s-prod-visionect-db/visionect-db-pg17/base/20261114T080000/backup.info',
     'bambuddy-db': 'object-storage/data/k8s-prod-bambuddy-db/bambuddy-db-pg18/base/20261114T081000/backup.info',
     'dawarich-db': 'object-storage/data/k8s-prod-dawarich-db/dawarich-db-pg17/base/20261114T082000/backup.info',
+    'hangar-db': 'object-storage/data/k8s-prod-hangar-db/hangar-db-pg18/base/20261223T085500/backup.info',
+    'visionect-re-archive': 'object-storage/data/visionect-re-archive/visionect-re/snapshots/2f96584ccb010c3801420d38',
 }
+EXPECTED_OBJECT_BUCKETS = {
+    'k8s-prod-visionect-db',
+    'k8s-prod-bambuddy-db',
+    'k8s-prod-dawarich-db',
+    'k8s-prod-hangar-db',
+    'visionect-re-archive',
+}
+EXPECTED_SOURCE_MOUNTS = {
+    ('/volume1/backups-k8s-prod/longhorn', '/sources/longhorn'),
+    *(
+        (f'/volume1/object-storage/{kind}/{bucket}', f'/sources/object-storage/{kind}/{bucket}')
+        for bucket in EXPECTED_OBJECT_BUCKETS
+        for kind in ('data', 'meta')
+    ),
+}
+
+
+def validate_compose_mounts(volumes):
+    """Verify Compose enforces an exact read-only, no-auto-create allowlist under /sources."""
+    observed = set()
+    for vol in volumes:
+        source = vol.get('source', '')
+        target = vol.get('target', '')
+        is_source_mount = (
+            target == '/sources'
+            or target.startswith('/sources/')
+            or source == '/volume1/object-storage'
+            or source.startswith('/volume1/object-storage/')
+            or source == '/volume1/backups-k8s-prod'
+            or source.startswith('/volume1/backups-k8s-prod/')
+        )
+        if not is_source_mount:
+            continue
+        pair = (source, target)
+        if pair not in EXPECTED_SOURCE_MOUNTS:
+            raise AssertionError(f'Unexpected or unapproved source mount: {vol}')
+        if pair in observed:
+            raise AssertionError(f'Duplicate source mount: {vol}')
+        if vol.get('type') != 'bind':
+            raise AssertionError(f'Source mount must be a bind mount: {vol}')
+        if vol.get('read_only') is not True:
+            raise AssertionError(f'Source mount must be read-only: {vol}')
+        if (vol.get('bind') or {}).get('create_host_path') is not False:
+            raise AssertionError(f'Source mount must set bind.create_host_path: false: {vol}')
+        observed.add(pair)
+
+    if observed != EXPECTED_SOURCE_MOUNTS:
+        missing = sorted(EXPECTED_SOURCE_MOUNTS - observed)
+        extra = sorted(observed - EXPECTED_SOURCE_MOUNTS)
+        raise AssertionError(f'Source mount set mismatch: missing={missing}, extra={extra}')
+
+
+def expect_mount_rejection(label, volumes, needle):
+    try:
+        validate_compose_mounts(volumes)
+    except AssertionError as exc:
+        assert needle in str(exc), (label, str(exc))
+    else:
+        raise AssertionError(f'Expected mount validation failure for {label}')
+
+
+validate_compose_mounts(config['volumes'])
+# Every allowlisted object-storage bucket must have a live marker test exercised by run_case.
+marker_buckets = {
+    rel.split('/')[2]
+    for rel in MARKERS.values()
+    if rel.startswith('object-storage/data/')
+}
+assert marker_buckets == EXPECTED_OBJECT_BUCKETS, (
+    f'Marker test coverage mismatch: {marker_buckets ^ EXPECTED_OBJECT_BUCKETS}'
+)
+
+# Regression checks proving the allowlist rejects bypasses and unsafe mount options.
+base_volumes = config['volumes']
+expect_mount_rejection(
+    'parent-data-dir-under-sources',
+    base_volumes + [{
+        'type': 'bind',
+        'source': '/volume1/object-storage/data',
+        'target': '/sources/all-data',
+        'read_only': True,
+        'bind': {'create_host_path': False},
+    }],
+    'Unexpected or unapproved source mount',
+)
+expect_mount_rejection(
+    'whole-object-storage-share',
+    base_volumes + [{
+        'type': 'bind',
+        'source': '/volume1/object-storage',
+        'target': '/sources/object-storage',
+        'read_only': True,
+        'bind': {'create_host_path': False},
+    }],
+    'Unexpected or unapproved source mount',
+)
+expect_mount_rejection(
+    'unexpected-extra-bucket',
+    base_volumes + [{
+        'type': 'bind',
+        'source': '/volume1/object-storage/data/k8s-prod-hangar',
+        'target': '/sources/object-storage/data/k8s-prod-hangar',
+        'read_only': True,
+        'bind': {'create_host_path': False},
+    }],
+    'Unexpected or unapproved source mount',
+)
+expect_mount_rejection(
+    'writable-source-mount',
+    [{**v, 'read_only': False} if v.get('target') == '/sources/longhorn' else v for v in base_volumes],
+    'must be read-only',
+)
+expect_mount_rejection(
+    'auto-created-host-path',
+    [{**v, 'bind': {'create_host_path': True}} if v.get('target') == '/sources/longhorn' else v for v in base_volumes],
+    'create_host_path: false',
+)
+expect_mount_rejection(
+    'missing-meta-mount',
+    [v for v in base_volumes if v.get('target') != '/sources/object-storage/meta/k8s-prod-hangar-db'],
+    'Source mount set mismatch',
+)
 STUBS = r'''
 # Merge before Docker multiplexes the streams so diagnostics cannot split stub lines.
 exec 2>&1
@@ -85,9 +209,9 @@ def run_case(parent, label, mutate=None, invalid=None, curl_status=0):
     lines = output.splitlines()
     calls = [line for line in lines if line.startswith('KOPIA ')]
     assert calls[0].startswith('KOPIA repository connect s3 '), (label, output)
-    # Before any snapshot, or Hangar's bucket would go off-site.
+    # Clear any legacy repo-stored ignore rules; bucket selection is now the mount allowlist.
     assert calls.pop(1) == ('KOPIA policy set /sources/object-storage --no-auto-maintenance '
-                            '--add-ignore /data/k8s-prod-hangar/ --add-ignore /meta/k8s-prod-hangar/'), (label, output)
+                            '--clear-ignore'), (label, output)
     pings = [line for line in lines if line.startswith('CURL ')]
     expected_status = '1' if invalid else '0'
     assert [line.split()[-1] for line in pings] == [

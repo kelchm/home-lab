@@ -87,17 +87,14 @@ A machine can read, add and update in every project. It cannot delete a project'
 For a rebuild, or after Hangar has been off. Add `suspend: true` to `ks.yaml` until steps 1 to 4 are done. The buckets and accounts were created on 2026-12-22, and their secrets are in 1Password.
 
 1. **Image.** Wait for the Hangar Image workflow on `main`, then pin the digest it prints in `helmrelease.yaml`. Make the `home-lab/hangar` package public if the cluster cannot pull it.
-2. **Off-site job, before the bucket exists.** Check that doco-cd has restarted it with the rule that skips Hangar's files, or they will go to B2. This must print both `k8s-prod-hangar` paths:
-
-   ```sh
-   ssh kelchm@10.32.20.5 'sudo /usr/local/bin/docker exec offsite-backup-kopia-1 kopia policy show /sources/object-storage' | grep k8s-prod-hangar
-   ```
-
-3. **Buckets.** On Athena: `sudo mkdir /volume1/object-storage/data/k8s-prod-hangar /volume1/object-storage/data/k8s-prod-hangar-db`.
+2. **Off-site job allowlist.** `synology/offsite-backup/compose.yaml` only mounts explicitly listed `object-storage` buckets, so `k8s-prod-hangar` stays on Athena by default. `k8s-prod-hangar-db` is already in that allowlist, guarded by a nonempty `base/*/backup.info` check in `check_sources` and enforced by `scripts/ci/test-offsite-backup.py`:
+   - **Disaster recovery (existing archive):** Restore the `k8s-prod-hangar-db` `data` and `meta` trees from B2 before starting `offsite-backup`, so both the bind mounts and the `backup.info` guard pass immediately.
+   - **Fresh activation (no base backup yet):** Empty directories let `offsite-backup` start, but the `hangar-db` guard rejects every scheduled off-site run until a base backup exists. Temporarily remove the `k8s-prod-hangar-db` mounts from `synology/offsite-backup/compose.yaml`, its `require_marker hangar-db` line from `check_sources`, and its entry in `scripts/ci/test-offsite-backup.py` together in one PR, then restore all three in step 7.
+3. **Buckets.** On Athena: `sudo mkdir -p /volume1/object-storage/data/k8s-prod-hangar /volume1/object-storage/data/k8s-prod-hangar-db /volume1/object-storage/meta/k8s-prod-hangar-db`.
 4. **Accounts.** Create `k8s-prod-hangar` and `k8s-prod-hangar-db` as in the [S3 README, step 5](../../synology/s3-storage/README.md#first-deployment), with the secrets already in `secret.sops.yaml` and `backup-secret.sops.yaml`. Copy both, `INSTANCE_KEY` and `ADMIN_PASSWORD` into 1Password. Check that each account is refused on the other's bucket.
-5. **Resume.** Remove `suspend: true` from `ks.yaml` together with the digest, through a PR. Once the pods are Ready, sign in with Kanidm and run `kubectl -n personal exec deploy/hangar -- hangar admin doctor --large-read`.
+5. **Resume.** On a disaster recovery with an existing archive, switch `kubernetes/apps/personal/hangar/app/cluster.yaml` from `bootstrap.initdb` to `bootstrap.recovery` (pointing at `hangar-db-pg18` on Athena, matching `dawarich-db`) before removing `suspend: true` from `ks.yaml` so Flux recovers the database rather than initializing an empty one. On a fresh activation, remove `suspend: true` from `ks.yaml` together with the digest, through a PR. Once the pods are Ready, sign in with Kanidm and run `kubectl -n personal exec deploy/hangar -- hangar admin doctor --large-read`.
 6. **Database backups.** Accept them [as for the other databases](cnpg-backup-restore.md#turn-backups-on), then switch `cluster.yaml` to the recovery bootstrap that `dawarich-db` uses, with `cnpg.io/skipEmptyWalArchiveCheck`.
-7. **Off-site guard.** The database bucket is sent from the next run. After the first base backup, add its archive marker to `check_sources` in the off-site job and to `scripts/ci/test-offsite-backup.py`, so an empty archive is noticed. Adding it sooner makes the whole off-site run refuse.
+7. **Off-site inclusion (fresh activation only).** Once the first base backup exists under `k8s-prod-hangar-db/hangar-db-pg18/base/*/backup.info`, restore the `k8s-prod-hangar-db` `data` and `meta` mounts in `synology/offsite-backup/compose.yaml`, its `require_marker hangar-db` line in `check_sources`, and its test entry in `scripts/ci/test-offsite-backup.py` together in one PR.
 
 To turn Hangar off, suspend the Kustomization and scale the Deployment to zero. The buckets and database stay.
 
