@@ -37,6 +37,7 @@ The share is not tied to one system. A bucket is named `<system>-<workload>` and
 | `k8s-prod-dawarich-db` | `k8s-prod-dawarich-db` | `personal/dawarich-db` |
 | `k8s-prod-hangar-db` | `k8s-prod-hangar-db` | `personal/hangar-db` |
 | `k8s-prod-hangar` | `k8s-prod-hangar` | `personal/hangar`, datasets and model weights; [not sent off-site](../../docs/runbooks/hangar.md#what-runs) |
+| `visionect-re-archive` | `visionect-re-archive-56f33fb24599` | Static Restic archive for the Visionect reverse-engineering project (`visionect-re`, uploaded 2026-11-03); explicitly included in off-site backups |
 
 versitygw is not published. Only Traefik listens, and it forwards to the gateway over the project's private network. The gateway's admin API listens on the container's loopback, so it is reachable only with `docker exec`.
 
@@ -191,7 +192,7 @@ Do not edit files under `data/` by hand. The gateway returns the checksum it rec
 ## Limits
 
 - Accounts and bucket ownership are created by hand and live outside Git. On a rebuilt NAS, repeat step 5 with the secrets already in the cluster's `backup-secret.sops.yaml` files.
-- The off-site job now snapshots the whole share, except Hangar's files, to B2 under the same 30-day lock; the [first normal snapshot has accepted catalog evidence](../../docs/runbooks/cnpg-backup-restore.md#first-normal-object-storage-snapshot-2026-10-29).
+- The off-site job uses an explicit per-bucket mount allowlist (`synology/offsite-backup/compose.yaml`) to send selected buckets to B2 under the 30-day lock; `k8s-prod-hangar` and any unlisted buckets stay on Athena. The [first normal snapshot has accepted catalog evidence](../../docs/runbooks/cnpg-backup-restore.md#first-normal-object-storage-snapshot-2026-10-29).
 - The endpoint is published on the storage VLAN only. A client needs an address there.
 - `users.json` is not copied off-site. Losing it loses no backup data.
 - The gateway's own Object Lock and versioning are not used. Protection against deletion comes from the verified off-site copy's 30-day lock; the NAS foundation alone provides none.
