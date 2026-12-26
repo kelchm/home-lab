@@ -35,9 +35,11 @@ function schemas_present() {
         && -f "${dir}/deployment-apps-v1.json" && ! -L "${dir}/deployment-apps-v1.json" ]]
 }
 
-function directory_has_disallowed_entries() {
+function directory_entries_valid() {
     local dir="$1"
-    [[ -n "$(find "${dir}" -mindepth 1 ! -type f ! -type d)" ]]
+    local disallowed
+    disallowed="$(find "${dir}" -mindepth 1 ! -type f ! -type d)" || return 1
+    [[ -z "${disallowed}" ]]
 }
 
 function generate_manifest() {
@@ -45,7 +47,7 @@ function generate_manifest() {
     local output_file="$2"
 
     [[ -d "${dir}" && ! -L "${dir}" ]] || return 1
-    ! directory_has_disallowed_entries "${dir}" || return 1
+    directory_entries_valid "${dir}" || return 1
     schemas_present "${dir}" || return 1
 
     local -a sha256_cmd
@@ -59,9 +61,9 @@ function generate_manifest() {
     fi
 
     (
-        cd "${dir}"
+        cd "${dir}" || exit 1
         find . -type f -print0 | LC_ALL=C sort -z | xargs -0 "${sha256_cmd[@]}"
-    ) > "${output_file}"
+    ) > "${output_file}" || return 1
 
     [[ -s "${output_file}" ]]
 }
@@ -73,7 +75,7 @@ function verify_cached_schemas() {
     [[ -d "${target_dir}" && ! -L "${target_dir}" ]] || return 1
     [[ -f "${manifest_file}" && ! -L "${manifest_file}" && -s "${manifest_file}" ]] || return 1
 
-    verify_file="$(mktemp)"
+    verify_file="$(mktemp)" || return 1
     generate_manifest "${target_dir}" "${verify_file}" || return 1
     cmp -s "${manifest_file}" "${verify_file}"
 }
@@ -150,8 +152,8 @@ function main() {
                 return 1
             fi
 
-            if directory_has_disallowed_entries "${staged_dir}"; then
-                echo "Schema directory ${schema_subdir} in ${repo_url} contains symlinks or non-regular files." >&2
+            if ! directory_entries_valid "${staged_dir}"; then
+                echo "Schema directory ${schema_subdir} in ${repo_url} contains symlinks, non-regular files, or unreadable entries." >&2
                 return 1
             fi
 

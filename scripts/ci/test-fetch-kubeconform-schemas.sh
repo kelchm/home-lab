@@ -199,6 +199,34 @@ function main() {
     [[ ! -e "${fail_cache}/v1.36.0-standalone-strict" ]] || fail "unreachable repo created target dir"
     [[ ! -e "${fail_cache}/v1.36.0-standalone-strict.sha256" ]] || fail "unreachable repo created manifest"
 
+    # 17. Failing checksum command that emits partial output must not publish a partial manifest.
+    local stub_bin="${tmp_dir}/stub-bin"
+    local stub_cache="${tmp_dir}/stub-cache"
+    mkdir -p "${stub_bin}"
+    cat > "${stub_bin}/sha256sum" <<'EOF'
+#!/usr/bin/env bash
+echo "0000000000000000000000000000000000000000000000000000000000000000  ./namespace-v1.json"
+exit 1
+EOF
+    chmod +x "${stub_bin}/sha256sum"
+    if PATH="${stub_bin}:${PATH}" \
+        KUBECONFORM_SCHEMA_REPO="${repo_url}" \
+        KUBECONFORM_SCHEMA_FETCH_ATTEMPTS=1 \
+        KUBECONFORM_SCHEMA_RETRY_DELAY=0 \
+        "${SCRIPT}" 1.36.0 "${stub_cache}" 2>/dev/null; then
+        fail "expected failure when checksum tool exits non-zero after partial output"
+    fi
+    [[ ! -e "${stub_cache}/v1.36.0-standalone-strict" ]] || fail "partial checksum failure published target dir"
+    [[ ! -e "${stub_cache}/v1.36.0-standalone-strict.sha256" ]] || fail "partial checksum failure published manifest"
+
+    # 18. Unreadable extra file in warm cache triggers integrity repair instead of silent pass.
+    if [[ "$(id -u)" -ne 0 ]]; then
+        echo '{"extra":true}' > "${target_dir}/unreadable.json"
+        chmod 000 "${target_dir}/unreadable.json"
+        expect_repair "unreadable extra file in cache" "${repo_url}" "${cache_dir}"
+        [[ ! -e "${target_dir}/unreadable.json" ]] || fail "unreadable extra file survived repair"
+    fi
+
     echo "All fetch-kubeconform-schemas tests passed."
 }
 
