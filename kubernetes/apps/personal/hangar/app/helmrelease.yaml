@@ -2,8 +2,8 @@
 # Hangar: datasets that agents produce, and model weights, in one place.
 #
 # Private only: the household gateway serves it at home, and NetBird's
-# existing permit to that gateway serves it away. File bytes always pass
-# through this pod, so clients never need to reach the S3 endpoint.
+# existing permit to that gateway serves it away. Downloads pass through this
+# pod, so readers never need to reach the S3 endpoint.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -67,8 +67,11 @@ spec:
                 value: "true"
               - name: HANGAR_STORAGE_S3_DOWNLOAD_MODE
                 value: proxy
+              # For the SparkNest copy: the importer runs on Athena, so its
+              # uploads never leave the machine. Large uploads now need to reach
+              # the S3 endpoint. Return to proxy afterwards (#2006).
               - name: HANGAR_STORAGE_S3_UPLOAD_MODE
-                value: proxy
+                value: direct
               # The gateway answers only once it has joined a large upload's parts.
               - name: HANGAR_STORAGE_S3_STALL_TIMEOUT
                 value: 15m
