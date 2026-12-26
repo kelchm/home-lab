@@ -150,7 +150,7 @@ ssh kelchm@10.32.20.5 'export HANGAR_CLI_TOKEN="$(cat)" &&
 
 - Copy a few small models first, then work in batches. Between batches, look for [the signs of a hang](../../synology/s3-storage/README.md#if-writes-to-the-volume-hang).
 - To stop, run `sudo /usr/local/bin/docker kill hangar-import` on Athena. No new file starts, but Hangar finishes joining and checking one that had fully arrived, so Athena can stay busy for a while.
-- To continue, run the import again within 24 hours. It sends only the parts that are missing; after that, an unfinished file starts over.
+- To continue, run the import again. It sends only the missing parts of a file whose upload started, or was last resumed, less than 24 hours ago. An older unfinished file starts over.
 - Athena writes a large file about four times: its parts, the joined file, and both again for the final copy.
 - When the copy is done, set the upload mode back to `proxy` and cancel the token.
 
