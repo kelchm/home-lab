@@ -527,3 +527,93 @@ spec:
           annotations:
             summary: No status from the {{ $labels.ups }} UPS on {{ $labels.instance }} for over five minutes
             description: 'The UPS has reported in the last week, but NUT on {{ $labels.instance }} has sent no status for five minutes, so the on-battery and runtime alerts cannot fire. Check the NUT driver and the UPS''s USB connection.'
+
+    # Off-site Backblaze B2 and Kopia telemetry exported from Athena through
+    # node-exporter's textfile collector (synology/offsite-backup/export-metrics.py).
+    - name: offsite-backup
+      rules:
+        - alert: OffsiteBackupMetricsMissing
+          expr: |
+            up{job="synology-node"} == 1
+            unless on (instance, platform, job)
+            max by (instance, platform, job) (offsite_backup_b2_scrape_success{job="synology-node"})
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: Off-site backup metrics are missing on {{ $labels.instance }}
+            description: 'Athena node-exporter is up, but offsite_backup_* textfile series have been absent for an hour. Check the offsite-backup metrics container and /volume1/docker/monitoring/textfile.'
+            runbook_url: https://github.com/kelchm/home-lab/blob/main/synology/offsite-backup/README.md#metrics-and-alerting
+
+        # The metrics container refreshes B2 every 6h and retries failures every
+        # 15m, so 1h tolerates brief transient B2 errors while surfacing sustained
+        # scan or credential failures promptly.
+        - alert: OffsiteBackupMetricsStale
+          expr: |
+            (
+              offsite_backup_b2_scrape_success{job="synology-node"} == 0
+              or
+              (time() - offsite_backup_b2_scrape_timestamp_seconds{job="synology-node"} > 18 * 3600)
+            )
+            and on (instance, platform, job) (up{job="synology-node"} == 1)
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: Off-site B2 backup metrics are stale or failing on {{ $labels.instance }}
+            description: 'The B2 bucket scan for {{ $labels.bucket }} has failed for an hour or has not succeeded in over 18 hours. Check offsite-backup-metrics-1 logs and the athena-kopia B2 key.'
+            runbook_url: https://github.com/kelchm/home-lab/blob/main/synology/offsite-backup/README.md#metrics-and-alerting
+
+        - alert: OffsiteBackupSnapshotStale
+          expr: time() - offsite_backup_kopia_snapshot_timestamp_seconds{job="synology-node"} > 30 * 3600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Off-site Kopia snapshot for {{ $labels.source }} is over 30 hours old
+            description: 'No completed Kopia snapshot for {{ $labels.source }} on {{ $labels.instance }} has landed in {{ $value | humanizeDuration }}. Check offsite-backup-kopia-1 logs and source markers.'
+            runbook_url: https://github.com/kelchm/home-lab/blob/main/synology/offsite-backup/README.md#check-on-it
+
+        - alert: OffsiteBackupRunFailed
+          expr: offsite_backup_last_run_exit_code{job="synology-node"} != 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Last scheduled off-site backup run failed on {{ $labels.instance }}
+            description: 'The scheduled 10:00 UTC off-site backup job exited with status {{ printf "%.0f" $value }}. Check offsite-backup-kopia-1 logs for missing source markers, Kopia snapshot errors, or maintenance failures.'
+            runbook_url: https://github.com/kelchm/home-lab/blob/main/synology/offsite-backup/README.md#check-on-it
+
+        # Headroom above the 2026-12-26 baseline (398 GB total / 235 GB active)
+        # while the ~60-day Object Lock and hidden-version taper completes; lower
+        # once steady-state B2 usage settles under #2055.
+        - alert: OffsiteBackupB2StorageHigh
+          expr: |
+            (
+              sum by (instance, platform, job, bucket) (offsite_backup_b2_bytes{job="synology-node"}) > 450e9
+            )
+            or
+            (
+              sum by (instance, platform, job, bucket) (offsite_backup_b2_bytes{job="synology-node", state="active"}) > 260e9
+            )
+          for: 6h
+          labels:
+            severity: warning
+          annotations:
+            summary: Backblaze B2 bucket {{ $labels.bucket }} exceeded its storage budget
+            description: 'B2 bucket {{ $labels.bucket }} has been above budget (>450 GB total or >260 GB active) for 6 hours (current {{ $value | humanize }}B). Inspect the Off-site backups row in Grafana for new buckets, uncleaned Longhorn backups, or high-churn PVCs.'
+            runbook_url: https://github.com/kelchm/home-lab/blob/main/synology/offsite-backup/README.md#metrics-and-alerting
+
+        - alert: OffsiteBackupSourceGrowthHigh
+          expr: |
+            (
+              offsite_backup_kopia_snapshot_bytes{job="synology-node"}
+              - (offsite_backup_kopia_snapshot_bytes{job="synology-node"} offset 7d)
+            ) > 25e9
+          for: 6h
+          labels:
+            severity: warning
+          annotations:
+            summary: Off-site source {{ $labels.source }} grew by over 25 GB in 7 days
+            description: 'Kopia snapshot size for {{ $labels.source }} on {{ $labels.instance }} increased by {{ $value | humanize }}B over the past 7 days. Check recent PVC or S3 bucket additions before B2 Object Lock retains the growth for 60 days.'
+            runbook_url: https://github.com/kelchm/home-lab/blob/main/synology/offsite-backup/README.md#metrics-and-alerting

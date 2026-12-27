@@ -63,10 +63,31 @@ spec:
                       type: Gauge
                       gauge:
                         path: [status, available]
+              # Longhorn's native collector exposes per-backup logical sizes and
+              # backup counts, not deduplicated physical bytes stored on the NAS
+              # target per volume. Export BackupVolume.status.dataStored so
+              # Grafana can track physical NAS backupstore usage and 7d deltas.
+              - groupVersionKind:
+                  group: longhorn.io
+                  version: v1beta2
+                  kind: BackupVolume
+                metricNamePrefix: longhorn
+                labelsFromPath:
+                  backup_volume: [metadata, name]
+                  volume: [spec, volumeName]
+                  backup_target: [spec, backupTargetName]
+                  namespace: [metadata, namespace]
+                metrics:
+                  - name: backup_volume_data_stored_bytes
+                    help: Physical bytes stored in the Longhorn backup target for this BackupVolume.
+                    each:
+                      type: Gauge
+                      gauge:
+                        path: [status, dataStored]
       rbac:
         extraRules:
           - apiGroups: [longhorn.io]
-            resources: [backuptargets]
+            resources: [backuptargets, backupvolumes]
             verbs: [list, watch]
 
     prometheus-node-exporter:

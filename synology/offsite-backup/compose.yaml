@@ -3,6 +3,16 @@
 name: offsite-backup
 
 services:
+  publish:
+    image: docker.io/library/busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
+    command: ["install", "-m", "0755", "/source/export-metrics.py", "/scripts/"]
+    labels:
+      cd.doco.deployment.one_shot: "true"
+    volumes:
+      - ./export-metrics.py:/source/export-metrics.py:ro
+      - /volume1/docker/offsite-backup/scripts:/scripts
+    restart: "no"
+
   kopia:
     image: docker.io/kopia/kopia:0.23.1@sha256:89fd95ee2942880ca00eae964266958a394421ddbdf69bca62e38afc55f5900e
     # Root with one capability: the shares are root-only, and the mounts are read-only.
@@ -34,12 +44,49 @@ services:
           require_marker visionect-re-archive /sources/object-storage/data/visionect-re-archive/visionect-re/snapshots/* || status=1
           return "$$status"
         }
+        export_kopia_state() {
+          (
+            set -o errexit -o nounset -o pipefail
+            mkdir -p /app/state
+            kopia snapshot list --all --json > /app/state/snapshots.json.tmp
+            chmod 0644 /app/state/snapshots.json.tmp
+            mv /app/state/snapshots.json.tmp /app/state/snapshots.json
+            local root_obj data_obj
+            root_obj="$$(kopia snapshot list /sources/object-storage --json | grep -o '"obj":"[^"]*"' | tail -n 1 | cut -d'"' -f4 || true)"
+            if [[ -n "$$root_obj" ]]; then
+              data_obj="$$(kopia show "$$root_obj" | grep -o '"name":"data"[^}]*"obj":"[^"]*"' | head -n 1 | sed 's/.*"obj":"\([^"]*\)"/\1/' || true)"
+              if [[ -n "$$data_obj" ]]; then
+                kopia show "$$data_obj" > /app/state/object_storage_data.json.tmp
+                chmod 0644 /app/state/object_storage_data.json.tmp
+                mv /app/state/object_storage_data.json.tmp /app/state/object_storage_data.json
+              fi
+            fi
+          ) || echo "Warning: failed to export kopia metrics state" >&2
+        }
+        write_run_state() {
+          local run_ts="$$1" exit_code="$$2" snap_dur="$$3" maint_dur="$$4" total_dur="$$5"
+          local prev_success=""
+          if [[ -f /app/state/run.env ]]; then
+            prev_success="$$(sed -n 's/^LAST_SUCCESS_TIMESTAMP=//p' /app/state/run.env | head -n 1 || true)"
+          fi
+          local success_ts="$$prev_success"
+          if (( exit_code == 0 )); then success_ts="$$run_ts"; fi
+          (
+            set -o errexit -o nounset -o pipefail
+            mkdir -p /app/state
+            printf 'RUN_TIMESTAMP=%s\nLAST_SUCCESS_TIMESTAMP=%s\nEXIT_CODE=%s\nSNAPSHOT_DURATION_SECONDS=%s\nMAINTENANCE_DURATION_SECONDS=%s\nTOTAL_DURATION_SECONDS=%s\n' \
+              "$$run_ts" "$$success_ts" "$$exit_code" "$$snap_dur" "$$maint_dur" "$$total_dur" > /app/state/run.env.tmp
+            chmod 0644 /app/state/run.env.tmp
+            mv /app/state/run.env.tmp /app/state/run.env
+          ) || echo "Warning: failed to write run.env" >&2
+        }
         kopia repository connect s3 \
           --bucket "$$B2_BUCKET" --endpoint "$$B2_ENDPOINT" --prefix kopia/ \
           --override-hostname athena --override-username offsite
         # Bucket selection is an explicit mount allowlist below, so clear any
         # legacy repo-stored ignore rules on /sources/object-storage.
         kopia policy set /sources/object-storage --no-auto-maintenance --clear-ignore
+        export_kopia_state
         while true; do
           now="$$(date -u +%s)"
           next="$$(date -u -d "today $$RUN_AT_UTC" +%s)"
@@ -47,13 +94,26 @@ services:
           sleep "$$(( next - now ))"
           curl --fail --silent --show-error --max-time 10 --retry 5 --output /dev/null \
             "$$HC_PING_URL/start" || true
+          run_start="$$(date -u +%s)"
           status=0
+          snap_dur=""
+          maint_dur=""
           if check_sources; then
+            snap_start="$$(date -u +%s)"
             kopia snapshot create /sources/* || status=$$?
+            snap_end="$$(date -u +%s)"
+            snap_dur="$$(( snap_end - snap_start ))"
+            maint_start="$$snap_end"
             kopia maintenance run --full || status=$$?
+            maint_end="$$(date -u +%s)"
+            maint_dur="$$(( maint_end - maint_start ))"
           else
             status=1
           fi
+          run_end="$$(date -u +%s)"
+          total_dur="$$(( run_end - run_start ))"
+          write_run_state "$$run_end" "$$status" "$$snap_dur" "$$maint_dur" "$$total_dur"
+          export_kopia_state
           curl --fail --silent --show-error --max-time 10 --retry 5 --output /dev/null \
             "$$HC_PING_URL/$$status" || true
         done
@@ -139,6 +199,7 @@ services:
           create_host_path: false
       - /volume1/docker/offsite-backup/cache:/app/cache
       - /volume1/docker/offsite-backup/logs:/app/logs
+      - /volume1/docker/offsite-backup/state:/app/state
     tmpfs:
       # The repository connection holds the bucket key, so it is rebuilt at start and never written to disk.
       - /app/config:mode=0700
@@ -158,4 +219,40 @@ services:
       start_period: 30s
     # Bash as PID 1 ignores SIGTERM; Kopia resumes an interrupted upload from what already landed.
     stop_signal: SIGKILL
+    restart: unless-stopped
+
+  # Scans B2 active/hidden versions and parses Kopia state into node-exporter's textfile directory.
+  metrics:
+    image: docker.io/library/python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
+    depends_on:
+      publish:
+        condition: service_completed_successfully
+    # Root without capabilities so atomic writes into the root-owned textfile bind succeed with 0644 mode.
+    user: "0:0"
+    read_only: true
+    command: ["python3", "-u", "/scripts/export-metrics.py"]
+    # Uses the same bucket-scoped B2 key as kopia; credentials stay inside offsite-backup.
+    env_file:
+      - secrets.sops.env
+    environment:
+      TZ: UTC
+      B2_BUCKET: athena-home-kelch-io
+      B2_ENDPOINT: s3.us-west-000.backblazeb2.com
+    volumes:
+      - /volume1/docker/offsite-backup/scripts:/scripts:ro
+      - /volume1/docker/offsite-backup/state:/state:ro
+      - /volume1/docker/monitoring/textfile:/textfile
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "test", "-s", "/textfile/offsite_backup.prom"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
     restart: unless-stopped

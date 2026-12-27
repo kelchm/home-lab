@@ -15,7 +15,8 @@ State as of 2026-10-05: running on Athena. The first snapshot (90.6 GB, 81,844 f
 | Snapshots kept | 14 daily, 4 weekly, 3 latest (repository global policy) |
 | Schedule | 10:00 UTC daily: start ping, source checks, snapshot every directory under `/sources`, full maintenance, then a ping with the exit status |
 | Dead-man check | healthchecks.io `athena-offsite-backup`, cron `0 10 * * *` UTC, 3 hours grace, Pushover and email |
-| Runtime state | `/volume1/docker/offsite-backup/{cache,logs}`; disposable |
+| Runtime state | `/volume1/docker/offsite-backup/{cache,logs,scripts,state}`; disposable |
+| Metrics | `metrics` container writes `/volume1/docker/monitoring/textfile/offsite_backup.prom` (active/hidden B2 bucket bytes, Kopia snapshot size/duration/retention, per-bucket object-storage sizes, and run exit/duration) for Athena's `node-exporter` textfile collector → `vmagent` → VictoriaMetrics |
 
 Sources:
 
@@ -56,7 +57,7 @@ SOPS_AGE_KEY="$(op read 'op://Private/athena-doco-cd-sops-age-key/password')" so
 2. Create the runtime directories:
 
    ```sh
-   ssh kelchm@10.32.20.5 'sudo mkdir -p /volume1/docker/offsite-backup/cache /volume1/docker/offsite-backup/logs'
+   ssh kelchm@10.32.20.5 'sudo mkdir -p /volume1/docker/offsite-backup/cache /volume1/docker/offsite-backup/logs /volume1/docker/offsite-backup/scripts /volume1/docker/offsite-backup/state /volume1/docker/monitoring/textfile && sudo chmod 0755 /volume1/docker/offsite-backup/scripts /volume1/docker/offsite-backup/state /volume1/docker/monitoring/textfile'
    ```
 
 3. Merge. doco-cd deploys the project, and the container waits for 10:00 UTC. To start the first upload immediately:
@@ -73,6 +74,14 @@ ssh kelchm@10.32.20.5 'sudo /usr/local/bin/docker exec offsite-backup-kopia-1 ko
 ```
 
 A failed or missed run pages through healthchecks.io about three hours after 10:00 UTC. Backblaze's daily storage cap also stops uploads when it is reached, which shows up the same way.
+
+## Metrics and alerting
+
+After connecting on startup and after every scheduled 10:00 UTC run, the `kopia` container exports read-only JSON snapshots (`snapshots.json`, `object_storage_data.json`) and run telemetry (`run.env`) into `/volume1/docker/offsite-backup/state`. Metrics export is isolated so an export error never fails a backup or alters the healthchecks.io ping.
+
+The sibling `metrics` container (`export-metrics.py`, published into `/volume1/docker/offsite-backup/scripts` by the one-shot `publish` service) uses the existing bucket-scoped `athena-kopia` S3 key to call `ListObjectVersions` on `athena-home-kelch-io` on startup, whenever Kopia updates `/state`, and every six hours (~112 Class C calls/day across ~28 pages, well under Backblaze's 2,500 free Class C transactions/day; retries every 15 minutes on error). It atomically writes `/volume1/docker/monitoring/textfile/offsite_backup.prom` (`0644`), which Athena's `node-exporter` textfile collector exposes to `vmagent`.
+
+Grafana displays these series in the **Off-site backups · Backblaze B2** row on `Synology / Storage and hardware health` (`kubernetes/apps/observability/grafana/app/synology-dashboard.json`). `vmalert` rules in `kubernetes/apps/observability/metrics-ingest/app/alerts.yaml` (`offsite-backup` group) alert on missing or stale collector scrapes, stale Kopia snapshots, failed runs, B2 storage budget overruns, and >25 GB weekly source growth.
 
 ## Restore
 
