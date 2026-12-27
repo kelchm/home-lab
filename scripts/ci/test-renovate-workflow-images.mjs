@@ -151,7 +151,7 @@ for (const [name, content] of [['workflow', workflow], ['multiline fixture', fix
       for (const upgrade of branch.upgrades) {
         assert.equal(upgrade.automerge, false, 'both jobs require review');
         assert.equal(upgrade.ignoreTests, false);
-        assert.equal(upgrade.minimumReleaseAge, '3 days', 'manager eligibility must agree');
+        assert.equal(upgrade.minimumReleaseAge, null, 'a wait on a ghcr.io image never ends');
       }
       let updated = content;
       for (const upgrade of branch.upgrades) updated = await doAutoReplace(upgrade, updated, false);

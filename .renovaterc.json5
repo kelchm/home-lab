@@ -287,6 +287,10 @@
       matchDatasources: ["docker"],
       matchFileNames: [".github/workflows/repository-validation.yaml"],
       matchPackageNames: ["ghcr.io/renovatebot/renovate"],
+      // Only Docker Hub gives Renovate release dates, so a wait on a ghcr.io
+      // image never ends. Limit this one by day: it releases several times daily.
+      minimumReleaseAge: null,
+      schedule: ["* * * * 1"],
       automergeType: "pr",
       ignoreTests: false,
     },
@@ -300,7 +304,8 @@
       matchPackageNames: ["ghcr.io/home-operations/flate"],
       groupName: "Flate CI image",
       minimumGroupSize: 2,
-      minimumReleaseAge: "3 days",
+      // Never ends for ghcr.io images, as above. These updates get reviewed instead.
+      minimumReleaseAge: null,
       automerge: false,
       ignoreTests: false,
     },

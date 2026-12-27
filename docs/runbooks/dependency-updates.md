@@ -48,7 +48,9 @@ Eligible updates to the Renovate image in Repository Validation use PR auto-merg
 
 The workflow image custom manager extracts tagged, digest-pinned images written on their own line in multiline `docker run` commands under `.github/workflows/`. Folded YAML (`>-`) and literal shell continuations (`|` with `\`) are supported. Keep new inline images in that form; the native GitHub Actions manager owns `uses: docker://` references. The repository configuration job checks extraction and replacement with the actual Renovate version pinned in the workflow.
 
-The Flate render action and diff command are one `Flate CI image` group across both managers. Both references must start at the same tag and digest, wait three days, and pass CI and review; this group overrides GitHub Actions auto-merge. A minimum group size of two withholds a new branch if either reference has no eligible update. The regression test also rejects manual drift and exercises digest, patch, minor and major replacements in one branch.
+The Flate render action and diff command are one `Flate CI image` group across both managers. Both references must start at the same tag and digest, and pass CI and review; this group overrides GitHub Actions auto-merge. A minimum group size of two withholds a new branch if either reference has no eligible update. The regression test also rejects manual drift and exercises digest, patch, minor and major replacements in one branch.
+
+The Flate and Renovate CI images skip the three-day wait that other GitHub Actions updates get. Renovate has release dates only for Docker Hub images, so a wait on a `ghcr.io` image never ends and its update stays under Pending Status Checks on the Dashboard. Renovate offers its own CI image only on Mondays (UTC), because it releases several times a day.
 
 The inline references were identified from primary registry metadata on 2026-10-28 UTC, preserving all existing digests:
 
