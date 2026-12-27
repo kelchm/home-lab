@@ -8,6 +8,7 @@ The fork's `lab-1.4.2` branch is upstream's `v1.4.2` plus a few commits, listed 
 |---|---|
 | Hash files from the shared cache on import | `hangar import --from-hf-cache` took names in Hugging Face's newest cache for SHA-256 hashes, so it skipped those files. Only the CLI needs it. |
 | Search descriptions, tags and card titles | Search matched only `namespace/name`. |
+| Show card titles and descriptions in lists and on pages | Lists showed only names, and a page showed its card's title and description only among the raw metadata. |
 | Restore the full SecLists licence | Upstream's copy is cut short. |
 
 None has been offered upstream.
@@ -19,6 +20,6 @@ The fork is also our copy of the source, in case upstream disappears. Its `main`
 ## Update
 
 1. In a clone of the fork, fetch upstream's new tag and start `lab-<version>` from it. Cherry-pick the commits above, leaving out any that upstream has fixed, and update `MODIFICATIONS.md`.
-2. Run `go test ./internal/repo ./internal/cli ./internal/auth`, tag it `lab-<version>-1`, and push the branch and tag. Never move a tag: it keeps the commit an image was built from.
+2. Run `go test ./internal/api ./internal/repo ./internal/cli ./internal/auth`, and in `ui`, `pnpm run test` and `pnpm run e2e`. Then tag it `lab-<version>-1`, and push the branch and tag. Never move a tag: it keeps the commit an image was built from.
 3. Put that commit, the new upstream image digest, the Go and Node versions the release uses, and `ui/package.json`'s `pnpm` version in `Dockerfile`.
 4. Raise the version in the workflow and `helmrelease.yaml`, then follow [Upgrades](../../../../../docs/runbooks/hangar.md#upgrades).
