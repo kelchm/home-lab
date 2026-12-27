@@ -72,9 +72,10 @@ spec:
               # the S3 endpoint. Return to proxy afterwards (#2006).
               - name: HANGAR_STORAGE_S3_UPLOAD_MODE
                 value: direct
-              # The gateway answers only once it has joined a large upload's parts.
+              # The gateway answers only once it has joined a large upload's parts,
+              # which takes more than 15 minutes for a 100 GB file.
               - name: HANGAR_STORAGE_S3_STALL_TIMEOUT
-                value: 15m
+                value: 60m
               - name: HANGAR_STORAGE_S3_ACCESS_KEY_ID
                 valueFrom:
                   secretKeyRef: { name: hangar-secret, key: S3_ACCESS_KEY_ID }
