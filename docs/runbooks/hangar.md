@@ -66,6 +66,8 @@ configs:
   data_files: preview/recordings.parquet
 ```
 
+Write samples with pyarrow. Hangar cannot read some Parquet files that DuckDB writes, and then the Viewer tab shows an error; the files themselves are fine.
+
 ## Save, find and fetch
 
 Install the [`hangar` CLI](https://github.com/hangar-hub/hangar/releases/tag/v1.4.2), then give the machine its token with `hangar login --url https://hangar.home.kelch.io --token - < <file>`. Agents can set `HANGAR_CLI_URL` and `HANGAR_CLI_TOKEN` instead.
