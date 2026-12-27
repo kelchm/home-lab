@@ -204,7 +204,7 @@ jobs:
 
       - name: Run flate test
         if: needs.pre-job.outputs.kubernetes_changed == 'true'
-        uses: docker://ghcr.io/home-operations/flate:0.6.5@sha256:e0e2d2de97539b3141977e8bb3bbb50ea5c5afe89477950e5fa972c9862478da
+        uses: docker://ghcr.io/home-operations/flate:0.8.3@sha256:140559fa06951dffaba23242982e18020057b2c30fdc51c71ec10488ba3c512a
         env:
           XDG_CACHE_HOME: /tmp/flate-cache
           FLATE_NO_PROGRESS: "1"
@@ -260,7 +260,7 @@ jobs:
           --workdir /workspace
           --env XDG_CACHE_HOME=/tmp/flate-cache
           --env FLATE_NO_PROGRESS=1
-          ghcr.io/home-operations/flate:0.6.5@sha256:e0e2d2de97539b3141977e8bb3bbb50ea5c5afe89477950e5fa972c9862478da
+          ghcr.io/home-operations/flate:0.8.3@sha256:140559fa06951dffaba23242982e18020057b2c30fdc51c71ec10488ba3c512a
           diff ${{ matrix.resources }}
           --path pull/kubernetes/flux/cluster
           --path-orig base/kubernetes/flux/cluster
