@@ -42,15 +42,28 @@ Review server release notes before merging and upgrade [one Kanidm minor at a ti
 - **Existing locks:** a tagged reference that is already intentionally locked keeps its form and gets a narrowly scoped rule. Don't rewrite frozen or checksummed files to adopt the digest-only form.
 - **Not extracted:** the current managers don't extract the image behind a `FROM ${ARG}` without a default (or custom manifest keys without a Renovate annotation, such as `sparkTalosVersion`/`sparkTalosDigest` in `talos/talenv.yaml`). Those inputs are invisible to Renovate rather than locked by a rule, and their record lives with them.
 
+## Release-age waits
+
+A wait gives others time to notice a bad or hijacked release. [`minimumReleaseAge`](https://docs.renovatebot.com/key-concepts/minimum-release-age/) needs a release date, and for container images Renovate has one only on Docker Hub. On `ghcr.io`, `quay.io` or `registry.k8s.io` the update stays under Pending Status Checks on the Dashboard forever, so don't set a wait there.
+
+| Updates | Wait | Merging |
+| --- | --- | --- |
+| GitHub Actions minor and patch releases | 3 days | Automatic, without tests |
+| GitHub Actions digest changes | None | Review. The version is unchanged, so its tag moved, which is how `tj-actions/changed-files` and `trivy-action` were hijacked. Copied commit dates can defeat a wait. |
+| Renovate CI image minor and patch releases | 3 days, offered on Mondays (UTC) | Automatic, once tests pass. It comes from Docker Hub, whose image is identical to the `ghcr.io` one. |
+| Flate CI image | None, as it is only on `ghcr.io` | Review |
+| CLI tools in `.mise.toml` | 3 days | Review. They run beside the cluster credentials and the SOPS key. |
+| Cluster images and charts | None | Review, except Broadsheet. Most have no release date, and a wait would delay [security fixes](#security-fixes). |
+
+Ticking a pending update on the Dashboard skips its wait. For GitHub Actions it also merges to `main` at once, without tests. For anything else it only opens the PR, so use it for an urgent CLI fix.
+
 ## CI workflow images
 
 Eligible updates to the Renovate image in Repository Validation use PR auto-merge with tests required. This exception to branch auto-merge lets the workflow's internal-API regression harness check compatibility before a new Renovate image lands.
 
 The workflow image custom manager extracts tagged, digest-pinned images written on their own line in multiline `docker run` commands under `.github/workflows/`. Folded YAML (`>-`) and literal shell continuations (`|` with `\`) are supported. Keep new inline images in that form; the native GitHub Actions manager owns `uses: docker://` references. The repository configuration job checks extraction and replacement with the actual Renovate version pinned in the workflow.
 
-The Flate render action and diff command are one `Flate CI image` group across both managers. Both references must start at the same tag and digest, and pass CI and review; this group overrides GitHub Actions auto-merge. A minimum group size of two withholds a new branch if either reference has no eligible update. The regression test also rejects manual drift and exercises digest, patch, minor and major replacements in one branch.
-
-The Flate and Renovate CI images skip the three-day wait that other GitHub Actions updates get. Renovate has release dates only for Docker Hub images, so a wait on a `ghcr.io` image never ends and its update stays under Pending Status Checks on the Dashboard. Renovate offers its own CI image only on Mondays (UTC), because it releases several times a day.
+The Flate render action and diff command are one `Flate CI image` group across both managers. Both references must start at the same tag and digest, and pass CI and review. A minimum group size of two withholds a new branch if either reference has no eligible update. The regression test also rejects manual drift and exercises digest, patch, minor and major replacements in one branch.
 
 The inline references were identified from primary registry metadata on 2026-10-28 UTC, preserving all existing digests:
 

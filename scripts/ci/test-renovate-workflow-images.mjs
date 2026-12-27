@@ -38,6 +38,7 @@ Object.assign(config, { errors: [], warnings: [], repoIsOnboarded: true, semanti
 const packageFile = '.github/workflows/repository-validation.yaml';
 const workflow = readFileSync(packageFile, 'utf8');
 const flate = 'ghcr.io/home-operations/flate';
+const renovate = 'docker.io/renovate/renovate';
 const kubeconform = 'ghcr.io/yannh/kubeconform';
 const frr = 'quay.io/frrouting/frr';
 const digest = (character) => `sha256:${character.repeat(64)}`;
@@ -162,6 +163,28 @@ for (const [name, content] of [['workflow', workflow], ['multiline fixture', fix
       assertFlateAligned(await extract(updated));
     });
   }
+}
+
+for (const [depName, updateType, expected] of [
+  ['actions/checkout', 'minor', { automerge: true, automergeType: 'branch', minimumReleaseAge: '3 days' }],
+  ['actions/checkout', 'digest', { automerge: false, minimumReleaseAge: null }],
+  [renovate, 'minor', { automerge: true, automergeType: 'pr', ignoreTests: false, minimumReleaseAge: '3 days' }],
+  [renovate, 'digest', { automerge: false, minimumReleaseAge: null }],
+]) {
+  test(`${depName}: ${updateType} updates ${expected.automerge ? 'merge themselves after three days' : 'need review'}`, async () => {
+    const files = await extract(workflow);
+    const deps = Object.values(files).flat().flatMap((file) => file.deps).filter((dep) => dep.depName === depName);
+    assert.ok(deps.length, 'the workflow must use this dependency');
+    for (const dep of deps) {
+      const newValue = updateType === 'digest' ? dep.currentValue : dep.currentValue.replace(/\d+$/, '999');
+      dep.updates = [{ updateType, newValue, newVersion: newValue, newDigest: digest('f') }];
+    }
+    const { branches } = await branchifyUpgrades(config, files);
+    assert.equal(branches.length, 1);
+    for (const upgrade of branches[0].upgrades) {
+      for (const [key, value] of Object.entries(expected)) assert.equal(upgrade[key], value, key);
+    }
+  });
 }
 
 test('the alignment guard rejects a tag or digest changed in only one Flate job', async () => {
