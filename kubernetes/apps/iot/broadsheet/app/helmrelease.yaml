@@ -37,9 +37,13 @@ spec:
               TZ: America/New_York
               BROADSHEET_PORT: &port 8080
               BROADSHEET_DATA_DIR: /data
+              # Keep disposable rasterized PNG renders off the backed-up Longhorn
+              # PVC (self-bounded LRU cache defaulting to 512Mi).
+              BROADSHEET_CACHE_DIR: /cache
               BROADSHEET_LOG_LEVEL: info
-              # Retain a year of archived editions (engine default is 14).
-              BROADSHEET_ARCHIVE_DAYS: "365"
+              # Keep archived front-page PDFs indefinitely (also fails closed on
+              # accidental rollback to older integer-only images).
+              BROADSHEET_ARCHIVE_DAYS: "infinite"
             probes:
               # Up-with-process; always 200.
               liveness:
@@ -94,12 +98,18 @@ spec:
           http:
             port: *port
     persistence:
-      # Durable archive of front-page PDFs + disposable PNG cache + broadsheet.db.
+      # Durable archive of front-page PDFs + broadsheet.db.
       # Statically bound to the existing Longhorn volume (see pvc.yaml).
       data:
         existingClaim: broadsheet
         globalMounts:
           - path: /data
+      # Disposable LRU-bounded PNG render cache (512Mi soft cap, 2x headroom).
+      cache:
+        type: emptyDir
+        sizeLimit: 1Gi
+        globalMounts:
+          - path: /cache
     route:
       app:
         annotations:
