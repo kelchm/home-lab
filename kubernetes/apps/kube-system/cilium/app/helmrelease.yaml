@@ -46,6 +46,12 @@ spec:
       enabled: true
     envoy:
       enabled: false
+    # Remember closed TCP connections for longer than the L7 proxy keeps its own
+    # half open (envoy.idleTimeoutDurationSeconds, 60s). At the 10s default, a
+    # connection-table cleanup in between makes Cilium drop the server's last
+    # packets as new, unauthorized traffic.
+    extraConfig:
+      bpf-ct-timeout-regular-tcp-fin: 90s
     gatewayAPI:
       enabled: false
     hubble:
