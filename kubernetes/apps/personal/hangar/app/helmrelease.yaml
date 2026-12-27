@@ -34,7 +34,7 @@ spec:
               # Hangar 1.4.2 with our changes (../image), built by
               # .github/workflows/hangar-image.yaml, which prints the digest.
               repository: ghcr.io/kelchm/home-lab/hangar
-              tag: 1.4.2-kelchm.2@sha256:b9f56bdc6b4ad1c28f129e2fc69b2f0b1921a454a2940a25881a3f43aacac3a2
+              tag: 1.4.2-kelchm.4@sha256:915c49afd81982b4c52e3d309404df1ab28ea4dd545d6a33e931e8764a3dabe3
             # A list, because $(NAME) only expands variables defined above it.
             env:
               - name: POD_IP
