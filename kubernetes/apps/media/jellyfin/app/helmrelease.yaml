@@ -121,6 +121,7 @@ spec:
         storageClass: longhorn
         size: 40Gi
         accessMode: ReadWriteOnce
+        retain: true
         labels:
           recurring-job.longhorn.io/source: enabled
           recurring-job-group.longhorn.io/no-backup: enabled
