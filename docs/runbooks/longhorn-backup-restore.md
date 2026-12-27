@@ -110,10 +110,26 @@ If the change already merged and the HelmRelease exhausted its retries, wait for
 
 ### Existing backups survive the opt-out
 
-Retention (`retain: N`) is enforced by the job as it runs, per volume. Once a volume leaves the group the job never visits it again, so whatever is already on the NAS stays there indefinitely. Reclaim it explicitly — Longhorn UI → **Backup** → select the backup volume → Delete, or:
+Retention (`retain: N`) is enforced by the job as it runs, per volume. Once a volume leaves the group the job never visits it again, so whatever is already on the NAS stays there indefinitely. Before deleting anything, inspect the volume's individual `Backup` CRs and confirm no tracked hold (such as #925 or #1282) lives on that volume:
+
+```sh
+kubectl -n longhorn-system get backups.longhorn.io -l backup-volume=<volume-name>
+```
+
+If a hold must stay, delete only the unwanted individual `Backup` CRs (`kubectl -n longhorn-system delete backups.longhorn.io <backup-name>`). Only delete the entire `BackupVolume` CR (or delete the backup volume in Longhorn UI → **Backup**) once you have confirmed no held backup remains on it:
 
 ```sh
 kubectl -n longhorn-system delete backupvolumes.longhorn.io <backup-volume-name>
+```
+
+### Retiring manual backups
+
+Manual (on-demand) backups carry no `RecurringJob` label and never expire under `backup-daily` or `backup-weekly` retention; `LonghornManualBackupAged` warns after 14 days for any unallowlisted manual backup. List manual backups, verify the backup is not a tracked hold, and delete only the individual `Backup` CR (never the whole `BackupVolume` CR) plus any matching local `Snapshot` CR (`auto-cleanup-when-delete-backup` is disabled):
+
+```sh
+kubectl -n longhorn-system get backups.longhorn.io <backup-name> -o jsonpath='volume={.status.volumeName} snapshot={.spec.snapshotName}{"\n"}'
+kubectl -n longhorn-system delete backups.longhorn.io <backup-name>
+kubectl -n longhorn-system delete snapshots.longhorn.io <snapshot-name> --wait=false
 ```
 
 ## Routine monitoring

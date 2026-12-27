@@ -333,7 +333,7 @@ def test_export_metrics_unit():
     assert dt == datetime.datetime(2026, 12, 26, 10, 18, 46, 472350, tzinfo=datetime.timezone.utc)
     assert mod.derive_region('s3.us-west-000.backblazeb2.com') == 'us-west-000'
 
-    # 2. SigV4 signing verifies canonical headers, empty SHA-256 payload hash, s3 scope, and exact signature
+    # 2. SigV4 signing verifies canonical headers, empty SHA-256 payload hash, s3 scope, and signature format
     fixed_now = datetime.datetime(2026, 12, 26, 10, 0, 0, tzinfo=datetime.timezone.utc)
     req = mod.build_s3_get_request(
         'athena-home-kelch-io',
@@ -350,7 +350,8 @@ def test_export_metrics_unit():
     auth = req.headers['Authorization']
     assert 'Credential=AKIDEXAMPLE/20261226/us-west-000/s3/aws4_request' in auth
     assert 'SignedHeaders=host;x-amz-content-sha256;x-amz-date' in auth
-    assert len(auth.split('Signature=')[1]) == 64
+    sig_hex = auth.split('Signature=')[1]
+    assert len(sig_hex) == 64 and all(c in '0123456789abcdef' for c in sig_hex)
 
     # 3. Multi-page ListObjectVersions aggregation + error validation
     page1 = b'''<?xml version="1.0" encoding="UTF-8"?>
@@ -496,7 +497,10 @@ def test_export_metrics_unit():
         assert 'offsite_backup_b2_scrape_success{bucket="athena-home-kelch-io"} 0' in prom2
         assert 'offsite_backup_b2_bytes{bucket="athena-home-kelch-io",state="active"} 3500' in prom2
 
-        # Third pass fails with URLError on a cold start (no cached B2): writes scrape_success 0 without crashing.
+        # Third pass fails with URLError on a cold start and malformed nested JSON in both state files.
+        (td / 'snapshots.json').write_text('[{"source":"bad-type"}]\n')
+        (td / 'object_storage_data.json').write_text('{"entries":[{"name":"b","type":"d","summ":"bad-type"}]}\n')
+
         def raise_url(*_a):
             raise urllib.error.URLError('offline')
 
@@ -505,7 +509,9 @@ def test_export_metrics_unit():
             td, out, last_b2=None, scanner=raise_url, ready_file=ready,
         )
         assert not ok3 and res3 is None
-        assert 'offsite_backup_b2_scrape_success{bucket="athena-home-kelch-io"} 0' in out.read_text()
+        prom3 = out.read_text()
+        assert 'offsite_backup_b2_scrape_success{bucket="athena-home-kelch-io"} 0' in prom3
+        assert 'offsite_backup_object_bucket_bytes{bucket="b"} 0' in prom3
     print('PASS: export-metrics unit tests')
 
 

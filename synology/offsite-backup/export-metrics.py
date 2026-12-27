@@ -268,8 +268,11 @@ def parse_kopia_snapshots(path: Path) -> list[KopiaSourceStats]:
     for snap in raw:
         if not isinstance(snap, dict):
             continue
-        src_path = ((snap.get("source") or {}).get("path") or "").rstrip("/")
-        if not src_path:
+        source_obj = snap.get("source")
+        if not isinstance(source_obj, dict):
+            continue
+        src_path = (source_obj.get("path") or "").rstrip("/")
+        if not isinstance(src_path, str) or not src_path:
             continue
         source_name = src_path.rsplit("/", 1)[-1]
         grouped.setdefault(source_name, []).append(snap)
@@ -290,8 +293,13 @@ def parse_kopia_snapshots(path: Path) -> list[KopiaSourceStats]:
         latest = max(completed, key=lambda s: parse_rfc3339(s["endTime"]))
         start_dt = parse_rfc3339(latest["startTime"])
         end_dt = parse_rfc3339(latest["endTime"])
-        stats = latest.get("stats") or {}
-        root_summ = (latest.get("rootEntry") or {}).get("summ") or {}
+        stats = latest.get("stats")
+        if not isinstance(stats, dict):
+            stats = {}
+        root_entry = latest.get("rootEntry")
+        root_summ = root_entry.get("summ") if isinstance(root_entry, dict) else None
+        if not isinstance(root_summ, dict):
+            root_summ = {}
         total_size = int(stats.get("totalSize", root_summ.get("size", 0)))
         files = int(root_summ.get("files", stats.get("fileCount", 0)))
         errors = int(stats.get("errorCount", 0))
@@ -326,7 +334,9 @@ def parse_object_storage_buckets(path: Path) -> list[ObjectBucketStats]:
         name = entry.get("name")
         if not name:
             continue
-        summ = entry.get("summ") or {}
+        summ = entry.get("summ")
+        if not isinstance(summ, dict):
+            summ = {}
         buckets.append(
             ObjectBucketStats(
                 bucket=name,
@@ -569,19 +579,19 @@ def collect_once(
     kopia_sources: list[KopiaSourceStats] = []
     try:
         kopia_sources = parse_kopia_snapshots(state_dir / "snapshots.json")
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print(f"kopia snapshots parse failed: {exc}", file=sys.stderr, flush=True)
 
     object_buckets: list[ObjectBucketStats] = []
     try:
         object_buckets = parse_object_storage_buckets(state_dir / "object_storage_data.json")
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print(f"object-storage buckets parse failed: {exc}", file=sys.stderr, flush=True)
 
     run_state: RunState | None = None
     try:
         run_state = parse_run_env(state_dir / "run.env")
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
         print(f"run.env parse failed: {exc}", file=sys.stderr, flush=True)
 
     content = render_prometheus(

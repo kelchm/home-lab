@@ -74,6 +74,8 @@ services:
                 rm -f /app/state/object_storage_data.json.tmp 2>/dev/null || true
                 echo "Warning: failed to export object_storage_data.json" >&2
               fi
+            else
+              echo "Warning: no completed /sources/object-storage snapshot found for metrics" >&2
             fi
           else
             echo "Warning: failed to list /sources/object-storage snapshots for metrics" >&2

@@ -197,7 +197,7 @@ spec:
           annotations:
             summary: Manual Longhorn backup {{ $labels.backup }} is over 14 days old
             description: Manual backup {{ $labels.backup }} for volume {{ $labels.volume }} has no RecurringJob and has remained on the NAS for over 14 days. Delete only this Backup CR (kubectl -n longhorn-system delete backups.longhorn.io {{ $labels.backup }}) and any matching local Snapshot CR once no longer needed, or record it as a tracked hold; do not delete the whole BackupVolume CR.
-            runbook_url: https://github.com/kelchm/home-lab/blob/main/docs/runbooks/longhorn-backup-restore.md#schedule-and-retention
+            runbook_url: https://github.com/kelchm/home-lab/blob/main/docs/runbooks/longhorn-backup-restore.md#retiring-manual-backups
 
     - name: longhorn-volume-health
       labels:
