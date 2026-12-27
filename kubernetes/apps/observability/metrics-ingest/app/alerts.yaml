@@ -534,15 +534,29 @@ spec:
       rules:
         - alert: OffsiteBackupMetricsMissing
           expr: |
-            up{job="synology-node"} == 1
-            unless on (instance, platform, job)
-            max by (instance, platform, job) (offsite_backup_b2_scrape_success{job="synology-node"})
+            (
+              up{job="synology-node"} == 1
+              unless on (instance, platform, job)
+              max by (instance, platform, job) (offsite_backup_b2_scrape_success{job="synology-node"})
+            )
+            or
+            (
+              up{job="synology-node"} == 1
+              unless on (instance, platform, job)
+              max by (instance, platform, job) (offsite_backup_kopia_snapshot_timestamp_seconds{job="synology-node", source="longhorn"})
+            )
+            or
+            (
+              up{job="synology-node"} == 1
+              unless on (instance, platform, job)
+              max by (instance, platform, job) (offsite_backup_kopia_snapshot_timestamp_seconds{job="synology-node", source="object-storage"})
+            )
           for: 1h
           labels:
             severity: warning
           annotations:
             summary: Off-site backup metrics are missing on {{ $labels.instance }}
-            description: 'Athena node-exporter is up, but offsite_backup_* textfile series have been absent for an hour. Check the offsite-backup metrics container and /volume1/docker/monitoring/textfile.'
+            description: 'Athena node-exporter is up, but B2 or expected Kopia source (longhorn/object-storage) textfile series have been absent for an hour. Check offsite-backup-metrics-1, /volume1/docker/offsite-backup/state, and /volume1/docker/monitoring/textfile.'
             runbook_url: https://github.com/kelchm/home-lab/blob/main/synology/offsite-backup/README.md#metrics-and-alerting
 
         # The metrics container refreshes B2 every 6h and retries failures every

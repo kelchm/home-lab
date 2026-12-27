@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import datetime
 import hashlib
 import hmac
+import http.client
 import json
 import os
 from pathlib import Path
@@ -25,7 +26,9 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-S3_NS = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
+S3_XMLNS = "http://s3.amazonaws.com/doc/2006-03-01/"
+S3_NS = {"s3": S3_XMLNS}
+EXPECTED_LIST_VERSIONS_TAG = f"{{{S3_XMLNS}}}ListVersionsResult"
 MAX_S3_PAGES = 1000
 _FRAC_RE = re.compile(r"\.(\d+)(?=[+-]|Z|$)")
 
@@ -160,9 +163,14 @@ def parse_list_object_versions_page(
 ) -> tuple[int, int, int, int, int, bool, str, str]:
     """Parse one S3 ListObjectVersions XML response page."""
     root = ET.fromstring(xml_bytes)
+    if root.tag != EXPECTED_LIST_VERSIONS_TAG:
+        raise ValueError(f"Unexpected S3 XML root element: {root.tag}")
     active_bytes = hidden_bytes = active_objects = hidden_objects = 0
     for version in root.findall("s3:Version", S3_NS):
-        size = int(version.findtext("s3:Size", "0", S3_NS))
+        size_text = version.findtext("s3:Size", "", S3_NS)
+        if not size_text:
+            raise ValueError("Missing Size element in S3 Version entry")
+        size = int(size_text)
         if version.findtext("s3:IsLatest", "false", S3_NS).lower() == "true":
             active_bytes += size
             active_objects += 1
@@ -173,6 +181,8 @@ def parse_list_object_versions_page(
     is_truncated = root.findtext("s3:IsTruncated", "false", S3_NS).lower() == "true"
     next_key = root.findtext("s3:NextKeyMarker", "", S3_NS)
     next_version = root.findtext("s3:NextVersionIdMarker", "", S3_NS)
+    if is_truncated and not next_key:
+        raise ValueError("Truncated S3 ListVersionsResult missing NextKeyMarker")
     return (
         active_bytes,
         hidden_bytes,
@@ -247,7 +257,7 @@ def scan_b2_bucket(
 
 
 def parse_kopia_snapshots(path: Path) -> list[KopiaSourceStats]:
-    """Parse Kopia `snapshot list --all --json` into per-source latest metrics."""
+    """Parse Kopia `snapshot list --all --json` into per-source latest completed metrics."""
     if not path.is_file():
         return []
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -256,6 +266,8 @@ def parse_kopia_snapshots(path: Path) -> list[KopiaSourceStats]:
 
     grouped: dict[str, list[dict]] = {}
     for snap in raw:
+        if not isinstance(snap, dict):
+            continue
         src_path = ((snap.get("source") or {}).get("path") or "").rstrip("/")
         if not src_path:
             continue
@@ -265,7 +277,14 @@ def parse_kopia_snapshots(path: Path) -> list[KopiaSourceStats]:
     results: list[KopiaSourceStats] = []
     for source_name in sorted(grouped):
         snaps = grouped[source_name]
-        completed = [s for s in snaps if s.get("endTime") and not s.get("incompleteReason")]
+        # Kopia 0.23.1 serializes Manifest.IncompleteReason as JSON field "incomplete".
+        completed = [
+            s
+            for s in snaps
+            if s.get("endTime")
+            and not s.get("incomplete")
+            and not s.get("incompleteReason")
+        ]
         if not completed:
             continue
         latest = max(completed, key=lambda s: parse_rfc3339(s["endTime"]))
@@ -291,14 +310,18 @@ def parse_kopia_snapshots(path: Path) -> list[KopiaSourceStats]:
 
 
 def parse_object_storage_buckets(path: Path) -> list[ObjectBucketStats]:
-    """Parse `kopia show <object-storage-data-dir-obj>` into per-bucket byte metrics."""
+    """Parse `kopia show <object-storage-root-obj>/data` into per-bucket byte metrics."""
     if not path.is_file():
         return []
     raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected JSON object in {path}")
     entries = raw.get("entries") or []
+    if not isinstance(entries, list):
+        raise ValueError(f"Expected entries list in {path}")
     buckets: list[ObjectBucketStats] = []
     for entry in entries:
-        if entry.get("type") != "d":
+        if not isinstance(entry, dict) or entry.get("type") != "d":
             continue
         name = entry.get("name")
         if not name:
@@ -518,40 +541,47 @@ def collect_once(
     state_dir: Path,
     out_file: Path,
     last_b2: B2ScanResult | None = None,
-    scan_b2: bool = True,
+    scanner=None,
+    ready_file: Path | None = None,
 ) -> tuple[B2ScanResult | None, bool]:
     """Run one metrics collection pass and write out_file atomically."""
+    scan_fn = scanner or scan_b2_bucket
     b2_result = last_b2
-    b2_ok = last_b2 is not None
-    if scan_b2:
-        try:
-            b2_result = scan_b2_bucket(bucket, endpoint, access_key, secret_key)
-            b2_ok = True
-            print(
-                f"b2 scan ok: active={b2_result.active_bytes} hidden={b2_result.hidden_bytes} "
-                f"delete_markers={b2_result.delete_markers} dur={b2_result.duration_seconds:.1f}s",
-                flush=True,
-            )
-        except (urllib.error.URLError, ET.ParseError, OSError, RuntimeError, ValueError) as exc:
-            b2_ok = False
-            print(f"b2 scan failed: {exc}", file=sys.stderr, flush=True)
+    try:
+        b2_result = scan_fn(bucket, endpoint, access_key, secret_key)
+        b2_ok = True
+        print(
+            f"b2 scan ok: active={b2_result.active_bytes} hidden={b2_result.hidden_bytes} "
+            f"delete_markers={b2_result.delete_markers} dur={b2_result.duration_seconds:.1f}s",
+            flush=True,
+        )
+    except (
+        urllib.error.URLError,
+        http.client.HTTPException,
+        ET.ParseError,
+        OSError,
+        RuntimeError,
+        ValueError,
+    ) as exc:
+        b2_ok = False
+        print(f"b2 scan failed: {exc}", file=sys.stderr, flush=True)
 
     kopia_sources: list[KopiaSourceStats] = []
     try:
         kopia_sources = parse_kopia_snapshots(state_dir / "snapshots.json")
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"kopia snapshots parse failed: {exc}", file=sys.stderr, flush=True)
 
     object_buckets: list[ObjectBucketStats] = []
     try:
         object_buckets = parse_object_storage_buckets(state_dir / "object_storage_data.json")
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"object-storage buckets parse failed: {exc}", file=sys.stderr, flush=True)
 
     run_state: RunState | None = None
     try:
         run_state = parse_run_env(state_dir / "run.env")
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, TypeError) as exc:
         print(f"run.env parse failed: {exc}", file=sys.stderr, flush=True)
 
     content = render_prometheus(
@@ -563,6 +593,8 @@ def collect_once(
         run_state=run_state,
     )
     write_textfile_atomic(out_file, content)
+    if ready_file is not None:
+        ready_file.write_text(f"{int(time.time())}\n", encoding="utf-8")
     return b2_result, b2_ok
 
 
@@ -574,6 +606,11 @@ def main() -> int:
         "--out-file",
         type=Path,
         default=Path(os.environ.get("TEXTFILE_PATH", "/textfile/offsite_backup.prom")),
+    )
+    parser.add_argument(
+        "--ready-file",
+        type=Path,
+        default=Path(os.environ.get("READY_FILE", "/tmp/ready")),
     )
     args = parser.parse_args()
 
@@ -591,7 +628,13 @@ def main() -> int:
 
     if args.once:
         _, b2_ok = collect_once(
-            bucket, endpoint, access_key, secret_key, args.state_dir, args.out_file
+            bucket,
+            endpoint,
+            access_key,
+            secret_key,
+            args.state_dir,
+            args.out_file,
+            ready_file=args.ready_file,
         )
         return 0 if b2_ok else 1
 
@@ -612,9 +655,8 @@ def main() -> int:
         interval = b2_refresh_interval if last_b2_ok else b2_retry_interval
         b2_due = last_b2_attempt == 0.0 or state_changed or (now_mono - last_b2_attempt) >= interval
 
-        if state_changed or b2_due:
-            if b2_due:
-                last_b2_attempt = now_mono
+        if b2_due:
+            last_b2_attempt = now_mono
             last_b2, last_b2_ok = collect_once(
                 bucket,
                 endpoint,
@@ -623,7 +665,7 @@ def main() -> int:
                 args.state_dir,
                 args.out_file,
                 last_b2=last_b2,
-                scan_b2=b2_due,
+                ready_file=args.ready_file,
             )
             last_sig = sig
 

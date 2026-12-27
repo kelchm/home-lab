@@ -1329,11 +1329,66 @@ tests:
           summary: Node k8s-prod-spark-1 physical link is below its expected speed
           description: Interface enp1s0f0np0 on k8s-prod-spark-1 negotiated at 100000 Mb/s; expected 200000 Mb/s. Check the cable, keystone, patch lead, switch port, and port profile.
 
-  - name: Off-site backup metrics missing warns after 1h when synology-node is up
+  - name: Healthy off-site backup telemetry near thresholds keeps all six offsite-backup alerts quiet
     interval: 5m
     input_series:
     - series: up{instance="nas",platform="synology",job="synology-node"}
+      values: 1+0x2120
+    - series: offsite_backup_b2_scrape_success{instance="nas",platform="synology",job="synology-node",bucket="athena-home-kelch-io"}
+      values: 1+0x2120
+    # At 175h (630000s), timestamp 568800 is 17h old (under 18h stale threshold).
+    - series: offsite_backup_b2_scrape_timestamp_seconds{instance="nas",platform="synology",job="synology-node",bucket="athena-home-kelch-io"}
+      values: 568800+0x2120
+    # At 175h (630000s), snapshot timestamp 525600 is 29h old (under 30h stale threshold).
+    - series: offsite_backup_kopia_snapshot_timestamp_seconds{instance="nas",platform="synology",job="synology-node",source="longhorn"}
+      values: 525600+0x2120
+    - series: offsite_backup_kopia_snapshot_timestamp_seconds{instance="nas",platform="synology",job="synology-node",source="object-storage"}
+      values: 525600+0x2120
+    - series: offsite_backup_last_run_exit_code{instance="nas",platform="synology",job="synology-node"}
+      values: 0+0x2120
+    # 250 GB active + 190 GB hidden = 440 GB total (under both 260 GB active and 450 GB total).
+    - series: offsite_backup_b2_bytes{instance="nas",platform="synology",job="synology-node",bucket="athena-home-kelch-io",state="active"}
+      values: 250e9+0x2120
+    - series: offsite_backup_b2_bytes{instance="nas",platform="synology",job="synology-node",bucket="athena-home-kelch-io",state="hidden"}
+      values: 190e9+0x2120
+    # +24 GB 7-day source growth stays under 25 GB threshold.
+    - series: offsite_backup_kopia_snapshot_bytes{instance="nas",platform="synology",job="synology-node",source="longhorn"}
+      values: 50e9+0x2015 74e9+0x105
+    - series: offsite_backup_kopia_snapshot_bytes{instance="nas",platform="synology",job="synology-node",source="object-storage"}
+      values: 25e9+0x2120
+    alert_rule_test:
+    - eval_time: 175h
+      alertname: OffsiteBackupMetricsMissing
+      exp_alerts: []
+    - eval_time: 175h
+      alertname: OffsiteBackupMetricsStale
+      exp_alerts: []
+    - eval_time: 175h
+      alertname: OffsiteBackupSnapshotStale
+      exp_alerts: []
+    - eval_time: 175h
+      alertname: OffsiteBackupRunFailed
+      exp_alerts: []
+    - eval_time: 175h
+      alertname: OffsiteBackupB2StorageHigh
+      exp_alerts: []
+    - eval_time: 175h
+      alertname: OffsiteBackupSourceGrowthHigh
+      exp_alerts: []
+
+  - name: Off-site backup metrics missing warns after 1h when B2 or an expected Kopia source is absent, and stays quiet if synology-node is down
+    interval: 5m
+    input_series:
+    # nas has B2 and longhorn, but object-storage disappeared.
+    - series: up{instance="nas",platform="synology",job="synology-node"}
       values: 1+0x20
+    - series: offsite_backup_b2_scrape_success{instance="nas",platform="synology",job="synology-node",bucket="athena-home-kelch-io"}
+      values: 1+0x20
+    - series: offsite_backup_kopia_snapshot_timestamp_seconds{instance="nas",platform="synology",job="synology-node",source="longhorn"}
+      values: 0+0x20
+    # down-nas has up == 0 and must not fire OffsiteBackupMetricsMissing.
+    - series: up{instance="down-nas",platform="synology",job="synology-node"}
+      values: 0+0x20
     alert_rule_test:
     - eval_time: 55m
       alertname: OffsiteBackupMetricsMissing
@@ -1348,10 +1403,10 @@ tests:
           severity: warning
         exp_annotations:
           summary: Off-site backup metrics are missing on nas
-          description: Athena node-exporter is up, but offsite_backup_* textfile series have been absent for an hour. Check the offsite-backup metrics container and /volume1/docker/monitoring/textfile.
+          description: Athena node-exporter is up, but B2 or expected Kopia source (longhorn/object-storage) textfile series have been absent for an hour. Check offsite-backup-metrics-1, /volume1/docker/offsite-backup/state, and /volume1/docker/monitoring/textfile.
           runbook_url: https://github.com/kelchm/home-lab/blob/main/synology/offsite-backup/README.md#metrics-and-alerting
 
-  - name: Off-site B2 scrape failure, stale snapshot, and failed Kopia run alert as expected
+  - name: Off-site B2 scrape failure, stale timestamp, stale snapshot, and failed Kopia run alert as expected
     interval: 5m
     input_series:
     - series: up{instance="nas",platform="synology",job="synology-node"}
@@ -1360,11 +1415,21 @@ tests:
       values: 0+0x24
     - series: offsite_backup_b2_scrape_timestamp_seconds{instance="nas",platform="synology",job="synology-node",bucket="athena-home-kelch-io"}
       values: 0+0x24
-    # Snapshot timestamp stays at epoch 0 while eval time reaches 31h (111600s) -> stale.
+    # Second bucket stays scrape_success=1 but has a timestamp 19h before eval_time 65m (3900 - 68400 = -64500).
+    - series: offsite_backup_b2_scrape_success{instance="nas",platform="synology",job="synology-node",bucket="stale-ts-bucket"}
+      values: 1+0x24
+    - series: offsite_backup_b2_scrape_timestamp_seconds{instance="nas",platform="synology",job="synology-node",bucket="stale-ts-bucket"}
+      values: -68400+0x24
+    # Snapshot timestamp -120000 is 33h40m old at eval_time 20m (1200s) -> exceeds 30h threshold.
     - series: offsite_backup_kopia_snapshot_timestamp_seconds{instance="nas",platform="synology",job="synology-node",source="longhorn"}
       values: -120000+0x24
     - series: offsite_backup_last_run_exit_code{instance="nas",platform="synology",job="synology-node"}
       values: 1+0x24
+    # Down host with scrape_success=0 must not fire OffsiteBackupMetricsStale.
+    - series: up{instance="down-nas",platform="synology",job="synology-node"}
+      values: 0+0x24
+    - series: offsite_backup_b2_scrape_success{instance="down-nas",platform="synology",job="synology-node",bucket="athena-home-kelch-io"}
+      values: 0+0x24
     alert_rule_test:
     - eval_time: 20m
       alertname: OffsiteBackupSnapshotStale
@@ -1407,14 +1472,30 @@ tests:
           summary: Off-site B2 backup metrics are stale or failing on nas
           description: The B2 bucket scan for athena-home-kelch-io has failed for an hour or has not succeeded in over 18 hours. Check offsite-backup-metrics-1 logs and the athena-kopia B2 key.
           runbook_url: https://github.com/kelchm/home-lab/blob/main/synology/offsite-backup/README.md#metrics-and-alerting
+      - exp_labels:
+          instance: nas
+          platform: synology
+          job: synology-node
+          bucket: stale-ts-bucket
+          severity: warning
+        exp_annotations:
+          summary: Off-site B2 backup metrics are stale or failing on nas
+          description: The B2 bucket scan for stale-ts-bucket has failed for an hour or has not succeeded in over 18 hours. Check offsite-backup-metrics-1 logs and the athena-kopia B2 key.
+          runbook_url: https://github.com/kelchm/home-lab/blob/main/synology/offsite-backup/README.md#metrics-and-alerting
 
   - name: Off-site B2 storage budget alerts above 450 GB total or 260 GB active and stays quiet below
     interval: 5m
     input_series:
+    # Bucket 1 crosses active > 260 GB while total (432 GB) stays under 450 GB.
     - series: offsite_backup_b2_bytes{instance="nas",platform="synology",job="synology-node",bucket="athena-home-kelch-io",state="active"}
       values: 235e9+0x119 270e9+0x120
     - series: offsite_backup_b2_bytes{instance="nas",platform="synology",job="synology-node",bucket="athena-home-kelch-io",state="hidden"}
       values: 162e9+0x240
+    # Bucket 2 stays below active 260 GB (200 GB) but crosses total > 450 GB (460 GB).
+    - series: offsite_backup_b2_bytes{instance="nas",platform="synology",job="synology-node",bucket="total-breach-bucket",state="active"}
+      values: 200e9+0x240
+    - series: offsite_backup_b2_bytes{instance="nas",platform="synology",job="synology-node",bucket="total-breach-bucket",state="hidden"}
+      values: 200e9+0x119 260e9+0x120
     alert_rule_test:
     - eval_time: 9h55m
       alertname: OffsiteBackupB2StorageHigh
@@ -1434,6 +1515,16 @@ tests:
         exp_annotations:
           summary: Backblaze B2 bucket athena-home-kelch-io exceeded its storage budget
           description: B2 bucket athena-home-kelch-io has been above budget (>450 GB total or >260 GB active) for 6 hours (current 270GB). Inspect the Off-site backups row in Grafana for new buckets, uncleaned Longhorn backups, or high-churn PVCs.
+          runbook_url: https://github.com/kelchm/home-lab/blob/main/synology/offsite-backup/README.md#metrics-and-alerting
+      - exp_labels:
+          instance: nas
+          platform: synology
+          job: synology-node
+          bucket: total-breach-bucket
+          severity: warning
+        exp_annotations:
+          summary: Backblaze B2 bucket total-breach-bucket exceeded its storage budget
+          description: B2 bucket total-breach-bucket has been above budget (>450 GB total or >260 GB active) for 6 hours (current 460GB). Inspect the Off-site backups row in Grafana for new buckets, uncleaned Longhorn backups, or high-churn PVCs.
           runbook_url: https://github.com/kelchm/home-lab/blob/main/synology/offsite-backup/README.md#metrics-and-alerting
 
   - name: Off-site Kopia source weekly growth alerts above 25 GB and stays quiet under budget

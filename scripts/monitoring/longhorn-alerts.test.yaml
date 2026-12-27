@@ -195,7 +195,7 @@ tests:
               pvc: vmsingle
             exp_annotations:
               summary: Backup-exempt volume observability/vmsingle still has NAS backups
-              description: Volume pvc-exempt-leftover (observability/vmsingle) is opted out via no-backup, but non-hold Longhorn backups have remained on the NAS for 7 days. Review and delete the leftover BackupVolume CR if no longer needed so it stops consuming NAS and B2 space.
+              description: Volume pvc-exempt-leftover (observability/vmsingle) is opted out via no-backup, but non-hold Longhorn backups have remained on the NAS for 7 days. Inspect individual Backup CRs first and preserve any tracked holds before deleting unwanted Backup CRs (or the BackupVolume CR if no holds remain).
               runbook_url: https://github.com/kelchm/home-lab/blob/main/docs/runbooks/longhorn-backup-restore.md#existing-backups-survive-the-opt-out
 
   - name: Unallowlisted manual backups warn after 14 days while recurring backups and tracked holds stay quiet
@@ -209,8 +209,16 @@ tests:
       # Recurring backup is never flagged.
       - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-rec",backup="backup-weekly-1",recurring_job="backup-weekly"}
         values: 3+0x400
-      # Tracked #925 hold stays quiet.
+      # Tracked #925 and #1282 holds stay quiet.
       - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-bambuddy",backup="backup-post-bambuddy-history-app"}
+        values: 3+0x400
+      - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-visionect",backup="backup-04041ce26aba429f"}
+        values: 3+0x400
+      - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-digikey",backup="backup-1fe48ed44bab4b49"}
+        values: 3+0x400
+      - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-digikey",backup="backup-f094b773b9c24512"}
+        values: 3+0x400
+      - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-scrobl",backup="backup-35b8f599768b43c9"}
         values: 3+0x400
     alert_rule_test:
       - eval_time: 335h
@@ -226,5 +234,5 @@ tests:
               backup: backup-forgotten-manual
             exp_annotations:
               summary: Manual Longhorn backup backup-forgotten-manual is over 14 days old
-              description: Manual backup backup-forgotten-manual for volume pvc-adhoc has no RecurringJob and has remained on the NAS for over 14 days. Delete the Backup CR (and any matching local Snapshot CR) once no longer needed, or record it as a tracked hold.
-              runbook_url: https://github.com/kelchm/home-lab/blob/main/docs/runbooks/longhorn-backup-restore.md#review-orphaned-backup-volumes
+              description: Manual backup backup-forgotten-manual for volume pvc-adhoc has no RecurringJob and has remained on the NAS for over 14 days. Delete only this Backup CR (kubectl -n longhorn-system delete backups.longhorn.io backup-forgotten-manual) and any matching local Snapshot CR once no longer needed, or record it as a tracked hold; do not delete the whole BackupVolume CR.
+              runbook_url: https://github.com/kelchm/home-lab/blob/main/docs/runbooks/longhorn-backup-restore.md#schedule-and-retention

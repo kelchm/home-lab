@@ -2822,7 +2822,7 @@
     {
       "id": 34,
       "type": "row",
-      "title": "Backupstore \u00b7 physical NAS footprint per volume",
+      "title": "Backupstore \u00b7 deduplicated volume footprint (pre-compression)",
       "collapsed": false,
       "panels": [],
       "gridPos": {
@@ -2835,8 +2835,8 @@
     {
       "id": 35,
       "type": "stat",
-      "title": "Total NAS backupstore",
-      "description": "Sum of BackupVolume.status.dataStored across all Longhorn backup volumes on the NAS target.",
+      "title": "Total backupstore (pre-comp.)",
+      "description": "Sum of BackupVolume.status.dataStored across Longhorn backup volumes (deduplicated pre-compression block bytes, before LZ4 compression on the NAS).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2865,11 +2865,11 @@
               },
               {
                 "color": "yellow",
-                "value": 100000000000
+                "value": 130000000000
               },
               {
                 "color": "red",
-                "value": 150000000000
+                "value": 180000000000
               }
             ]
           }
@@ -2971,7 +2971,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(max by (volume, backup) (longhorn_backup_state{cluster=\"k8s-prod\",recurring_job=\"\"}))",
+          "expr": "count(max by (volume, backup) (longhorn_backup_state{cluster=\"k8s-prod\",recurring_job=\"\"})) or vector(0)",
           "legendFormat": "",
           "refId": "A",
           "range": false,
@@ -2983,7 +2983,7 @@
       "id": 37,
       "type": "stat",
       "title": "Backup volumes on NAS",
-      "description": "Total BackupVolume CRs present on BackupTarget/default.",
+      "description": "Total BackupVolume CRs reported on BackupTarget/default (counted from Longhorn native backup counts so volumes with unset dataStored are included).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -3039,7 +3039,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(longhorn_backup_volume_data_stored_bytes{cluster=\"k8s-prod\"})",
+          "expr": "count(max by (backup_volume) (longhorn_backup_volume_backups_count{cluster=\"k8s-prod\"}))",
           "legendFormat": "",
           "refId": "A",
           "range": false,
@@ -3050,8 +3050,8 @@
     {
       "id": 38,
       "type": "table",
-      "title": "Physical NAS backupstore by volume",
-      "description": "Deduplicated physical bytes stored on the NAS per Longhorn BackupVolume (pvc_namespace/pvc shown for live volumes).",
+      "title": "Backupstore size by volume (pre-comp.)",
+      "description": "Deduplicated pre-compression block bytes per Longhorn BackupVolume (BackupVolume.status.dataStored, before LZ4 compression). Live volumes respect Namespace/PVC filters; orphan backup volumes with no live PVC are always shown.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -3087,7 +3087,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "NAS stored"
+              "options": "Stored (pre-comp.)"
             },
             "properties": [
               {
@@ -3115,7 +3115,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(max by (volume) (longhorn_backup_volume_data_stored_bytes{cluster=\"k8s-prod\"}) * on (volume) group_left (pvc_namespace, pvc) max by (volume, pvc_namespace, pvc) (longhorn_volume_capacity_bytes{cluster=\"k8s-prod\",pvc_namespace=~\"$namespace\",pvc=~\"$pvc\"})) or (max by (volume) (longhorn_backup_volume_data_stored_bytes{cluster=\"k8s-prod\"}) unless on (volume) max by (volume) (longhorn_volume_capacity_bytes{cluster=\"k8s-prod\"}))",
+          "expr": "(max by (volume) (longhorn_backup_volume_data_stored_bytes{cluster=\"k8s-prod\"}) * on (volume) group_left (pvc_namespace, pvc) group by (volume, pvc_namespace, pvc) (longhorn_volume_capacity_bytes{cluster=\"k8s-prod\",pvc_namespace=~\"$namespace\",pvc=~\"$pvc\"})) or (max by (volume) (longhorn_backup_volume_data_stored_bytes{cluster=\"k8s-prod\"}) unless on (volume) group by (volume) (longhorn_volume_capacity_bytes{cluster=\"k8s-prod\"}))",
           "legendFormat": "",
           "refId": "A",
           "range": false,
@@ -3143,7 +3143,7 @@
               "pvc_namespace": "Namespace",
               "pvc": "PVC",
               "volume": "Volume",
-              "Value": "NAS stored"
+              "Value": "Stored (pre-comp.)"
             }
           }
         }
@@ -3152,8 +3152,8 @@
     {
       "id": 39,
       "type": "timeseries",
-      "title": "NAS backupstore size by PVC",
-      "description": "Physical bytes stored on the NAS over time for each live Longhorn PVC.",
+      "title": "Backupstore size by PVC (pre-comp.)",
+      "description": "Deduplicated pre-compression block bytes (BackupVolume.status.dataStored, before LZ4 compression) over time for each live Longhorn PVC.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -3223,7 +3223,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max by (volume) (longhorn_backup_volume_data_stored_bytes{cluster=\"k8s-prod\"}) * on (volume) group_left (pvc_namespace, pvc) max by (volume, pvc_namespace, pvc) (longhorn_volume_capacity_bytes{cluster=\"k8s-prod\",pvc_namespace=~\"$namespace\",pvc=~\"$pvc\"})",
+          "expr": "max by (volume) (longhorn_backup_volume_data_stored_bytes{cluster=\"k8s-prod\"}) * on (volume) group_left (pvc_namespace, pvc) group by (volume, pvc_namespace, pvc) (longhorn_volume_capacity_bytes{cluster=\"k8s-prod\",pvc_namespace=~\"$namespace\",pvc=~\"$pvc\"})",
           "legendFormat": "{{pvc_namespace}}/{{pvc}}",
           "refId": "A",
           "range": true,
