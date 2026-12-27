@@ -76,8 +76,7 @@ Keep these properties when extending `.github/workflows/repository-validation.ya
 3. The aggregate job must run with `always()` and require every dependency to
    equal `success`. Failure, cancellation, and unexpected skipping must fail the
    aggregate result.
-4. PR jobs must never receive the SOPS age private key. Encryption structure is
-   checked on PRs; YAML decryption is required only on trusted `main` pushes.
+4. No workflow may receive the SOPS age private key. It opens every Kubernetes, bootstrap and Talos secret in this public repository's history, and CI runs third-party Actions that merge without review. CI checks encryption structure only.
 5. Flux diffs are review artifacts and therefore remain PR-only. Flux build,
    Kubernetes schema, and policy validation run for both event types.
 6. Every new validation surface must be added to the aggregate job's `needs` list. If it uses PR filtering, add scope outputs and a filter that includes this workflow and its toolchain inputs. The repository configuration job always runs and needs no scope output or filter.
@@ -97,7 +96,16 @@ All formats must pass `sops filestatus`, which checks SOPS metadata presence rat
 
 YAML files are checked against the tree walk of the pinned SOPS version (3.13.3) without decryption. The file's metadata, read from the first document as SOPS does, must record the same encryption selector and `mac_only_encrypted` setting as the first matching creation rule, with SOPS's default `unencrypted_suffix: _unencrypted` when the rule sets none, and exactly the rule's age recipients, each with a well-formed age envelope, plus an encrypted MAC. Every value and comment the selector covers must then be SOPS ciphertext, and nothing outside it may be. Null and empty-string values are exempt because SOPS leaves them as they are. Selection follows SOPS: the path is the chain of mapping keys (sequence indexes are not part of it), regex selectors are evaluated with Go's regexp through `yq`, and a comment belongs to the enclosing mapping when it is attached to a key or a scalar value, and to the node itself when attached to a mapping, a sequence, or a sequence item. Every top-level `sops` key is metadata and skipped with the comments inside it, but comments SOPS attaches to the enclosing document (on the key, or on a scalar `sops` value in a later document) are still checked; a nested `sops` key is ordinary data. Anchors, aliases, and merge keys are rejected because SOPS never writes them, as are non-string keys, duplicate keys, and non-mapping documents. Comment-regex selectors, key groups, and non-age keys are not supported and fail explicitly until the validator handles them. Because recipients must match the rule exactly, changing a rule's recipients (as [#296](https://github.com/kelchm/home-lab/issues/296) plans) must re-encrypt the affected files with `sops updatekeys` in the same change.
 
-Keyless checks cannot authenticate ciphertext, verify the MAC, or prove that an age envelope can actually be opened by its declared recipient. YAML files get the keyless checks on both events and also require decryption on trusted `main` pushes. Dotenv files receive structure and recipient checks on both events and are never decrypted by this validator: the Synology file uses a separate NAS recipient, whose private key is not provided to GitHub Actions. `--require-decrypt` requires decryption of YAML files only. Run the keyless checks locally with `mise exec -- scripts/ci/test-validate-sops.sh`.
+Keyless checks cannot authenticate ciphertext, verify the MAC, or prove that an age envelope can actually be opened by its declared recipient. CI runs only the keyless checks, on both events. Flux decrypts the files under `kubernetes/` when it applies them, and a failure there raises `FluxReconciliationFailed`.
+
+Nothing automated decrypts `talos/talsecret.sops.yaml` or `bootstrap/sops-age.sops.yaml`, so a file that no longer opens could go unnoticed until a cluster rebuild. Check decryption locally before merging any change to encrypted YAML or `.sops.yaml`, and during recovery drills:
+
+```sh
+key="$(git worktree list --porcelain | sed -n '1s/^worktree //p')/age.key"
+mise exec -- env SOPS_AGE_KEY_FILE="$key" scripts/ci/validate-sops.sh --require-decrypt
+```
+
+This uses the primary checkout's `age.key`, so it also works from a worktree. It decrypts YAML files only and prints no values. Dotenv files are never decrypted by this validator, because the Synology files use a separate NAS key. Run the keyless checks locally with `mise exec -- scripts/ci/test-validate-sops.sh`.
 
 ## Talos machine configs
 
