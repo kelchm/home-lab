@@ -104,7 +104,11 @@ scripts/hangar/access.py machine thinkpad   # writes .private/hangar-thinkpad.to
 scripts/hangar/access.py cancel thinkpad    # shuts it out at once
 ```
 
-**Closed projects** are for data that machines must not read, such as other people's private messages. Push to them with `--create --private`: Hangar shows any other repository to everyone who is signed in, whatever project it is in. `access.py list` names the closed projects and any repository in them that is not private.
+**Closed projects** are for data that machines must not read, such as other people's private messages. Only projects marked "Open to machines" in their description let machines in, and `access.py project` writes that mark. Leaving machines out is not enough: Hangar shows a repository to everyone who is signed in unless it is private.
+
+- Push new repositories to a closed project with `--create --private`.
+- `--private` changes nothing on a repository that already exists. Make that one private under its **Settings** before you add anything.
+- `access.py list` warns about everything that still lets a machine in.
 
 Running `machine` again replaces the token. A cancelled machine can still finish sending an upload it had already started, for up to a day, but cannot save it as a dataset.
 

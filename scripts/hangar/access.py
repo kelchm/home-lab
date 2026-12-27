@@ -11,10 +11,11 @@ A project is a Hangar organisation. A machine is an account made here that can
 read, add and update datasets in every project, but not delete them. Every
 account that is neither an admin nor signed in through Kanidm counts as one.
 
-A closed project is for data that machines must not read. Its description starts
-with "Closed:", which is how this script knows it. Leaving machines out is not
-enough: Hangar shows a repository to everyone who is signed in unless the
-repository is private, so push with --private. `list` names any that are not.
+Machines get into a project only while its description starts with "Open to
+machines", which `project` writes. Any other project is closed, so a changed or
+missing description shuts machines out instead of letting them in. That is not
+enough by itself: Hangar shows a repository to everyone who is signed in unless
+the repository is private. `list` and `closed` warn about both.
 
 Set HANGAR_URL (default https://hangar.home.kelch.io) and HANGAR_ADMIN_TOKEN,
 an admin-scope token from Settings, Tokens.
@@ -32,7 +33,7 @@ from pathlib import Path
 URL = os.environ.get("HANGAR_URL", "https://hangar.home.kelch.io").rstrip("/")
 # Ignored by Git, because this repository is public.
 TOKENS = Path(__file__).resolve().parents[2] / ".private"
-CLOSED = "Closed:"
+OPEN = "Open to machines"
 
 
 class Hangar:
@@ -91,43 +92,53 @@ def main():
 
     # Upstream owners such as openai-community are reserved for mirrored models.
     orgs = [o for o in hangar.every("/admin/orgs") if not o.get("reserved_mirror")]
-    closed = [o["name"] for o in orgs if o.get("description", "").startswith(CLOSED)]
-    projects = [o["name"] for o in orgs if o["name"] not in closed]
+    projects = [o["name"] for o in orgs if o.get("description", "").startswith(OPEN)]
+    closed = [o["name"] for o in orgs if o["name"] not in projects]
 
-    def exposed(name):
-        """The repositories of a project that everyone who is signed in can read."""
-        return [r["id"] for r in hangar.every(f"/repos?ns={name}") if r["visibility"] != "private"]
+    def machines_in(path):
+        return sorted({m["username"] for m in hangar.every(path)} & machines.keys())
+
+    def ways_in(name):
+        """What still lets machines read something in a closed project."""
+        found = [f"{m} is a member of {name}" for m in machines_in(f"/orgs/{name}/members")]
+        for repository in hangar.every(f"/repos?ns={name}"):
+            if repository["visibility"] != "private":
+                found.append(f"{repository['id']} is not private")
+            path = f"/repos/{repository['type']}s/{repository['id']}/collaborators"
+            found += [f"{m} is a collaborator on {repository['id']}" for m in machines_in(path)]
+        return found
 
     if command == "list":
-        print("Projects:", ", ".join(projects) or "none")
-        print("Closed projects:", ", ".join(closed) or "none")
-        for repository in [r for name in closed for r in exposed(name)]:
-            print(f"WARNING: {repository} is in a closed project but is not private.")
+        print("Open to machines:", ", ".join(projects) or "none")
+        print("Closed:", ", ".join(closed) or "none")
+        for problem in [p for name in closed for p in ways_in(name)]:
+            print(f"WARNING: {problem}.")
         for name, user in sorted(machines.items()):
             used = [t.get("last_used_at", "never")[:16] for t in tokens_of(name)]
             state = "shut out" if user["disabled"] else f"{len(used)} token(s)" + (f", last used {', '.join(used)}" if used else "")
             print(f"Machine {name}: {state}")
 
     elif command == "closed" and names:
+        known = [o["name"] for o in orgs]
         for name in names:
-            description = f"{CLOSED} no machine can open this project, and everything in it must be private."
-            if name in projects:
-                hangar("PATCH", f"/orgs/{name}", {"description": description})
-                members = {m["username"] for m in hangar.every(f"/orgs/{name}/members")}
-                for machine in members & machines.keys():
-                    hangar("DELETE", f"/orgs/{name}/members/{machine}")
-            elif name not in closed:
-                hangar("POST", "/orgs", {"name": name, "description": description})
-            print(f"{name}: closed to all {len(machines)} machine(s). Push to it with --private.")
-            for repository in exposed(name):
-                print(f"WARNING: {repository} is not private yet, so every machine can still read it.")
+            words = {"description": "Closed to machines. Everything in it must be private."}
+            hangar(*(("PATCH", f"/orgs/{name}", words) if name in known else ("POST", "/orgs", {"name": name, **words})))
+            for machine in machines_in(f"/orgs/{name}/members"):
+                hangar("DELETE", f"/orgs/{name}/members/{machine}")
+            problems = ways_in(name)
+            for problem in problems:
+                print(f"WARNING: {problem}.")
+            if problems:
+                sys.exit(f"{name} is NOT fully closed yet. Fix the above and run this again.")
+            print(f"{name}: closed to all {len(machines)} machine(s)")
 
     elif command == "project" and names:
-        if set(names) & set(closed):
-            sys.exit(f"Closed to machines: {', '.join(sorted(set(names) & set(closed)))}. Nothing was changed.")
         for name in names:
+            words = {"description": f"{OPEN}: every machine can read and write here."}
+            if name in closed:
+                sys.exit(f"{name} is closed to machines. To open it, first give it a description that starts with '{OPEN}'.")
             if name not in projects:
-                hangar("POST", "/orgs", {"name": name})
+                hangar("POST", "/orgs", {"name": name, **words})
             for machine in machines:
                 hangar("PUT", f"/orgs/{name}/members/{machine}", {"role": "write"})
             print(f"{name}: ready, {len(machines)} machine(s) can write to it")
