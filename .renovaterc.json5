@@ -272,27 +272,36 @@
       minimumGroupSize: 3,
     },
     {
+      // Releases only. A digest update means an existing tag moved to other code.
+      // That is how Actions get hijacked, and copied dates can defeat the wait.
       description: "Auto-merge GitHub Actions",
       matchManagers: ["github-actions"],
+      matchDatasources: ["github-tags", "github-releases"],
       automerge: true,
       automergeType: "branch",
-      matchUpdateTypes: ["minor", "patch", "digest"],
+      matchUpdateTypes: ["minor", "patch"],
       minimumReleaseAge: "3 days",
       ignoreTests: true,
     },
     {
       // The workflow test imports Renovate internals; check compatibility before a bump lands.
+      // Use the Docker Hub copy: Renovate has no release dates for ghcr.io, so a wait
+      // there never ends. Same-tag digests need review, as for Actions.
+      // It releases several times a day, so offer it weekly.
       description: "Renovate CI image: test before merging",
       matchManagers: ["github-actions"],
       matchDatasources: ["docker"],
       matchFileNames: [".github/workflows/repository-validation.yaml"],
-      matchPackageNames: ["ghcr.io/renovatebot/renovate"],
+      matchPackageNames: ["docker.io/renovate/renovate"],
+      matchUpdateTypes: ["minor", "patch"],
+      minimumReleaseAge: "3 days",
+      schedule: ["* * * * 1"],
+      automerge: true,
       automergeType: "pr",
-      ignoreTests: false,
     },
     {
       // The render action and inline diff command must use one reviewed image.
-      // Override the GitHub Actions auto-merge policy for both managers.
+      // It is only on ghcr.io, so it can't have a release-age wait.
       description: "Flate CI: update render and diff together",
       matchManagers: ["github-actions", "custom.regex"],
       matchDatasources: ["docker"],
@@ -300,9 +309,13 @@
       matchPackageNames: ["ghcr.io/home-operations/flate"],
       groupName: "Flate CI image",
       minimumGroupSize: 2,
-      minimumReleaseAge: "3 days",
       automerge: false,
-      ignoreTests: false,
+    },
+    {
+      // These run beside the cluster credentials and the SOPS key.
+      description: "CLI tools: wait before offering a release",
+      matchManagers: ["mise"],
+      minimumReleaseAge: "3 days",
     },
     {
       matchUpdateTypes: ["major"],

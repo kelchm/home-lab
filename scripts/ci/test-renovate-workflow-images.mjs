@@ -38,6 +38,7 @@ Object.assign(config, { errors: [], warnings: [], repoIsOnboarded: true, semanti
 const packageFile = '.github/workflows/repository-validation.yaml';
 const workflow = readFileSync(packageFile, 'utf8');
 const flate = 'ghcr.io/home-operations/flate';
+const renovate = 'docker.io/renovate/renovate';
 const kubeconform = 'ghcr.io/yannh/kubeconform';
 const frr = 'quay.io/frrouting/frr';
 const digest = (character) => `sha256:${character.repeat(64)}`;
@@ -151,7 +152,7 @@ for (const [name, content] of [['workflow', workflow], ['multiline fixture', fix
       for (const upgrade of branch.upgrades) {
         assert.equal(upgrade.automerge, false, 'both jobs require review');
         assert.equal(upgrade.ignoreTests, false);
-        assert.equal(upgrade.minimumReleaseAge, '3 days', 'manager eligibility must agree');
+        assert.equal(upgrade.minimumReleaseAge, null, 'a wait on a ghcr.io image never ends');
       }
       let updated = content;
       for (const upgrade of branch.upgrades) updated = await doAutoReplace(upgrade, updated, false);
@@ -160,6 +161,43 @@ for (const [name, content] of [['workflow', workflow], ['multiline fixture', fix
         `${flate}:${newValue}@${newDigest}`,
       ), 'only the two image references may change');
       assertFlateAligned(await extract(updated));
+    });
+  }
+}
+
+// Which updates wait, and which merge without review.
+const review = { automerge: false, minimumReleaseAge: null };
+const actionRelease = { automerge: true, automergeType: 'branch', ignoreTests: true, minimumReleaseAge: '3 days' };
+const imageRelease = {
+  automerge: true, automergeType: 'pr', ignoreTests: false, minimumReleaseAge: '3 days', schedule: ['* * * * 1'],
+};
+const cliTool = { automerge: false, minimumReleaseAge: '3 days' };
+for (const [depName, policies] of [
+  ['actions/checkout', { patch: actionRelease, minor: actionRelease, major: review, digest: review }],
+  ['astral-sh/uv', { patch: actionRelease, minor: actionRelease, major: review }],
+  [renovate, { patch: imageRelease, minor: imageRelease, major: review, digest: review }],
+  ['aqua:helm/helm', { patch: cliTool, minor: cliTool, major: cliTool }],
+]) {
+  for (const [updateType, expected] of Object.entries(policies)) {
+    test(`${depName}: ${updateType} update policy`, async () => {
+      const files = await extract(workflow);
+      files.mise = [{
+        packageFile: '.mise.toml',
+        deps: [{
+          depName: 'aqua:helm/helm', packageName: 'helm/helm', datasource: 'github-tags', currentValue: '4.3.3', updates: [],
+        }],
+      }];
+      const deps = Object.values(files).flat().flatMap((file) => file.deps).filter((dep) => dep.depName === depName);
+      assert.ok(deps.length, 'the dependency must be extracted');
+      for (const dep of deps) {
+        const newValue = updateType === 'digest' ? dep.currentValue : `${dep.currentValue}9`;
+        dep.updates = [{ updateType, newValue, newVersion: newValue, newDigest: digest('f') }];
+      }
+      const { branches } = await branchifyUpgrades(config, files);
+      assert.equal(branches.length, 1);
+      for (const upgrade of branches[0].upgrades) {
+        for (const [key, value] of Object.entries(expected)) assert.deepEqual(upgrade[key], value, key);
+      }
     });
   }
 }

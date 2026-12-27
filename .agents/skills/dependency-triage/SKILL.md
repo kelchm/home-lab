@@ -5,13 +5,15 @@ description: Triage, merge and verify Renovate dependency-update PRs in this hom
 
 # Dependency triage
 
-Renovate may open PRs at any time; they arrive whenever the hosted bot processes the repository. Two kinds merge themselves: GitHub Actions minor, patch and digest updates once a release is three days old (except the Flate CI image, and the Renovate CI image waits for its tests), and Broadsheet image digest updates once their PR passes CI. Every other merge is yours, with no branch protection behind you. Anything under `kubernetes/` is live seconds after merging, and green CI only proves the change renders.
+Renovate may open PRs at any time; they arrive whenever the hosted bot processes the repository. Two kinds merge themselves: GitHub Actions minor and patch releases once they are three days old (the Renovate CI image also has to pass its tests), and Broadsheet image digest updates once their PR passes CI. Every other merge is yours, with no branch protection behind you. Anything under `kubernetes/` is live seconds after merging, and green CI only proves the change renders.
 
 ## Size up the batch
 
 - Get the queue from `gh pr list --author app/renovate --limit 100 --json number,title,labels,mergeable,statusCheckRollup` (the default limit of 30 has been smaller than a batch). `type/*` labels give the update type, `!` marks a major, and `area/*` says where it lands. The Renovate Dashboard issue lists updates awaiting approval.
 - Account for every open PR. One left out of the summary is how a sensitive update slips into a routine merge.
 - A failed Renovate Problems run means the Dashboard lists a repository problem or couldn't be read; follow [the response](../../../docs/runbooks/dependency-updates.md#renovate-problems). A passing run does not show that Renovate is running.
+- Don't tick a pending GitHub Actions update on the Dashboard: it merges to `main` at once, skipping its wait and tests. [Release-age waits](../../../docs/runbooks/dependency-updates.md#release-age-waits) covers what waits, and what ticking does to other updates.
+- A GitHub Actions digest PR means an existing tag moved to other code. Treat it as a possible hijack until upstream explains the change.
 - Before merging, record the health of Flux, pods and alerts, so new breakage can be told from old.
 - Merge a component split across PRs as a set, for example a CRD chart and its OCI image, or a `bootstrap/` seed and its HelmRelease.
 - PRs that edit the same file, usually `.mise.toml`, conflict after the first merges. Renovate rebases them within minutes.
