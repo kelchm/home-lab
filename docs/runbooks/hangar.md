@@ -17,32 +17,53 @@ The [off-site job](../../synology/offsite-backup/README.md) sends the database b
 
 ## Projects, names and cards
 
-One project, one Hangar organisation. A dataset is `<project>/<what>`, such as `birdsong/dawn-recordings`. The name says what it is, never has a date, and stays the same for good.
+A dataset gets in when it is finished, hard to make again or needed on several machines, likely to be used again, and has no better home. Small text belongs in Git, app and database backups in the backup system, and live data with its service. Agents may add to an existing dataset. **A new dataset or project needs the owner's yes** on its name and card; Hangar does not enforce this.
+
+One project, one Hangar organisation. Data that somebody else published, such as a public database dump, goes in `reference`, because several projects use it.
+
+A dataset is `<project>/<what>`, such as `birdsong/dawn-recordings`. Put together what somebody would fetch together, under the same privacy and licence. Write the name in full, with words that make sense to someone who has not read the study, and without a date. It can be changed later, and the old name redirects, but only until something else takes it.
 
 - **A correction or an addition** is a new commit to the same dataset.
-- **A fresh copy of something that keeps changing**, such as a database capture or an API's replies, goes in its own folder, named for the day it was taken: `2026-12-13/`, later `2027-02-01/` beside it. Lists show only names, so a new capture committed over the old one would look like a correction and hide it. The card says what each folder is and what used it.
+- **A fresh copy of something that keeps changing**, such as a database capture or an API's replies, goes in its own folder, named for the day it was taken: `2026-12-13/`, later `2027-02-01/` beside it. A new capture committed over the old one would look like a correction and hide it. The card says what each folder is and what used it. Something published once needs no dated folder.
 - **To cite a dataset** from a repository, give the commit, and the dated folder if there is one: `datasets/<project>/<what>@<commit>`, folder `2026-12-13/`. Never cite a tag or branch, which a machine can delete.
 
 Mirrored models keep their upstream names. A model that no longer exists upstream gets a new commit ID, so record the old one as a tag, `upstream-<first 12 characters>`.
 
-Every dataset has a `README.md`, its card. Search matches `pretty_name`, `description`, `tags`, and the name.
+Every dataset has a `README.md`, its card. The Models and Datasets lists and collections show its `pretty_name` and `description`, and search matches those, the tags and the name, but not the text below. Put the words someone would search for in the description.
 
 ```markdown
 ---
 pretty_name: Dawn chorus field recordings
-description: One or two sentences, using the words someone would search for.
-tags: [audio, field, state:current]
+description: One or two sentences on what it is and when to use it.
+tags: [licensed]
 ---
 # Dawn chorus field recordings
 
 **What it is.** …
 **Where it came from.** Tool, repository and commit, device, dates.
 **Can it be made again?** No, yes, or at what cost.
+**Rights and privacy.** Licence, and whose private details it holds.
 **Made from.** datasets/birdsong/raw-audio@1a2b3c4
-**Replaced by.** Nothing, or the dataset that supersedes it (then tag it state:superseded).
 
 ## How to read it
-Columns, units, and one query that works.
+Layout, columns, units, and one command or query that works.
+```
+
+Use only these tags, because lists cannot filter by tag:
+
+| Tag | Meaning |
+|---|---|
+| `private:friends` | Holds other people's private messages or details |
+| `private:personal` | Holds personal details, the owner's or strangers' |
+| `licensed` | Somebody else's work, with terms to respect |
+| `superseded` | Replaced. The card says by what |
+
+**Name the tables for the Viewer tab.** Otherwise Hangar guesses from the file names, and can join different tables into one or leave some out. It reads Parquet where it is stored. It converts CSV and JSON on the cluster node's own disk, up to about 5 GiB of data for each table, so when those files are large, name samples of up to 1,000 rows instead:
+
+```yaml
+configs:
+- config_name: recordings
+  data_files: preview/recordings.parquet
 ```
 
 ## Save, find and fetch

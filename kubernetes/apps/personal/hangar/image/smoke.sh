@@ -31,7 +31,7 @@ cli() {
 }
 
 mkdir "$work/set"
-printf -- '---\npretty_name: Dawn Chorus\ntags: [marshland]\n---\n# Recordings\n' > "$work/set/README.md"
+printf -- '---\npretty_name: Dawn Chorus\ndescription: Before sunrise\ntags: [marshland]\n---\n# Recordings\n' > "$work/set/README.md"
 head -c 70000000 /dev/urandom > "$work/set/data.bin" # over 64 MiB, so it goes up in parts
 cli push /work/set datasets/hangar-admin/one --create >/dev/null 2>&1
 # A background job reads the card just after the push.
@@ -41,6 +41,8 @@ for _ in $(seq 20); do
   sleep 1
 done
 [[ "$found" == hangar-admin/one ]] || { echo "search found: '$found'" >&2; exit 1; }
+shown="$(curl -fsS -H "Authorization: Bearer $token" "$url/api/hangar/v1/repos?type=dataset" | jq -r '.items[0].summary | .title + ": " + .description')"
+[[ "$shown" == "Dawn Chorus: Before sunrise" ]] || { echo "the list shows: '$shown'" >&2; exit 1; }
 cli pull datasets/hangar-admin/one --to /work/out >/dev/null 2>&1
 cmp "$work/set/data.bin" "$work/out/data.bin"
 
@@ -49,4 +51,4 @@ docker cp "$name:/usr/share/doc/hangar" "$work/doc" >/dev/null
 for file in LICENSE NOTICE MODIFICATIONS.md licences/Ollama.txt licences/SecLists.txt; do
   [[ -s "$work/doc/$file" ]] || { echo "missing /usr/share/doc/hangar/$file" >&2; exit 1; }
 done
-echo "$(cli version): saved, found by title and tag, and fetched a dataset."
+echo "$(cli version): saved, listed with its title, found by title and tag, and fetched a dataset."
