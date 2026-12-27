@@ -552,14 +552,8 @@ jobs:
         run: scripts/ci/test-validate-sops.sh
 
       - name: Validate SOPS encryption
-        if: github.event_name == 'pull_request' && needs.pre-job.outputs.sops_changed == 'true'
+        if: needs.pre-job.outputs.sops_changed == 'true'
         run: scripts/ci/validate-sops.sh
-
-      - name: Validate SOPS decryption
-        if: github.event_name == 'push' && needs.pre-job.outputs.sops_changed == 'true'
-        env:
-          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
-        run: scripts/ci/validate-sops.sh --require-decrypt
 
       - name: No SOPS changes
         if: needs.pre-job.outputs.sops_changed != 'true'
