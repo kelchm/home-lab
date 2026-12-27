@@ -29,7 +29,7 @@ A dataset is `<project>/<what>`, such as `birdsong/dawn-recordings`. Put togethe
 
 Mirrored models keep their upstream names. A model that no longer exists upstream gets a new commit ID, so record the old one as a tag, `upstream-<first 12 characters>`.
 
-Every dataset has a `README.md`, its card. Lists show its `pretty_name` and `description`, and search matches those, the tags and the name, but not the text below. Put the words someone would search for in the description.
+Every dataset has a `README.md`, its card. The Models and Datasets lists and collections show its `pretty_name` and `description`, and search matches those, the tags and the name, but not the text below. Put the words someone would search for in the description.
 
 ```markdown
 ---
@@ -58,7 +58,7 @@ Use only these tags, because lists cannot filter by tag:
 | `licensed` | Somebody else's work, with terms to respect |
 | `superseded` | Replaced. The card says by what |
 
-**Name the tables for the Viewer tab.** Otherwise Hangar treats all the Parquet or CSV files as one table. It reads Parquet where it is, but converts CSV and JSON in the pod's temporary folder, up to 5 GiB of data for each table, and that folder holds 10 GiB. For large CSV or JSON files, name samples of up to 1,000 rows instead:
+**Name the tables for the Viewer tab.** Otherwise Hangar guesses from the file names, and can join different tables into one or leave some out. It reads Parquet where it is stored. It converts CSV and JSON on the cluster node's own disk, up to about 5 GiB of data for each table, so when those files are large, name samples of up to 1,000 rows instead:
 
 ```yaml
 configs:

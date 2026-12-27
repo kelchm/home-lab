@@ -8,7 +8,7 @@ The fork's `lab-1.4.2` branch is upstream's `v1.4.2` plus a few commits, listed 
 |---|---|
 | Hash files from the shared cache on import | `hangar import --from-hf-cache` took names in Hugging Face's newest cache for SHA-256 hashes, so it skipped those files. Only the CLI needs it. |
 | Search descriptions, tags and card titles | Search matched only `namespace/name`. |
-| Show card titles and descriptions in lists and on pages | Lists showed only names, and a page showed its card's title and description only among the raw metadata. |
+| Show card titles and descriptions in lists, collections and on pages | Lists showed only names, and a page showed its card's title and description only among the raw metadata. |
 | Restore the full SecLists licence | Upstream's copy is cut short. |
 
 None has been offered upstream.
