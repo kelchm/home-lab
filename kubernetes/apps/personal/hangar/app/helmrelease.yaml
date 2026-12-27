@@ -67,11 +67,10 @@ spec:
                 value: "true"
               - name: HANGAR_STORAGE_S3_DOWNLOAD_MODE
                 value: proxy
-              # For the SparkNest copy: the importer runs on Athena, so its
-              # uploads never leave the machine. Large uploads now need to reach
-              # the S3 endpoint. Return to proxy afterwards (#2006).
+              # Clients cannot reach the S3 endpoint, so uploads pass through
+              # Hangar. An importer on Athena can use direct; see the runbook.
               - name: HANGAR_STORAGE_S3_UPLOAD_MODE
-                value: direct
+                value: proxy
               # The gateway answers only once it has joined a large upload's parts,
               # which takes more than 15 minutes for a 100 GB file.
               - name: HANGAR_STORAGE_S3_STALL_TIMEOUT
