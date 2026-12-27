@@ -152,6 +152,53 @@ spec:
             summary: Longhorn volume {{ $labels.pvc_namespace }}/{{ $labels.pvc }} has never completed a backup
             description: Volume {{ $labels.volume }} ({{ $labels.pvc_namespace }}/{{ $labels.pvc }}) has reported no successful backup for over 30 hours, so backups were never configured for it or every attempt has failed.
 
+        # Opting a PVC out stops new recurring backups but leaves historical
+        # NAS BackupVolumes in place indefinitely until deleted. Allowlist only
+        # documented issue holds (#925: iot/visionect, printing/bambuddy;
+        # #1282: ai/digikey-mcp, ai/scrobl). Use 1h lookbacks across all three
+        # operands so brief scrape gaps cannot reset the 7-day grace timer.
+        - alert: LonghornExemptVolumeHasBackups
+          expr: |
+            max by (volume, pvc_namespace, pvc) (
+              last_over_time(longhorn_volume_capacity_bytes{cluster="k8s-prod", pvc!=""}[1h])
+            )
+            and on (volume)
+            count by (volume) (
+              last_over_time(longhorn_backup_state{cluster="k8s-prod", backup!~"backup-04041ce26aba429f|backup-1fe48ed44bab4b49|backup-35b8f599768b43c9|backup-f094b773b9c24512|backup-post-bambuddy-history-app"}[1h])
+            )
+            and on (pvc_namespace, pvc)
+            max by (pvc_namespace, pvc) (
+              last_over_time(longhorn:volume_backup_exempt{cluster="k8s-prod"}[1h])
+            )
+          for: 7d
+          labels:
+            severity: warning
+          annotations:
+            summary: Backup-exempt volume {{ $labels.pvc_namespace }}/{{ $labels.pvc }} still has NAS backups
+            description: Volume {{ $labels.volume }} ({{ $labels.pvc_namespace }}/{{ $labels.pvc }}) is opted out via no-backup, but non-hold Longhorn backups have remained on the NAS for 7 days. Inspect individual Backup CRs first and preserve any tracked holds before deleting unwanted Backup CRs (or the BackupVolume CR if no holds remain).
+            runbook_url: https://github.com/kelchm/home-lab/blob/main/docs/runbooks/longhorn-backup-restore.md#existing-backups-survive-the-opt-out
+
+        # Manual Longhorn backups carry no RecurringJob label and never expire
+        # under recurring retention. Comparing presence across a 14d offset
+        # survives vmalert restarts and catches forgotten ad-hoc backups while
+        # excluding documented #925 and #1282 holds.
+        - alert: LonghornManualBackupAged
+          expr: |
+            max by (volume, backup) (
+              last_over_time(longhorn_backup_state{cluster="k8s-prod", recurring_job="", backup!~"backup-04041ce26aba429f|backup-1fe48ed44bab4b49|backup-35b8f599768b43c9|backup-f094b773b9c24512|backup-post-bambuddy-history-app"}[1h])
+            )
+            and on (volume, backup)
+            max by (volume, backup) (
+              last_over_time(longhorn_backup_state{cluster="k8s-prod", recurring_job="", backup!~"backup-04041ce26aba429f|backup-1fe48ed44bab4b49|backup-35b8f599768b43c9|backup-f094b773b9c24512|backup-post-bambuddy-history-app"}[1h] offset 14d)
+            )
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: Manual Longhorn backup {{ $labels.backup }} is over 14 days old
+            description: Manual backup {{ $labels.backup }} for volume {{ $labels.volume }} has no RecurringJob and has remained on the NAS for over 14 days. Delete only this Backup CR (kubectl -n longhorn-system delete backups.longhorn.io {{ $labels.backup }}) and any matching local Snapshot CR once no longer needed, or record it as a tracked hold; do not delete the whole BackupVolume CR.
+            runbook_url: https://github.com/kelchm/home-lab/blob/main/docs/runbooks/longhorn-backup-restore.md#retiring-manual-backups
+
     - name: longhorn-volume-health
       labels:
         cluster: k8s-prod

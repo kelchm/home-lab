@@ -158,3 +158,81 @@ tests:
       - eval_time: 505h
         alertname: LonghornBackupVolumeOrphaned
         exp_alerts: []
+
+  - name: Exempt volumes with non-hold backups warn after 7 days while tracked holds stay quiet
+    interval: 1h
+    input_series:
+      - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-exempt-leftover",backup="backup-old-1",recurring_job="backup-daily"}
+        values: 3+0x200
+      - series: longhorn_volume_capacity_bytes{cluster="k8s-prod",volume="pvc-exempt-leftover",pvc_namespace="observability",pvc="vmsingle"}
+        values: 53687091200+0x200
+      - series: kube_persistentvolumeclaim_labels{cluster="k8s-prod",namespace="observability",persistentvolumeclaim="vmsingle",label_recurring_job_group_longhorn_io_no_backup="enabled"}
+        values: 1+0x200
+      # Tracked #1282 hold on exempt ai/scrobl must stay quiet.
+      - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-scrobl",backup="backup-35b8f599768b43c9"}
+        values: 3+0x200
+      - series: longhorn_volume_capacity_bytes{cluster="k8s-prod",volume="pvc-scrobl",pvc_namespace="ai",pvc="scrobl"}
+        values: 1073741824+0x200
+      - series: kube_persistentvolumeclaim_labels{cluster="k8s-prod",namespace="ai",persistentvolumeclaim="scrobl",label_recurring_job_group_longhorn_io_no_backup="enabled"}
+        values: 1+0x200
+      # Non-exempt backed-up volume must stay quiet.
+      - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-normal",backup="backup-daily-1",recurring_job="backup-daily"}
+        values: 3+0x200
+      - series: longhorn_volume_capacity_bytes{cluster="k8s-prod",volume="pvc-normal",pvc_namespace="media",pvc="jellyfin"}
+        values: 21474836480+0x200
+    alert_rule_test:
+      - eval_time: 167h
+        alertname: LonghornExemptVolumeHasBackups
+        exp_alerts: []
+      - eval_time: 168h
+        alertname: LonghornExemptVolumeHasBackups
+        exp_alerts:
+          - exp_labels:
+              cluster: k8s-prod
+              severity: warning
+              volume: pvc-exempt-leftover
+              pvc_namespace: observability
+              pvc: vmsingle
+            exp_annotations:
+              summary: Backup-exempt volume observability/vmsingle still has NAS backups
+              description: Volume pvc-exempt-leftover (observability/vmsingle) is opted out via no-backup, but non-hold Longhorn backups have remained on the NAS for 7 days. Inspect individual Backup CRs first and preserve any tracked holds before deleting unwanted Backup CRs (or the BackupVolume CR if no holds remain).
+              runbook_url: https://github.com/kelchm/home-lab/blob/main/docs/runbooks/longhorn-backup-restore.md#existing-backups-survive-the-opt-out
+
+  - name: Unallowlisted manual backups warn after 14 days while recurring backups and tracked holds stay quiet
+    interval: 1h
+    input_series:
+      - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-adhoc",backup="backup-forgotten-manual"}
+        values: 3+0x400
+      # Fresh manual backup created at 200h is not yet 14 days old at 337h.
+      - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-fresh",backup="backup-fresh-manual"}
+        values: _x200 3+0x200
+      # Recurring backup is never flagged.
+      - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-rec",backup="backup-weekly-1",recurring_job="backup-weekly"}
+        values: 3+0x400
+      # Tracked #925 and #1282 holds stay quiet.
+      - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-bambuddy",backup="backup-post-bambuddy-history-app"}
+        values: 3+0x400
+      - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-visionect",backup="backup-04041ce26aba429f"}
+        values: 3+0x400
+      - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-digikey",backup="backup-1fe48ed44bab4b49"}
+        values: 3+0x400
+      - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-digikey",backup="backup-f094b773b9c24512"}
+        values: 3+0x400
+      - series: longhorn_backup_state{cluster="k8s-prod",volume="pvc-scrobl",backup="backup-35b8f599768b43c9"}
+        values: 3+0x400
+    alert_rule_test:
+      - eval_time: 335h
+        alertname: LonghornManualBackupAged
+        exp_alerts: []
+      - eval_time: 337h
+        alertname: LonghornManualBackupAged
+        exp_alerts:
+          - exp_labels:
+              cluster: k8s-prod
+              severity: warning
+              volume: pvc-adhoc
+              backup: backup-forgotten-manual
+            exp_annotations:
+              summary: Manual Longhorn backup backup-forgotten-manual is over 14 days old
+              description: Manual backup backup-forgotten-manual for volume pvc-adhoc has no RecurringJob and has remained on the NAS for over 14 days. Delete only this Backup CR (kubectl -n longhorn-system delete backups.longhorn.io backup-forgotten-manual) and any matching local Snapshot CR once no longer needed, or record it as a tracked hold; do not delete the whole BackupVolume CR.
+              runbook_url: https://github.com/kelchm/home-lab/blob/main/docs/runbooks/longhorn-backup-restore.md#retiring-manual-backups

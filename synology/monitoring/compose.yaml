@@ -29,6 +29,7 @@ services:
     command:
       - --web.listen-address=127.0.0.1:9100
       - --path.rootfs=/host
+      - --collector.textfile.directory=/textfile
       # Container Manager re-mounts every share under all_shares.
       - --collector.filesystem.mount-points-exclude=^/(dev|proc|run|sys|tmp|volume1/@appdata/ContainerManager/all_shares|volume1/@docker|volume1/[^/]+/#snapshot)($|/)
       - --collector.netdev.device-exclude=^(docker.*|sit0|ovs-system)$
@@ -36,6 +37,7 @@ services:
     volumes:
       # DSM's root is not a shared mount, so Docker refuses rslave.
       - /:/host:ro
+      - /volume1/docker/monitoring/textfile:/textfile:ro
     mem_limit: 128m
 
   snmp-exporter:
