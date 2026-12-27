@@ -55,7 +55,11 @@ A wait gives others time to notice a bad or hijacked release. [`minimumReleaseAg
 | CLI tools in `.mise.toml` | 3 days | Review. They run beside the cluster credentials and the SOPS key. |
 | Cluster images and charts | None | Review, except Broadsheet. Most have no release date, and a wait would delay [security fixes](#security-fixes). |
 
-Ticking a pending update on the Dashboard skips its wait. For GitHub Actions it also merges to `main` at once, without tests. For anything else it only opens the PR, so use it for an urgent CLI fix.
+Ticking a pending update on the Dashboard creates its branch early:
+
+- **GitHub Actions releases** merge to `main` at once, without their wait or tests. Don't tick these.
+- **CLI tools** get a PR to review, so tick one for an urgent fix.
+- **The Renovate CI image** gets a PR that still waits out its three days and tests before merging.
 
 ## CI workflow images
 

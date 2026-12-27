@@ -12,7 +12,7 @@ Renovate may open PRs at any time; they arrive whenever the hosted bot processes
 - Get the queue from `gh pr list --author app/renovate --limit 100 --json number,title,labels,mergeable,statusCheckRollup` (the default limit of 30 has been smaller than a batch). `type/*` labels give the update type, `!` marks a major, and `area/*` says where it lands. The Renovate Dashboard issue lists updates awaiting approval.
 - Account for every open PR. One left out of the summary is how a sensitive update slips into a routine merge.
 - A failed Renovate Problems run means the Dashboard lists a repository problem or couldn't be read; follow [the response](../../../docs/runbooks/dependency-updates.md#renovate-problems). A passing run does not show that Renovate is running.
-- Don't tick a pending GitHub Actions update on the Dashboard: it merges to `main` at once, skipping its wait and tests. [Release-age waits](../../../docs/runbooks/dependency-updates.md#release-age-waits) lists what waits and why.
+- Don't tick a pending GitHub Actions update on the Dashboard: it merges to `main` at once, skipping its wait and tests. [Release-age waits](../../../docs/runbooks/dependency-updates.md#release-age-waits) covers what waits, and what ticking does to other updates.
 - A GitHub Actions digest PR means an existing tag moved to other code. Treat it as a possible hijack until upstream explains the change.
 - Before merging, record the health of Flux, pods and alerts, so new breakage can be told from old.
 - Merge a component split across PRs as a set, for example a CRD chart and its OCI image, or a `bootstrap/` seed and its HelmRelease.

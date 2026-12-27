@@ -286,7 +286,7 @@
     {
       // The workflow test imports Renovate internals; check compatibility before a bump lands.
       // Use the Docker Hub copy: Renovate has no release dates for ghcr.io, so a wait
-      // there never ends. Same-tag digests have no date either, so they get reviewed.
+      // there never ends. Same-tag digests need review, as for Actions.
       // It releases several times a day, so offer it weekly.
       description: "Renovate CI image: test before merging",
       matchManagers: ["github-actions"],

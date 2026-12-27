@@ -165,26 +165,41 @@ for (const [name, content] of [['workflow', workflow], ['multiline fixture', fix
   }
 }
 
-for (const [depName, updateType, expected] of [
-  ['actions/checkout', 'minor', { automerge: true, automergeType: 'branch', minimumReleaseAge: '3 days' }],
-  ['actions/checkout', 'digest', { automerge: false, minimumReleaseAge: null }],
-  [renovate, 'minor', { automerge: true, automergeType: 'pr', ignoreTests: false, minimumReleaseAge: '3 days' }],
-  [renovate, 'digest', { automerge: false, minimumReleaseAge: null }],
+// Which updates wait, and which merge without review.
+const review = { automerge: false, minimumReleaseAge: null };
+const actionRelease = { automerge: true, automergeType: 'branch', ignoreTests: true, minimumReleaseAge: '3 days' };
+const imageRelease = {
+  automerge: true, automergeType: 'pr', ignoreTests: false, minimumReleaseAge: '3 days', schedule: ['* * * * 1'],
+};
+const cliTool = { automerge: false, minimumReleaseAge: '3 days' };
+for (const [depName, policies] of [
+  ['actions/checkout', { patch: actionRelease, minor: actionRelease, major: review, digest: review }],
+  ['astral-sh/uv', { patch: actionRelease, minor: actionRelease, major: review }],
+  [renovate, { patch: imageRelease, minor: imageRelease, major: review, digest: review }],
+  ['aqua:helm/helm', { patch: cliTool, minor: cliTool, major: cliTool }],
 ]) {
-  test(`${depName}: ${updateType} updates ${expected.automerge ? 'merge themselves after three days' : 'need review'}`, async () => {
-    const files = await extract(workflow);
-    const deps = Object.values(files).flat().flatMap((file) => file.deps).filter((dep) => dep.depName === depName);
-    assert.ok(deps.length, 'the workflow must use this dependency');
-    for (const dep of deps) {
-      const newValue = updateType === 'digest' ? dep.currentValue : dep.currentValue.replace(/\d+$/, '999');
-      dep.updates = [{ updateType, newValue, newVersion: newValue, newDigest: digest('f') }];
-    }
-    const { branches } = await branchifyUpgrades(config, files);
-    assert.equal(branches.length, 1);
-    for (const upgrade of branches[0].upgrades) {
-      for (const [key, value] of Object.entries(expected)) assert.equal(upgrade[key], value, key);
-    }
-  });
+  for (const [updateType, expected] of Object.entries(policies)) {
+    test(`${depName}: ${updateType} update policy`, async () => {
+      const files = await extract(workflow);
+      files.mise = [{
+        packageFile: '.mise.toml',
+        deps: [{
+          depName: 'aqua:helm/helm', packageName: 'helm/helm', datasource: 'github-tags', currentValue: '4.3.3', updates: [],
+        }],
+      }];
+      const deps = Object.values(files).flat().flatMap((file) => file.deps).filter((dep) => dep.depName === depName);
+      assert.ok(deps.length, 'the dependency must be extracted');
+      for (const dep of deps) {
+        const newValue = updateType === 'digest' ? dep.currentValue : `${dep.currentValue}9`;
+        dep.updates = [{ updateType, newValue, newVersion: newValue, newDigest: digest('f') }];
+      }
+      const { branches } = await branchifyUpgrades(config, files);
+      assert.equal(branches.length, 1);
+      for (const upgrade of branches[0].upgrades) {
+        for (const [key, value] of Object.entries(expected)) assert.deepEqual(upgrade[key], value, key);
+      }
+    });
+  }
 }
 
 test('the alignment guard rejects a tag or digest changed in only one Flate job', async () => {
