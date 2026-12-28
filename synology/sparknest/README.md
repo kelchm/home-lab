@@ -8,7 +8,7 @@ On 2026-12-28 every file in SparkNest was compared with Hangar by SHA-256, and H
 
 | Only in SparkNest | Size | What it is |
 |---|---|---|
-| Ollama `muse-glimmer:30b-mlx` | 21 GB | An MLX build of Muse Glimmer. Ollama now offers a newer build under the same name, so this one may not be downloadable again. **Needs a decision before anything is deleted.** |
+| Ollama `muse-glimmer:30b-mlx` | 21 GB | An MLX build of Muse Glimmer. Ollama now offers a newer build under the same name, so this one may not be downloadable again. The owner decided on 2026-12-28 that it is not needed. |
 | `imports/spark-1` and `imports/spark-2`, `runtime-inputs` | 212 GB | The halves of one model that each Spark prepared for itself. The whole model is in Hangar. |
 | Ollama `memory-qwen3.8-27b:q6` | 25 GB | The same weights as a file in Hangar, with two metadata entries in another order. Its settings were `num_ctx 16384` and `temperature 0`. |
 | Two partial downloads and a test model | 25 MB | Index files, sample images and `tiny-gpt2` |
@@ -37,7 +37,6 @@ Stopping SparkNest frees no space. Its files, about 2.1 TiB, stay in `/volume1/m
 
 Before deleting:
 
-- Decide about `muse-glimmer:30b-mlx`.
 - Accept that Hangar then holds the only copy of the models that are gone upstream, which its `gone-upstream` collection lists. Model weights are not sent off-site, by choice.
 - Compare again if anything was added to SparkNest after 2026-12-28.
 
