@@ -8,11 +8,27 @@ Everything runs in one pod, `media/audiomuse`: the web app, the worker and their
 
 1. In Navidrome, open **Users** from the user menu and create a user named `audiomuse` with a new password. Leave **Is Admin** off. Playlists AudioMuse makes belong to this user and are public, so everyone sees them.
 2. Open `https://audiomuse.home.kelch.io`. The setup page has the server type and address filled in. Enter the `audiomuse` user and password, leave authentication off, and save.
-3. Start an analysis from **Analysis and Clustering**. Similar songs work once it finishes. It is limited to four CPU cores and continues where it stopped after a restart.
+3. Start an analysis from **Analysis and Clustering**. Set **Number of Recent Albums** to try part of the library first; 0 means all of it. Similar songs work once it finishes.
 4. In Navidrome, open **Plugins** from the user menu, then **AudioMuse-AI Instant Mix**. Set the API URL to `http://audiomuse.media.svc.cluster.local:8000`, leave the token empty, save, and switch the plugin on.
 5. Pick an analyzed song in Navidrome and choose **Instant Mix**.
 
 New music is analyzed only when an analysis runs. To do that on a schedule, use **Scheduled Tasks** in AudioMuse.
+
+## How long an analysis takes
+
+The worker downloads and listens to every song once, using up to two CPU cores. Later runs skip songs already done, so an interrupted analysis can simply be started again.
+
+Measured on an Apple M5 Max with real songs, limited to the number of cores shown:
+
+| | Per song | Worker memory |
+|---|---|---|
+| Two cores, no lyrics (as deployed) | 5 s | 1.3 GiB |
+| Four cores, no lyrics | 4 s | 1.4 GiB |
+| Four cores, with lyrics | 25 s | 2.5 GiB |
+
+The cluster nodes are slower, an estimated two to four times: 3 to 6 hours per 1,000 songs as deployed. Building the search indexes afterwards is quick, about a minute for thousands of made-up songs in the same test, and their database was under 300 MB.
+
+Lyrics are off. They add lyrics search, the instrumental filter, album creation and the plugin's *Lyrics by Song* mode. Similar songs, similar artists, the map, song paths and text search work without them. To add them, switch lyrics on under **Machine Learning Models** on the setup page and run another analysis; it fills in only the missing part. The lyrics step barely uses more than one core, so a second worker speeds it up and a higher CPU limit does not.
 
 ## Updating
 
