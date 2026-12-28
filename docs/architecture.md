@@ -374,6 +374,7 @@ DHCP and IPv6 are disabled on this network. Its VMs are single-homed VLAN-local 
 10.32.10.10-.19   Macs                       .10 hyperion, .11 persephone
 10.32.10.20-.29   Fleet laptops              .20 talaria, .21 thinkpad, .22 motile
 10.32.10.30-.39   Handhelds / cyberdecks     .30 hackberry, .31 uconsole
+10.32.10.40-.49   Main-placed guests         Static; .40 printer-watch (pve-sbx-1 VM 201)
 10.32.10.100-.254 DHCP                       Dynamic scope
 ```
 

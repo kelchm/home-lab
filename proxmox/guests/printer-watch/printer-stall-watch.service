@@ -1,0 +1,28 @@
+# Installed masked. The printer accepts one console session, so this must not run while another host holds it.
+[Unit]
+Description=Printer console watch (single long-lived session)
+Wants=network-online.target
+After=network-online.target nftables.service
+
+[Service]
+User=printer-watch
+# The script reads a reference file by relative path.
+WorkingDirectory=/opt/printer-watch
+EnvironmentFile=/etc/printer-watch/stall-watch.env
+# The shim directory comes first so the script's `ping -W 5000` means 5 s here too.
+Environment=PATH=/opt/printer-watch/shim:/usr/bin:/bin
+ExecStart=/usr/bin/python3 /opt/printer-watch/stall-watch-v2.py ${STALL_WATCH_LOG}
+# The script writes the log itself and repeats every line on stdout.
+StandardOutput=null
+StandardError=journal
+Restart=always
+# Every restart is a new console login, so keep them far apart.
+RestartSec=300
+ReadWritePaths=/var/lib/printer-watch
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
