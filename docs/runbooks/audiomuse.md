@@ -47,6 +47,16 @@ If it was not, fix the cause and restart Navidrome to try again. Navidrome switc
 
 Settings saved on AudioMuse's setup page are kept in its database and win over the environment variables in the HelmRelease.
 
+## Stopping it
+
+Stop both pods before restoring the database volume or removing the app. The worker is a separate client of the database, and once the network policy is gone nothing guards the web app.
+
+```sh
+kubectl -n media scale deployment/audiomuse deployment/audiomuse-worker --replicas=0
+```
+
+After a restore, scale both back to 1.
+
 ## Removing
 
-Delete the plugin's init container and the `ND_AGENTS` line from Navidrome, the `audiomuse` rules from its network policy, and the `audiomuse` app with its gateway rule and callback URL. That deletes the analysis. Then delete `/data/plugins/audiomuseai.ndp` from Navidrome's volume and restart it.
+Stop it first. Then delete the plugin's init container and the `ND_AGENTS` line from Navidrome, the `audiomuse` rules from its network policy, and the `audiomuse` app with its gateway rule and callback URL. That deletes the analysis. Then delete `/data/plugins/audiomuseai.ndp` from Navidrome's volume and restart it.

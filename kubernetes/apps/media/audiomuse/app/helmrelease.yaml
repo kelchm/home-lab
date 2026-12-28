@@ -177,9 +177,12 @@ spec:
                 spec:
                   exec:
                     command: ["awk", "/^MemAvailable:/{exit !($2 >= 4 * 1048576)}", "/proc/meminfo"]
-                  periodSeconds: 5
+                  # GLM's own guard acts after 4 seconds. Nothing needs saving:
+                  # the queue hands unfinished work out again.
+                  periodSeconds: 2
+                  timeoutSeconds: 3
                   failureThreshold: 1
-                  terminationGracePeriodSeconds: 5
+                  terminationGracePeriodSeconds: 1
             env:
               <<: *env
               SERVICE_TYPE: worker
