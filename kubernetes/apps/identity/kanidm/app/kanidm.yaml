@@ -15,7 +15,7 @@ spec:
     displayName: auth.home.kelch.io
 
   # renovate: datasource=docker depName=docker.io/kanidm/server
-  image: kanidm/server:1.12.4
+  image: kanidm/server:1.12.4@sha256:d806c9b1ed39ee066b4128afc09d9b5ede5dd815e6b9ee272aef44f21976677f
 
   logLevel: info
 

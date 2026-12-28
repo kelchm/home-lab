@@ -284,6 +284,21 @@
       ignoreTests: true,
     },
     {
+      // The github-actions manager also reads the `version` given to
+      // setup-buildx-action, and would merge an update untested. The annotated
+      // tracker opens a PR, which builds the images first.
+      description: "Buildx: track only the annotated version",
+      matchManagers: ["github-actions"],
+      matchPackageNames: ["docker/buildx"],
+      enabled: false,
+    },
+    {
+      description: "Buildx: wait before offering a release",
+      matchManagers: ["custom.regex"],
+      matchPackageNames: ["docker/buildx"],
+      minimumReleaseAge: "3 days",
+    },
+    {
       // The workflow test imports Renovate internals; check compatibility before a bump lands.
       // Use the Docker Hub copy: Renovate has no release dates for ghcr.io, so a wait
       // there never ends. Same-tag digests need review, as for Actions.

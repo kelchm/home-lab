@@ -52,6 +52,7 @@ A wait gives others time to notice a bad or hijacked release. [`minimumReleaseAg
 | GitHub Actions digest changes | None | Review. The version is unchanged, so its tag moved, which is how `tj-actions/changed-files` and `trivy-action` were hijacked. Copied commit dates can defeat a wait. |
 | Renovate CI image minor and patch releases | 3 days, offered on Mondays (UTC) | Automatic, once tests pass. It comes from Docker Hub, whose image is identical to the `ghcr.io` one. |
 | Flate CI image | None, as it is only on `ghcr.io` | Review |
+| Buildx in the image workflows | 3 days | Review. The PR builds the images with it. |
 | CLI tools in `.mise.toml` | 3 days | Review. They run beside the cluster credentials and the SOPS key. |
 | Cluster images and charts | None | Review, except Broadsheet. Most have no release date, and a wait would delay [security fixes](#security-fixes). |
 

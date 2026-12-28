@@ -19,6 +19,10 @@ spec:
   values:
     fullnameOverride: traefik-admin
 
+    # Renovate tracks releases, and the network policy blocks this check.
+    global:
+      checkNewVersion: false
+
     # OIDC RP plugin loaded via yaegi. Traefik downloads plugins once during
     # process startup and does not retry a failed install. Fail the process if
     # that download, verification, or load fails so Kubernetes retries it
