@@ -8,7 +8,7 @@ It is private. The household gateway serves it at home, and NetBird's existing p
 
 | Part | Detail |
 |---|---|
-| App | One pod in `personal`, running Hangar 1.4.2 with [small changes from our fork](../../kubernetes/apps/personal/hangar/image/README.md). Downloads pass through it, so readers never need the S3 endpoint. While `HANGAR_STORAGE_S3_UPLOAD_MODE` is `direct`, large files sent with the `hangar` CLI or Git LFS go straight to that endpoint, so the machine that sends them must reach it. `hf upload` normally still goes through the pod. Large uploads from the web page fail in this mode, because the bucket has no CORS rules. |
+| App | One pod in `personal`, running Hangar 1.4.2 with [small changes from our fork](../../kubernetes/apps/personal/hangar/image/README.md). Downloads pass through it, so readers never need the S3 endpoint, unless they use [the address for the Sparks](#faster-downloads-on-the-sparks). While `HANGAR_STORAGE_S3_UPLOAD_MODE` is `direct`, large files sent with the `hangar` CLI or Git LFS go straight to that endpoint, so the machine that sends them must reach it. `hf upload` normally still goes through the pod. Large uploads from the web page fail in this mode, because the bucket has no CORS rules. |
 | Database | `hangar-db`, two instances, with WAL archiving and daily base backups to `k8s-prod-hangar-db`. It holds every name, version and card. See the [CloudNativePG runbook](cnpg-backup-restore.md). |
 | Files | Bucket `k8s-prod-hangar` on [Athena's S3 store](../../synology/s3-storage/README.md). Large files are stored whole, once each, named by SHA-256; everything else is in ordinary Git packs. |
 | Sign-in | People use Kanidm (`ops-admins`, who are Hangar admins). Machines use local accounts and tokens. |
@@ -90,6 +90,23 @@ That pattern also reaches files in deeper folders.
 
 The files of an interrupted push are never listed; run it again and it continues. If it was the first push, the dataset can exist empty until then. A pull checks every file's hash. Pack very many small files into one archive first. Files over 50 GB need `hangar pull`, because `hf download` refuses them. Prefer `hangar push` to `hf upload`: Hangar keeps a second copy of what `hf upload` sends for 28 days.
 
+### Faster downloads on the Sparks
+
+On a Spark, use `https://hangar-direct.home.kelch.io` as `HF_ENDPOINT` or `HANGAR_CLI_URL`. It is the same Hangar with the same tokens, but the `hangar` CLI keeps its login per address, so run `hangar login --url https://hangar-direct.home.kelch.io` once or set `HANGAR_CLI_TOKEN`. It answers a download of a large file with a link to Athena's S3 endpoint that works for an hour. Files that pass through Hangar share its node's 1GbE port.
+
+| Spark, 2026-12-28 | Speed |
+|---|---|
+| Through Hangar | 114 MB/s |
+| Direct, one file on one connection | 145–158 MB/s |
+| Direct, 8 files at once, as `hf download` does by default | 449–469 MB/s |
+| Direct, one file on 8 connections | 479–585 MB/s |
+
+One connection is slow because Athena reads only 4 MB ahead and each drive takes about 22 ms to answer.
+
+- **Pods need the host's network.** Ordinary pods cannot reach the S3 endpoint, on any node. Give a pod that downloads `hostNetwork: true` and `dnsPolicy: ClusterFirstWithHostNet`; without the second it cannot look up our names.
+- **Use it only where the S3 endpoint is reachable.** Elsewhere, such as over NetBird, small files arrive and large ones time out. Use `https://hangar.home.kelch.io` there.
+- **Only `hf`, `hangar pull` and other Hugging Face clients go direct.** Git LFS and Ollama still pass through Hangar. llama.cpp's own downloader fails on this address; fetch the file first.
+
 ## Add a project or a machine
 
 Create an admin-scope token under **Settings**, **Tokens**, and pass it in the environment.
@@ -101,7 +118,7 @@ scripts/hangar/access.py machine thinkpad   # writes .private/hangar-thinkpad.to
 scripts/hangar/access.py cancel thinkpad    # shuts it out at once
 ```
 
-Running `machine` again replaces the token. A cancelled machine can still finish sending an upload it had already started, for up to a day, but cannot save it as a dataset.
+Running `machine` again replaces the token. A cancelled machine can still finish sending an upload it had already started, for up to a day, but cannot save it as a dataset. A direct download link it already has works until the link is an hour old.
 
 A machine can read, add and update in every project. It cannot delete a project's datasets or rewrite the history of `main`, so an overwritten version stays there. It can delete tags and other branches, and repositories it creates outside the projects, under its own name. An admin can restore any deleted repository for 35 days.
 
