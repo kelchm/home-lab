@@ -1,6 +1,6 @@
 # Hangar image
 
-Upstream's Hangar 1.4.2 image with its binary rebuilt from [our fork](https://github.com/kelchm/hangar/tree/lab-1.4.2). `.github/workflows/hangar-image.yaml` builds it for `linux/amd64`, tries it, and publishes `ghcr.io/kelchm/home-lab/hangar` from `main`.
+Upstream's Hangar 1.4.2 image with its binary rebuilt from [our fork](https://github.com/kelchm/hangar/tree/lab-1.4.2). `.github/workflows/hangar-image.yaml` builds it for `linux/amd64` and tries it, builds it for `linux/arm64` too, for pods on the Sparks that need the `hangar` CLI, and publishes `ghcr.io/kelchm/home-lab/hangar` from `main`.
 
 The fork's `lab-1.4.2` branch is upstream's `v1.4.2` plus a few commits, listed in its [MODIFICATIONS.md](https://github.com/kelchm/hangar/blob/lab-1.4.2/MODIFICATIONS.md):
 
@@ -11,6 +11,7 @@ The fork's `lab-1.4.2` branch is upstream's `v1.4.2` plus a few commits, listed 
 | Show card titles and descriptions in lists, collections and on pages | Lists showed only names, and a page showed its card's title and description only among the raw metadata. |
 | Convert a partly pulled dataset once | Hangar rebuilt such a dataset's previews about once a second without end, which put a steady load on Athena's drives. |
 | `HANGAR_STORAGE_S3_REDIRECT_HOSTS` | Lets the Sparks download straight from Athena on a second address, while everything else still passes through Hangar. |
+| Download eight files at once, each on its own connection | `hangar pull` sent four files over one connection, which held a Spark to about 200 MB/s. |
 | Restore the full SecLists licence | Upstream's copy is cut short. |
 
 None has been offered upstream.
