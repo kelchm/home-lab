@@ -21,6 +21,10 @@ spec:
   interval: 1h
   values:
     fullnameOverride: traefik-services
+
+    # Renovate tracks releases, and the network policy blocks this check.
+    global:
+      checkNewVersion: false
     podDisruptionBudget:
       enabled: true
       maxUnavailable: 1

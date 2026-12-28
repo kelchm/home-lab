@@ -73,7 +73,7 @@ spec:
         - name: reconcile
           # alpine-based image; rancher/kubectl is distroless (no /bin/sh)
           # which the reconcile loop needs.
-          image: docker.io/alpine/k8s:1.37.4
+          image: docker.io/alpine/k8s:1.37.4@sha256:cab28545efcaa712d0493994d01040683f625ee4db65aa43c37d8e666a65a887
           command:
             - /bin/sh
             - -c
