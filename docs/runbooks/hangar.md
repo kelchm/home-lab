@@ -174,11 +174,9 @@ That cache keeps large files in a shared `hub/blobs` folder. When importing a co
 
 For a model that is gone upstream, create its owner as an organisation first, then tag the import with its old commit ID. It becomes an ordinary repository, not a mirror, so add `--offline` if you have to run its import again.
 
-### Copy SparkNest in
+### Import a cache that is on Athena
 
-SparkNest's export and the bucket are both on Athena, so run the importer there. This needs `HANGAR_STORAGE_S3_UPLOAD_MODE: direct`: the weights then go to Athena's own address and stay on the machine, and only Hangar's read-back, which checks each file's hash, crosses the network. The export is mounted read-only.
-
-This covers the export's Hugging Face cache, which is most of it. Another 113 GB under `imports/` needs its own imports: Ollama, ComfyUI, OCR models, and our own adapters and checkpoints. The LM Studio files are already in the cache. Leave out `imports/spark-1/runtime-inputs` and `imports/spark-2/runtime-inputs`, 212 GB of per-machine halves of a model that SparkNest also holds whole.
+The bucket is on Athena too, so run the importer there. [SparkNest](../../synology/sparknest/README.md) was copied in this way on 2026-12-26 and 27. This needs `HANGAR_STORAGE_S3_UPLOAD_MODE: direct`: the weights then go to Athena's own address and stay on the machine, and only Hangar's read-back, which checks each file's hash, crosses the network. The cache is mounted read-only.
 
 ```sh
 # Use a short-lived admin token and cancel it afterwards. Standard input keeps
@@ -186,7 +184,7 @@ This covers the export's Hugging Face cache, which is most of it. Another 113 GB
 ssh kelchm@10.32.20.5 'export HANGAR_CLI_TOKEN="$(cat)" &&
   sudo --preserve-env=HANGAR_CLI_TOKEN /usr/local/bin/docker run --rm --name hangar-import \
     --network host --user 0:0 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp -e HOME=/tmp \
-    -v /volume1/models/sparknest/recovery/final-acceptance-20261108/export/hf-home/hub:/cache/hub:ro \
+    -v <folder of the cache>/hub:/cache/hub:ro \
     -e HANGAR_CLI_URL=https://hangar.home.kelch.io -e HANGAR_CLI_TOKEN \
     <image> import --from-hf-cache /cache/hub --only "<owner>/<model>" --json' < <token file>
 ```
