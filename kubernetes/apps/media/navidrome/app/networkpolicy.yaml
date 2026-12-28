@@ -22,7 +22,11 @@ spec:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: media
             app.kubernetes.io/name: audiomuse
-            io.cilium.k8s.policy.serviceaccount: audiomuse
+            io.cilium.k8s.policy.serviceaccount: audiomuse-app
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: media
+            app.kubernetes.io/name: audiomuse
+            io.cilium.k8s.policy.serviceaccount: audiomuse-worker
       toPorts:
         - ports:
             - port: "4533"
@@ -42,7 +46,7 @@ spec:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: media
             app.kubernetes.io/name: audiomuse
-            io.cilium.k8s.policy.serviceaccount: audiomuse
+            io.cilium.k8s.policy.serviceaccount: audiomuse-app
       toPorts:
         - ports:
             - port: "8000"

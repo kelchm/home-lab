@@ -10,6 +10,10 @@ SparkRun, `.taskfiles/sparks/`, and the host-pushed Docker Compose monitoring st
 
 Cluster observability on Talos (`node-exporter`, `smartctl-exporter`, `nvidia-gpu-exporter`, Fluent Bit, and the `spark-inference` `PodMonitor`) collects host, GPU, log, and inference telemetry for `k8s-prod-spark-1` and `k8s-prod-spark-2`. The former host-pushed monitoring project (`sparks/monitoring/`, deployed by `doco-cd`, including `sparkDash` on `spark-1`) has been retired and removed.
 
+## AudioMuse worker
+
+`media/audiomuse-worker` analyzes music on two of spark-1's CPU cores, without the GPU. It uses about 300 MiB when idle and up to 3 GiB during an analysis, and stops itself when the node has less than 4 GiB free. Cancel a running analysis before benchmarking on spark-1; see [the AudioMuse runbook](../docs/runbooks/audiomuse.md#how-long-an-analysis-takes).
+
 ## Build worker
 
 `spark-builder` is one pod on `k8s-prod-spark-1` with a BuildKit container and a Nix container. It takes Talos kernel, CUDA image and NixOS builds off the Mac while GLM keeps serving. Flux deploys it from [`kubernetes/apps/build/`](../kubernetes/apps/build/spark-builder/app/statefulset.yaml). Nothing listens on the network: both containers are reached through `kubectl exec`.

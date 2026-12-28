@@ -3,9 +3,11 @@
 # artists its Navidrome plugin adds, and for its own web app's map, song paths
 # and text search. Setup: docs/runbooks/audiomuse.md.
 #
-# One pod: the web app, the worker that analyzes audio, and their PostgreSQL,
-# which listens only on the pod's loopback and so needs no password. It never
-# sees the library mount; it downloads each track from Navidrome.
+# Two pods. The web app and its PostgreSQL share one on the regular nodes,
+# where Longhorn volumes can attach. The worker, which does the listening, runs
+# on spark-1: its cores are fast and mostly idle, while the regular nodes have
+# four older cores each and run the control plane. Neither sees the library
+# mount; tracks are downloaded from Navidrome.
 #
 # Its own login is off. The admin gateway's OIDC middleware is the login, and
 # networkpolicy.yaml keeps everything else out.
@@ -21,6 +23,7 @@ spec:
   values:
     controllers:
       audiomuse:
+        serviceAccount: { identifier: app }
         # One database on one RWO volume.
         strategy: Recreate
         initContainers:
@@ -32,11 +35,13 @@ spec:
               # and restore, so Renovate offers minor releases only.
               repository: docker.io/library/postgres
               tag: 15.20-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
-            args: ["postgres", "-c", "listen_addresses=127.0.0.1"]
             env:
               POSTGRES_USER: &db-user audiomuse
               POSTGRES_DB: &db-name audiomusedb
-              POSTGRES_HOST_AUTH_METHOD: trust
+              # Read only when the volume is first set up.
+              POSTGRES_PASSWORD: &db-password
+                valueFrom:
+                  secretKeyRef: { name: audiomuse-secret, key: POSTGRES_PASSWORD }
               PGDATA: /var/lib/postgresql/data/pgdata
             probes:
               # Over TCP: first-start initialization answers only on the socket.
@@ -68,6 +73,10 @@ spec:
             image: &image
               repository: ghcr.io/neptunehub/audiomuse-ai
               tag: 3.9.0@sha256:74f7865bccef118a128f89ae80d7beedf7ebb0e24db69646964f5f02cc1c07cf
+            # A socket left in /tmp by a killed container makes the entrypoint
+            # give up, and an emptyDir outlives container restarts.
+            command: ["/bin/bash", "-c"]
+            args: ["rm -f /tmp/supervisor.sock; exec /app/docker-entrypoint.sh"]
             # Copied into the database on the first start. After that the
             # setup page's saved values win over changes made here.
             env: &env
@@ -76,6 +85,7 @@ spec:
               POSTGRES_HOST: 127.0.0.1
               POSTGRES_USER: *db-user
               POSTGRES_DB: *db-name
+              POSTGRES_PASSWORD: *db-password
               MEDIASERVER_TYPE: navidrome
               NAVIDROME_URL: http://navidrome.media.svc.cluster.local:4533
               AUTH_ENABLED: "false"
@@ -126,23 +136,64 @@ spec:
                 memory: 512Mi
               limits:
                 memory: 2Gi
-          worker:
+      # Shares spark-1 with GLM, the build worker and GPU experiments, and must
+      # displace none of them. About 37 GiB is free beside GLM, but a big build
+      # takes up to 24 GiB and an experiment can take 18, and GLM restarts if
+      # less than 2.5 GiB is left. So this pod is the one that gives way:
+      # - It starts only with 8 GiB free on the node, and stops below 4. The
+      #   memory limit is a hard cap; do not add replicas.
+      # - The memory request stays small and explicit. A larger one would lower
+      #   this pod's oom_score_adj below GLM's 950.
+      # Songs it missed are picked up by the next analysis.
+      # spark-2 has no room: Glimmer needs 34 GiB free to start.
+      worker:
+        serviceAccount: { identifier: worker }
+        strategy: Recreate
+        pod:
+          nodeSelector:
+            kubernetes.io/hostname: k8s-prod-spark-1
+          tolerations:
+            - key: nvidia.com/gpu
+              operator: Exists
+              effect: NoSchedule
+        containers:
+          app:
             image: *image
+            # /proc/meminfo shows the whole node, including GPU allocations
+            # that Kubernetes does not count.
+            command: ["/bin/bash", "-c"]
+            args:
+              - |
+                until awk '/^MemAvailable:/{exit !($2 >= 8 * 1048576)}' /proc/meminfo; do
+                  echo "Waiting for 8 GiB of free memory on the node"
+                  sleep 15
+                done
+                rm -f /tmp/supervisor.sock
+                exec /app/docker-entrypoint.sh
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  exec:
+                    command: ["awk", "/^MemAvailable:/{exit !($2 >= 4 * 1048576)}", "/proc/meminfo"]
+                  periodSeconds: 5
+                  failureThreshold: 1
+                  terminationGracePeriodSeconds: 5
             env:
               <<: *env
               SERVICE_TYPE: worker
+              POSTGRES_HOST: audiomuse.media.svc.cluster.local
             securityContext: *container-security
             resources:
               requests:
-                cpu: 200m
-                memory: 1Gi
+                cpu: 100m
+                memory: 64Mi
               limits:
-                # AudioMuse sizes its threads from this. A first analysis can
-                # run for days on these four-core nodes, which also run the
-                # control plane. Four CPUs were only 20% faster than two.
+                # Four CPUs were no faster.
                 cpu: "2"
                 # Peaks at 1.4 GiB, or 2.5 GiB with lyrics on.
-                memory: 4Gi
+                memory: 3Gi
     defaultPodOptions:
       automountServiceAccountToken: false
       securityContext:
@@ -158,6 +209,12 @@ spec:
         ports:
           http:
             port: *port
+          # For the worker; networkpolicy.yaml admits nothing else.
+          postgres:
+            port: 5432
+    serviceAccount:
+      app: {}
+      worker: {}
     persistence:
       # Settings and every track's analysis. Losing it means analyzing the
       # library again. In Longhorn's default backup group.
@@ -181,8 +238,7 @@ spec:
               - path: /tmp
                 subPath: tmp
       # Tracks being analyzed, search indexes copied out of the database, and
-      # backups made for download. Not shared: each container keeps its own
-      # process-control socket in /tmp.
+      # backups made for download. Each pod gets its own.
       scratch:
         type: emptyDir
         sizeLimit: 10Gi
@@ -199,7 +255,8 @@ spec:
                 subPath: app/backup
               - path: /tmp
                 subPath: app/tmp
-            worker:
+          worker:
+            app:
               - path: /app/temp_audio
                 subPath: worker/audio
               - path: /app/ivf_cache

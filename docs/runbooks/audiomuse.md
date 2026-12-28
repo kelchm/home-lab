@@ -2,7 +2,7 @@
 
 [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI) analyzes how the music in Navidrome sounds. Its Navidrome plugin then supplies similar songs (Instant Mix) and similar artists, in the web player and in Subsonic apps that ask for them. The map, song paths, text search and playlist tools are in its own web app, `https://audiomuse.home.kelch.io`, behind Kanidm sign-in for `arr-admins`.
 
-Everything runs in one pod, `media/audiomuse`: the web app, the worker and their PostgreSQL. It has no internet access and never touches the NAS; it downloads each track from Navidrome. Its own login is off, so the admin gateway and the [network policy](../../kubernetes/apps/media/audiomuse/app/networkpolicy.yaml) are what keep people out.
+The web app and its PostgreSQL run in `media/audiomuse` on the regular nodes. The worker, which does the analysis, is `media/audiomuse-worker` on `k8s-prod-spark-1`. Neither has internet access or touches the NAS; the worker downloads each track from Navidrome. Its own login is off, so the admin gateway and the [network policy](../../kubernetes/apps/media/audiomuse/app/networkpolicy.yaml) are what keep people out.
 
 ## First setup
 
@@ -16,19 +16,22 @@ New music is analyzed only when an analysis runs. To do that on a schedule, use 
 
 ## How long an analysis takes
 
-The worker downloads and listens to every song once, using up to two CPU cores. Later runs skip songs already done, so an interrupted analysis can simply be started again.
+The worker downloads and listens to every song once, on two of spark-1's CPU cores. It does not use the GPU. Later runs skip songs already done, so an interrupted analysis can simply be started again.
 
-Measured on an Apple M5 Max with real songs, limited to the number of cores shown:
+Measured on spark-1 with three real songs, on its fast cores unless noted:
 
 | | Per song | Worker memory |
 |---|---|---|
 | Two cores, no lyrics (as deployed) | 5 s | 1.3 GiB |
-| Four cores, no lyrics | 4 s | 1.4 GiB |
+| Four cores, no lyrics | 5 s | 1.4 GiB |
+| Four slow cores, no lyrics | 8 s | 1.4 GiB |
 | Four cores, with lyrics | 25 s | 2.5 GiB |
 
-The cluster nodes are slower, an estimated two to four times: 3 to 6 hours per 1,000 songs as deployed. Building the search indexes afterwards is quick, about a minute for thousands of made-up songs in the same test, and their database was under 300 MB.
+That is 1.5 to 2.5 hours per 1,000 songs as deployed, or about 7 with lyrics. Worker memory is from a full run on another arm64 machine. Building the search indexes afterwards takes about a minute, even for thousands of songs, and the database stays small.
 
-Lyrics are off. They add lyrics search, the instrumental filter, album creation and the plugin's *Lyrics by Song* mode. Similar songs, similar artists, the map, song paths and text search work without them. To add them, switch lyrics on under **Machine Learning Models** on the setup page and run another analysis; it fills in only the missing part. The lyrics step barely uses more than one core, so a second worker speeds it up and a higher CPU limit does not.
+spark-1 also runs GLM, builds and experiments. The worker waits for 8 GiB of free memory before it starts and stops itself below 4 GiB, so a big build can interrupt an analysis. To clear spark-1 for a benchmark, cancel the analysis in AudioMuse first and start it again afterwards; an idle worker uses about 300 MiB.
+
+Lyrics are off. They add lyrics search, the instrumental filter, album creation and the plugin's *Lyrics by Song* mode. Similar songs, similar artists, the map, song paths and text search work without them. To add them, switch lyrics on under **Machine Learning Models** on the setup page and run another analysis; it fills in only the missing part.
 
 ## Updating
 
@@ -46,4 +49,4 @@ Settings saved on AudioMuse's setup page are kept in its database and win over t
 
 ## Removing
 
-Delete the plugin's init container and the `ND_AGENTS` line from Navidrome, both `audiomuse` rules from its network policy, and the `audiomuse` app with its gateway rule and callback URL. That deletes the analysis. Then delete `/data/plugins/audiomuseai.ndp` from Navidrome's volume and restart it.
+Delete the plugin's init container and the `ND_AGENTS` line from Navidrome, the `audiomuse` rules from its network policy, and the `audiomuse` app with its gateway rule and callback URL. That deletes the analysis. Then delete `/data/plugins/audiomuseai.ndp` from Navidrome's volume and restart it.
