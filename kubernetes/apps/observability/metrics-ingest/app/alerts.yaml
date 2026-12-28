@@ -465,12 +465,13 @@ spec:
         # 2026-12-28 no other ten minutes had more than 3 throughout, large
         # imports and a scrub included.
         - alert: NASVolumeStalled
-          expr: min_over_time(node_procs_blocked{job="synology-node"}[10m]) > 10
+          expr: node_procs_blocked{job="synology-node"} > 10
+          for: 10m
           labels:
             severity: critical
           annotations:
             summary: Storage on {{ $labels.instance }} has stopped responding
-            description: '{{ $value }} or more processes on {{ $labels.instance }} have been stuck waiting for storage for ten minutes. Writes to its volume are probably hanging, which stops database backups and everything else that saves there. Follow the runbook before restarting it.'
+            description: 'More than 10 processes on {{ $labels.instance }} have been stuck waiting for storage for ten minutes, {{ $value }} of them now. Writes to its volume are probably hanging, which stops database backups and everything else that saves there. Follow the runbook before restarting it.'
             runbook_url: https://github.com/kelchm/home-lab/blob/main/synology/s3-storage/README.md#if-writes-to-the-volume-hang
 
         # NUT status flags from the UPS DSM is attached to: OB on battery, LB low battery.

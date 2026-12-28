@@ -197,7 +197,7 @@ ssh kelchm@10.32.20.5 'export HANGAR_CLI_TOKEN="$(cat)" &&
 
 ## Monitoring
 
-Hangar's metrics are in Grafana under names that start with `hangar_`: jobs, downloads, uploads and stored bytes. `HangarJobsLooping` shows on Home, without a notification, when one kind of job runs more than 1,000 times an hour. A pod that is down, a database without its standby and a stale backup are covered by the cluster's usual alerts.
+Hangar's metrics are in Grafana under names that start with `hangar_`: jobs, downloads, uploads and stored bytes. `HangarJobsLooping` shows on Home, without a notification, when one kind of job keeps running more than 1,000 times an hour for 30 minutes. A pod that is down, a database without its standby and a stale backup are covered by the cluster's usual alerts.
 
 ## Upgrades
 

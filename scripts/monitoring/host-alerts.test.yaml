@@ -1552,7 +1552,7 @@ tests:
           description: Kopia snapshot size for longhorn on nas increased by 30GB over the past 7 days. Check recent PVC or S3 bucket additions before B2 Object Lock retains the growth for 60 days.
           runbook_url: https://github.com/kelchm/home-lab/blob/main/synology/offsite-backup/README.md#metrics-and-alerting
 
-  - name: A hung NAS volume pages after ten minutes, and short bursts of blocked processes do not
+  - name: A hung NAS volume pages after ten minutes, and a short burst of blocked processes does not
     interval: 1m
     input_series:
       - series: node_procs_blocked{instance="nas",job="synology-node",platform="synology"}
@@ -1574,5 +1574,21 @@ tests:
               severity: critical
             exp_annotations:
               summary: Storage on nas has stopped responding
-              description: 37 or more processes on nas have been stuck waiting for storage for ten minutes. Writes to its volume are probably hanging, which stops database backups and everything else that saves there. Follow the runbook before restarting it.
+              description: More than 10 processes on nas have been stuck waiting for storage for ten minutes, 73 of them now. Writes to its volume are probably hanging, which stops database backups and everything else that saves there. Follow the runbook before restarting it.
               runbook_url: https://github.com/kelchm/home-lab/blob/main/synology/s3-storage/README.md#if-writes-to-the-volume-hang
+
+  - name: Bursts of blocked processes next to missing scrapes do not count as a hung NAS volume
+    interval: 1m
+    input_series:
+      - series: node_procs_blocked{instance="nas",job="synology-node",platform="synology"}
+        values: 0x3 _x11 40 60 0x5 30 40 _x15
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: NASVolumeStalled
+        exp_alerts: []
+      - eval_time: 24m
+        alertname: NASVolumeStalled
+        exp_alerts: []
+      - eval_time: 33m
+        alertname: NASVolumeStalled
+        exp_alerts: []

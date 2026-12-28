@@ -114,14 +114,17 @@ spec:
             # bambuddy-db postgres metrics
             - port: "9187"
               protocol: TCP
-    # Dawarich database metrics.
+    # Hangar, and the Dawarich and Hangar database metrics.
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: personal
       toPorts:
         - ports:
-            # dawarich-db postgres metrics
+            # dawarich-db and hangar-db postgres metrics
             - port: "9187"
+              protocol: TCP
+            # hangar application metrics
+            - port: "9464"
               protocol: TCP
     # Unpackerr metrics.
     - toEndpoints:
