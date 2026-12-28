@@ -145,7 +145,7 @@ To turn Hangar off, suspend the Kustomization and scale the Deployment to zero. 
 [`scripts/hangar/recover.py`](../../scripts/hangar/recover.py) needs only the database and the bucket's files, and checks every file's hash.
 
 1. [Restore the database alongside the running one](cnpg-backup-restore.md#1-alongside-the-running-database), or into any PostgreSQL 18.
-2. Make the bucket folder readable on the machine you are using: `/volume1/object-storage/data/k8s-prod-hangar` on Athena, or a copy.
+2. Make the bucket folder readable on the machine you are using: `/volume1/object-storage/data/k8s-prod-hangar` on Athena, or a copy. A copy made with `tar` keeps Athena's folder permissions, which can shut you out; run `chmod -R u+rwX` on it.
 3. Point the usual `PG*` variables at the restored database and run it:
 
    ```sh
@@ -155,6 +155,10 @@ To turn Hangar off, suspend the Kustomization and scale the Deployment to zero. 
 It writes the newest version of each repository and names anything missing. Files Hangar only knows about, such as weights never fetched for a mirrored model, are listed as `not in the bucket`.
 
 To rebuild Hangar itself, restore the database, keep the bucket and the same `INSTANCE_KEY`, and start it. Files are never changed in place, and nothing is purged for 35 days, so any database backup, kept for 30, matches the bucket. That depends on the three `840h` settings in `helmrelease.yaml`: with the default pack retention of one hour, a database restored from before a compaction could not read those repositories.
+
+To try a restored database next to the live Hangar, start the second one with `HANGAR_SERVER_ROLE=web` and an address only its own pod can reach. That role runs no background jobs, so it cannot clean up files in the bucket they share.
+
+**Tested on 2026-12-28.** The database came back in about a minute, with every repository, version and stored-file record equal to the live one. A second Hangar on it listed everything, and 11 datasets and 4 models downloaded from it with correct hashes. `recover.py` returned 9 repositories intact without Hangar. All 1,155 stored files the restored database names, 2.48 TB, matched their hashes. Not tested: restoring from the off-site copy, and replacing the live database.
 
 ## Import models from a Hugging Face cache
 
@@ -211,6 +215,6 @@ Migrations run at start, and an older version cannot use a newer database. Take 
 - [ ] Save, find, fetch and verify from macOS, Linux and Windows
 - [ ] The ThinkPad and one Spark fetch and verify
 - [ ] An interrupted large upload never looks finished or damages a file
-- [ ] Named files recovered from the database backup and stored files alone, and a clean instance restored
+- [x] Named files recovered from the database backup and stored files alone, and a clean instance restored
 - [ ] Three awkward models imported honestly: one from the shared cache, one gone upstream, and a tokenizer-only `gpt2`
 - [ ] The owner wants to use it
