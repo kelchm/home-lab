@@ -18,7 +18,13 @@ New music is analyzed only when an analysis runs. To do that on a schedule, use 
 
 AudioMuse asks for its server, its plugin and Navidrome to be kept current together. Renovate updates the server and Navidrome. The plugin is updated by hand: change `VERSION` and `SHA256` together in the `audiomuse-plugin` init container of [Navidrome's HelmRelease](../../kubernetes/apps/media/navidrome/app/helmrelease.yaml). GitHub shows the checksum next to `audiomuseai.ndp` on the [release page](https://github.com/NeptuneHub/AudioMuse-AI-NV-plugin/releases).
 
-Navidrome switches a plugin off when its file changes, but keeps its settings. Switch it back on after an update.
+Navidrome starts even if the new plugin could not be downloaded or its checksum was wrong, so check that it was installed:
+
+```sh
+kubectl -n media logs deploy/navidrome -c audiomuse-plugin
+```
+
+If it was not, fix the cause and restart Navidrome to try again. Navidrome switches a plugin off when its file changes, but keeps its settings, so switch it back on after an update.
 
 Settings saved on AudioMuse's setup page are kept in its database and win over the environment variables in the HelmRelease.
 
