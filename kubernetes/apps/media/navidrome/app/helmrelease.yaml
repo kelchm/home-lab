@@ -20,13 +20,44 @@ spec:
       navidrome:
         # One SQLite writer on one RWO volume.
         strategy: Recreate
-        containers:
-          app:
-            image:
+        initContainers:
+          # Navidrome loads plugins only from files in its data folder. It also
+          # deletes a plugin's settings when the file goes missing, so a failed
+          # download keeps the old file, and never stops Navidrome starting.
+          # A new version arrives switched off: docs/runbooks/audiomuse.md.
+          audiomuse-plugin:
+            image: &image
               repository: ghcr.io/navidrome/navidrome
               tag: 0.66.0@sha256:3df0fca81d2b81d3ccff31ab654dff091f87925aaf88ff1724fc4a6baed2e04f
             env:
+              VERSION: v12
+              SHA256: da8512c4f3b2d3a58fea611e3ab36c7ad53e7ddc7c9d9b16231101ae98809ed8
+            command: ["/bin/sh", "-c"]
+            args:
+              - |
+                plugin=/data/plugins/audiomuseai.ndp
+                url="https://github.com/NeptuneHub/AudioMuse-AI-NV-plugin/releases/download/$VERSION/audiomuseai.ndp"
+                verify() { echo "$SHA256  $1" | sha256sum -c -s 2>/dev/null; }
+                if verify "$plugin"; then
+                  echo "AudioMuse plugin $VERSION is installed"
+                elif mkdir -p /data/plugins && wget -q -T 30 -O "$plugin.new" "$url" && verify "$plugin.new" && mv "$plugin.new" "$plugin"; then
+                  echo "AudioMuse plugin $VERSION installed"
+                else
+                  rm -f "$plugin.new"
+                  echo "AudioMuse plugin $VERSION could not be installed; starting without the change" >&2
+                fi
+            securityContext: &container-security
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: { drop: ["ALL"] }
+        containers:
+          app:
+            image: *image
+            env:
               TZ: America/New_York
+              # The first agent that can answer wins. The last two are
+              # Navidrome's defaults.
+              ND_AGENTS: audiomuseai,deezer,listenbrainz
               ND_CACHEFOLDER: /cache
               # File watching never sees another NFS client's changes, so scan
               # on a schedule instead. Unchanged folders are skipped.
@@ -59,10 +90,7 @@ spec:
                   periodSeconds: 15
                   timeoutSeconds: 5
                   failureThreshold: 3
-            securityContext:
-              allowPrivilegeEscalation: false
-              readOnlyRootFilesystem: true
-              capabilities: { drop: ["ALL"] }
+            securityContext: *container-security
             resources:
               requests:
                 cpu: 50m

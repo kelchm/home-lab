@@ -1,8 +1,10 @@
 ---
-# Default-deny policy for Navidrome. Inbound is only the household gateway.
-# Outbound is DNS and public HTTPS, for the artist pictures and biographies it
-# looks up on Deezer and ListenBrainz. The library mount is the node's NFS
-# client, not pod traffic, so it needs no rule here.
+# Default-deny policy for Navidrome. Inbound is the household gateway, and
+# AudioMuse, which reads tracks and writes playlists. Outbound is DNS,
+# AudioMuse for its plugin, and public HTTPS, for the plugin download and the
+# artist pictures and biographies it looks up on Deezer and ListenBrainz. The
+# library mount is the node's NFS client, not pod traffic, so it needs no rule
+# here.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -17,6 +19,14 @@ spec:
             k8s:io.kubernetes.pod.namespace: network
             app.kubernetes.io/instance: traefik-services-network
             io.cilium.k8s.policy.serviceaccount: traefik-services
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: media
+            app.kubernetes.io/name: audiomuse
+            io.cilium.k8s.policy.serviceaccount: audiomuse-app
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: media
+            app.kubernetes.io/name: audiomuse
+            io.cilium.k8s.policy.serviceaccount: audiomuse-worker
       toPorts:
         - ports:
             - port: "4533"
@@ -31,6 +41,15 @@ spec:
             - port: "53"
               protocol: UDP
             - port: "53"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: media
+            app.kubernetes.io/name: audiomuse
+            io.cilium.k8s.policy.serviceaccount: audiomuse-app
+      toPorts:
+        - ports:
+            - port: "8000"
               protocol: TCP
     - toCIDRSet:
         - cidr: 0.0.0.0/0

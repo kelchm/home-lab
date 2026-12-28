@@ -1,0 +1,295 @@
+---
+# AudioMuse-AI: analyzes how the library sounds, for the similar songs and
+# artists its Navidrome plugin adds, and for its own web app's map, song paths
+# and text search. Setup: docs/runbooks/audiomuse.md.
+#
+# Two pods. The web app and its PostgreSQL share one on the regular nodes,
+# where Longhorn volumes can attach. The worker, which does the listening, runs
+# on spark-1: its cores are fast and mostly idle, while the regular nodes have
+# four older cores each and run the control plane. Neither sees the library
+# mount; tracks are downloaded from Navidrome.
+#
+# Its own login is off. The admin gateway's OIDC middleware is the login, and
+# networkpolicy.yaml keeps everything else out.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: audiomuse
+spec:
+  chartRef:
+    kind: OCIRepository
+    name: audiomuse
+  interval: 1h
+  values:
+    controllers:
+      audiomuse:
+        serviceAccount: { identifier: app }
+        # One database on one RWO volume.
+        strategy: Recreate
+        initContainers:
+          # Native sidecar: ready before the app starts, stopped after it.
+          database:
+            restartPolicy: Always
+            image:
+              # The version AudioMuse supports. A major upgrade needs a dump
+              # and restore, so Renovate offers minor releases only.
+              repository: docker.io/library/postgres
+              tag: 15.20-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
+            env:
+              POSTGRES_USER: &db-user audiomuse
+              POSTGRES_DB: &db-name audiomusedb
+              # Read only when the volume is first set up.
+              POSTGRES_PASSWORD: &db-password
+                valueFrom:
+                  secretKeyRef: { name: audiomuse-secret, key: POSTGRES_PASSWORD }
+              PGDATA: /var/lib/postgresql/data/pgdata
+            probes:
+              # Over TCP: first-start initialization answers only on the socket.
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  exec:
+                    command: ["pg_isready", "-h", "127.0.0.1", "-U", *db-user, "-d", *db-name]
+                  periodSeconds: 5
+                  timeoutSeconds: 5
+                  # Crash recovery replays WAL before it accepts connections.
+                  failureThreshold: 60
+            securityContext:
+              # The image's postgres user.
+              runAsUser: 70
+              runAsGroup: 70
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: { drop: ["ALL"] }
+            resources:
+              requests:
+                cpu: 50m
+                memory: 256Mi
+              limits:
+                memory: 2Gi
+        containers:
+          app:
+            image: &image
+              repository: ghcr.io/neptunehub/audiomuse-ai
+              tag: 3.9.0@sha256:74f7865bccef118a128f89ae80d7beedf7ebb0e24db69646964f5f02cc1c07cf
+            # A socket left in /tmp by a killed container makes the entrypoint
+            # give up, and an emptyDir outlives container restarts.
+            command: ["/bin/bash", "-c"]
+            args: ["rm -f /tmp/supervisor.sock; exec /app/docker-entrypoint.sh"]
+            # Copied into the database on the first start. After that the
+            # setup page's saved values win over changes made here.
+            env: &env
+              SERVICE_TYPE: flask
+              TZ: America/New_York
+              POSTGRES_HOST: 127.0.0.1
+              POSTGRES_USER: *db-user
+              POSTGRES_DB: *db-name
+              POSTGRES_PASSWORD: *db-password
+              MEDIASERVER_TYPE: navidrome
+              NAVIDROME_URL: http://navidrome.media.svc.cluster.local:4533
+              AUTH_ENABLED: "false"
+              # Behind Traefik, which terminates TLS.
+              ENABLE_PROXY_FIX: "true"
+              FLASK_BUILTIN_HTTPS: "false"
+              # Its add-on store installs third-party code at runtime.
+              PLUGINS_ENABLED: "false"
+              # Listening for lyrics takes about 80% of the analysis time, and
+              # similar songs, the map and text search do not use it. It can be
+              # switched on later without repeating the rest.
+              LYRICS_ENABLED: "false"
+              # Defaults to the model folder, which is read-only here.
+              CLAP_OTHER_FEATURES_CACHE_DIR: /app/cache
+              HOME: /tmp
+            probes:
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: &health { path: /api/health, port: &port 8000 }
+                  periodSeconds: 5
+                  # Upgrades migrate the database before it listens.
+                  failureThreshold: 120
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: *health
+                  periodSeconds: 30
+                  timeoutSeconds: 10
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: *health
+                  periodSeconds: 15
+                  timeoutSeconds: 10
+                  failureThreshold: 3
+            securityContext: &container-security
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: { drop: ["ALL"] }
+            resources:
+              requests:
+                cpu: 50m
+                memory: 512Mi
+              limits:
+                memory: 2Gi
+      # Shares spark-1 with GLM, the build worker and GPU experiments, and must
+      # displace none of them. About 37 GiB is free beside GLM, but a big build
+      # takes up to 24 GiB and an experiment can take 18, and GLM restarts if
+      # less than 2.5 GiB is left. So this pod is the one that gives way:
+      # - It starts only with 8 GiB free on the node, and stops below 4. The
+      #   memory limit is a hard cap; do not add replicas.
+      # - The memory request stays small and explicit. A larger one would lower
+      #   this pod's oom_score_adj below GLM's 950.
+      # Songs it missed are picked up by the next analysis.
+      # spark-2 has no room: Glimmer needs 34 GiB free to start.
+      worker:
+        serviceAccount: { identifier: worker }
+        strategy: Recreate
+        pod:
+          nodeSelector:
+            kubernetes.io/hostname: k8s-prod-spark-1
+          tolerations:
+            - key: nvidia.com/gpu
+              operator: Exists
+              effect: NoSchedule
+        containers:
+          app:
+            image: *image
+            # /proc/meminfo shows the whole node, including GPU allocations
+            # that Kubernetes does not count.
+            command: ["/bin/bash", "-c"]
+            args:
+              - |
+                until awk '/^MemAvailable:/{exit !($2 >= 8 * 1048576)}' /proc/meminfo; do
+                  echo "Waiting for 8 GiB of free memory on the node"
+                  sleep 15
+                done
+                rm -f /tmp/supervisor.sock
+                exec /app/docker-entrypoint.sh
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  exec:
+                    command: ["awk", "/^MemAvailable:/{exit !($2 >= 4 * 1048576)}", "/proc/meminfo"]
+                  # GLM's own guard acts after 4 seconds. Nothing needs saving:
+                  # the queue hands unfinished work out again.
+                  periodSeconds: 2
+                  timeoutSeconds: 3
+                  failureThreshold: 1
+                  terminationGracePeriodSeconds: 1
+            env:
+              <<: *env
+              SERVICE_TYPE: worker
+              POSTGRES_HOST: audiomuse.media.svc.cluster.local
+            securityContext: *container-security
+            resources:
+              requests:
+                cpu: 100m
+                memory: 64Mi
+              limits:
+                # Four CPUs were no faster.
+                cpu: "2"
+                # Peaks at 1.4 GiB, or 2.5 GiB with lyrics on.
+                memory: 3Gi
+    defaultPodOptions:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
+    service:
+      app:
+        controller: audiomuse
+        ports:
+          http:
+            port: *port
+          # For the worker; networkpolicy.yaml admits nothing else.
+          postgres:
+            port: 5432
+    serviceAccount:
+      app: {}
+      worker: {}
+    persistence:
+      # Settings and every track's analysis. Losing it means analyzing the
+      # library again. In Longhorn's default backup group.
+      database:
+        type: persistentVolumeClaim
+        storageClass: longhorn
+        size: 5Gi
+        accessMode: ReadWriteOnce
+        advancedMounts:
+          audiomuse:
+            database:
+              - path: /var/lib/postgresql/data
+      database-run:
+        type: emptyDir
+        sizeLimit: 64Mi
+        advancedMounts:
+          audiomuse:
+            database:
+              - path: /var/run/postgresql
+                subPath: run
+              - path: /tmp
+                subPath: tmp
+      # Tracks being analyzed, search indexes copied out of the database, and
+      # backups made for download. Each pod gets its own.
+      scratch:
+        type: emptyDir
+        sizeLimit: 10Gi
+        advancedMounts:
+          audiomuse:
+            app:
+              - path: /app/temp_audio
+                subPath: app/audio
+              - path: /app/ivf_cache
+                subPath: app/index
+              - path: /app/cache
+                subPath: app/cache
+              - path: /app/backup
+                subPath: app/backup
+              - path: /tmp
+                subPath: app/tmp
+          worker:
+            app:
+              - path: /app/temp_audio
+                subPath: worker/audio
+              - path: /app/ivf_cache
+                subPath: worker/index
+              - path: /app/cache
+                subPath: worker/cache
+              - path: /tmp
+                subPath: worker/tmp
+    route:
+      app:
+        annotations:
+          gethomepage.dev/enabled: "true"
+          gethomepage.dev/group: Media
+          gethomepage.dev/name: AudioMuse
+          gethomepage.dev/href: https://audiomuse.home.kelch.io
+          gethomepage.dev/icon: audiomuse-ai.png
+          gethomepage.dev/description: Music discovery
+          gethomepage.dev/weight: "17"
+        hostnames: ["audiomuse.home.kelch.io"]
+        parentRefs:
+          - name: gateway-admin
+            namespace: network
+            sectionName: https
+        rules:
+          - backendRefs:
+              - identifier: app
+                port: *port
+            filters:
+              - type: ExtensionRef
+                extensionRef:
+                  group: traefik.io
+                  kind: Middleware
+                  name: kanidm-oidc
