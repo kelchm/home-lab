@@ -103,7 +103,7 @@ On a Spark, use `https://hangar-direct.home.kelch.io` as `HF_ENDPOINT` or `HANGA
 
 Use `hangar pull` for large models. Each figure for a direct download is the median of five 15-second samples of files that Athena had to read from its drives. `hangar pull` now fetches eight files at once, each over a connection of its own, which keeps the drives about 93% busy. `hf` is held back by Python, which mostly runs one thread at a time. A single file stays slow because Athena reads only 4 MB ahead and each drive takes about 22 ms to answer.
 
-Our image is also built for the Sparks, so a pod there can run `hangar pull` from it; its tag and digest are in [`helmrelease.yaml`](../../kubernetes/apps/personal/hangar/app/helmrelease.yaml).
+The faster `hangar pull` is only in our image, not in the official 1.4.2 client. The image is also built for the Sparks, so a pod there can run it directly; its tag and digest are in [`helmrelease.yaml`](../../kubernetes/apps/personal/hangar/app/helmrelease.yaml). Elsewhere the official client is fine, because the network is the limit.
 
 - **Pods need the host's network.** Ordinary pods cannot reach the S3 endpoint, on any node. Give a pod that downloads `hostNetwork: true` and `dnsPolicy: ClusterFirstWithHostNet`; without the second it cannot look up our names.
 - **Use it only where the S3 endpoint is reachable.** Elsewhere, such as over NetBird, small files arrive and large ones time out. Use `https://hangar.home.kelch.io` there.
