@@ -6,10 +6,9 @@ model:
   key_env: SPARK_API_KEY
   api_mode: chat_completions
 
-# Hermes picks these prompt blocks by model name, and `spark` matches no family.
+# Hermes adds its "Following through" prompt block by model name, and `spark` matches no family.
 agent:
   tool_use_enforcement: true
-  execution_guidance: true
 
 mcp_servers:
   mcphub_research:

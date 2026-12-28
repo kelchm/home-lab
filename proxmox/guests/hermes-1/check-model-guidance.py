@@ -2,9 +2,9 @@
 
 Run inside the pinned Hermes image with no network; see README.md. A fake Spark
 endpoint serves a DeepSeek model and records each chat request. The check runs
-one `hermes chat` turn with the managed settings and one with the `agent` pins
+one `hermes chat` turn with the managed settings and one with the `agent` pin
 removed, and fails unless only the managed run carries the model-family
-guidance blocks that the fixed `spark` name would otherwise lose.
+guidance block that the fixed `spark` name would otherwise lose.
 """
 
 import copy
@@ -21,7 +21,7 @@ from ruamel.yaml import YAML
 
 MANAGED = Path(__file__).resolve().parent / "managed" / "config.yaml"
 SERVED = "DeepSeek-V4.1-Flash"
-BLOCKS = ("# Tool-use enforcement", "# Execution discipline")
+BLOCK = "# Following through"
 requests = []
 
 
@@ -98,15 +98,14 @@ def main():
 
     failures = []
     with tempfile.TemporaryDirectory() as tmp:
-        for name, cfg, want in (("managed", config, True), ("without agent pins", unpinned, False)):
+        for name, cfg, want in (("managed", config, True), ("without agent pin", unpinned, False)):
             workdir = Path(tmp) / name.replace(" ", "-")
             workdir.mkdir()
             prompt = system_prompt(cfg, workdir)
-            for block in BLOCKS:
-                present = block in prompt
-                print(f"{name}: {block!r} {'present' if present else 'absent'}")
-                if present != want:
-                    failures.append(f"{name}: expected {block!r} {'present' if want else 'absent'}")
+            present = BLOCK in prompt
+            print(f"{name}: {BLOCK!r} {'present' if present else 'absent'}")
+            if present != want:
+                failures.append(f"{name}: expected {BLOCK!r} {'present' if want else 'absent'}")
     server.shutdown()
     if failures:
         sys.exit("\n".join(failures))
