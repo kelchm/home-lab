@@ -2,8 +2,8 @@
 # Hangar 1.4.2 with our changes, from the fork. README.md covers updating.
 
 FROM docker.io/library/node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS ui
-# Tag lab-1.4.2-4. The commit ID is the pin: Git refuses content that does not match it.
-ADD https://github.com/kelchm/hangar.git#c34011036a731372d5e8f68b05b0fc49ecfae5be /src
+# Tag lab-1.4.2-5. The commit ID is the pin: Git refuses content that does not match it.
+ADD https://github.com/kelchm/hangar.git#6d1cd02e526dd1c986bd68d777e022db1d3b4841 /src
 WORKDIR /src/ui
 # Node 26 no longer bundles Corepack; match ui/package.json's packageManager pin.
 ARG PNPM_VERSION=11.28.2
@@ -16,7 +16,7 @@ COPY --from=ui /src /src
 WORKDIR /src
 RUN go mod download
 # Our changes' own tests; the PostgreSQL half needs a server and is skipped.
-RUN go test ./internal/repo -run TestListSearchesCards && go test ./internal/api -run 'TestListAndSearchEndpoints|TestCollectionEndpoints' && go test ./internal/cli -run 'TestImportHashesFilesOfTheSharedBlobStore|TestSymlinks'
+RUN go test ./internal/repo -run TestListSearchesCards && go test ./internal/api -run 'TestListAndSearchEndpoints|TestCollectionEndpoints|TestUploadCommitAndBrowseEndpoints' && go test ./internal/cli -run 'TestImportHashesFilesOfTheSharedBlobStore|TestSymlinks' && go test ./internal/datasets/pipeline -run 'AfterConvert|PartialMirror' && go test ./internal/hfapi -run 'TestResolveRedirect|TestNewAndSettings'
 ARG VERSION=1.4.2-dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/hangar ./cmd/hangar
 
