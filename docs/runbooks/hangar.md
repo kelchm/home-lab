@@ -172,6 +172,7 @@ ssh kelchm@10.32.20.5 'export HANGAR_CLI_TOKEN="$(cat)" &&
 - To stop, run `sudo /usr/local/bin/docker kill hangar-import` on Athena. No new file starts, but Hangar finishes joining and checking one that had fully arrived, so Athena can stay busy for a while.
 - To continue, run the import again. It sends only the missing parts of a file whose upload started, or was last resumed, less than 24 hours ago. An older unfinished file starts over.
 - Athena writes a large file about four times: its parts, the joined file, and both again for the final copy.
+- If a cached model has two versions with the same file path but different contents, the importer mixes them up and Hangar refuses both files (`uploaded content does not match its sha256`). Show it one version at a time: mount an empty `tmpfs` over that model's `snapshots` folder, and the single version's folder inside it.
 - When the copy is done, set the upload mode back to `proxy` and cancel the token.
 
 ## Upgrades
