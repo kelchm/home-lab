@@ -1,0 +1,14 @@
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: navidrome
+spec:
+  interval: 15m
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+  ref:
+    tag: 5.5.1
+    digest: sha256:6121abfec9cfe6bd03fe2baad60049c19e4410c7289763b2f51e21e59c13ee83
+  url: oci://ghcr.io/bjw-s-labs/helm/app-template

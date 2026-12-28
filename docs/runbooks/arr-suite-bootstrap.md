@@ -28,6 +28,8 @@ Captured state from bootstrapping the media stack described in `docs/plans/20260
 
 Apps without a Synology user (never touch NFS, API-only over the cluster network): Prowlarr, Flaresolverr, Recyclarr, request UI (Jellyseerr/Seerr).
 
+Navidrome has no Synology user either, but does read the library: it runs as UID and GID 1000 and mounts only `music`, read-only. It relies on the inherited `everyone::Reader` entry described [below](#level2-entries-inherited-from-volume1).
+
 ## Share filesystem state
 
 `/volume1/media` on Btrfs (`Volume 1`). Created via DSM UI as shared folder `media` with "No access" for all DSM users (NFS-only share — no DSM/SMB consumers). 2026-05-11 bootstrap output:
@@ -99,9 +101,9 @@ As applied by `scripts/synology/apply-media-acls.sh`:
 
 ### Jellyfin Deny on `/.downloads`
 
-Jellyfin is the only library reader today; it gets Reader on every category via `user:jellyfin Allow Reader fd--` inherited from the share root. The same inheritance would propagate Reader into `/.downloads`, which we don't want — Jellyfin shouldn't scan in-flight downloads. The explicit `user:jellyfin Deny DENY_ALL fd--` on `/.downloads` overrides: Synology's `synoacltool` canonicalizes Deny ACEs to the top of the ACL on store, so Deny evaluates before any inherited Allow.
+Jellyfin is the only library reader with its own Synology user; it gets Reader on every category via `user:jellyfin Allow Reader fd--` inherited from the share root. The same inheritance would propagate Reader into `/.downloads`, which we don't want — Jellyfin shouldn't scan in-flight downloads. The explicit `user:jellyfin Deny DENY_ALL fd--` on `/.downloads` overrides: Synology's `synoacltool` canonicalizes Deny ACEs to the top of the ACL on store, so Deny evaluates before any inherited Allow.
 
-When a second library reader appears (Plex, Emby, …), it gets its own per-user Deny on `/.downloads`. At three or more readers, promote to a `library-readers` group.
+A reader that mounts only the category folders it needs, as Navidrome does with `music`, cannot reach `/.downloads` and needs no ACE. One that mounts the share root (Plex, Emby, …) gets its own user and per-user Deny on `/.downloads`. At three or more of those, promote to a `library-readers` group.
 
 ### Level:2 entries inherited from `/volume1`
 
