@@ -13,6 +13,8 @@ Compose projects that run directly on the Synology NAS (`Athena`), outside Kuber
 
 ModelKeep is deprecated and removed from managed deployments. Its [retirement note](modelkeep/) covers the manual container shutdown and retained archive at `/volume1/models/modelkeep`.
 
+SparkNest is retired in favour of [Hangar](../docs/runbooks/hangar.md). Its [retirement note](sparknest/) covers the manual shutdown and what has to be decided before its files are deleted.
+
 doco-cd has run on Athena since 2026-09-26; the remaining workload acceptance checks are tracked in [home-lab#379](https://github.com/kelchm/home-lab/issues/379). Its current version, native self-update migration status, and handover checks are maintained in the [self-update runbook](../docs/runbooks/doco-cd-self-update.md). A project that doco-cd does not deploy must still have its running Compose definition match its directory, and any out-of-band DSM edit must be brought back to Git.
 
 ## How deployment works
