@@ -195,6 +195,10 @@ ssh kelchm@10.32.20.5 'export HANGAR_CLI_TOKEN="$(cat)" &&
 - If a cached model has two versions with the same file path but different contents, the importer mixes them up and Hangar refuses both files (`uploaded content does not match its sha256`). Show it one version at a time: mount an empty `tmpfs` over that model's `snapshots` folder, and the single version's folder inside it.
 - When the copy is done, set the upload mode back to `proxy` and cancel the token.
 
+## Monitoring
+
+Hangar's metrics are in Grafana under names that start with `hangar_`: jobs, downloads, uploads and stored bytes. `HangarJobsLooping` shows on Home, without a notification, when one kind of job runs more than 1,000 times an hour. A pod that is down, a database without its standby and a stale backup are covered by the cluster's usual alerts.
+
 ## Upgrades
 
 Migrations run at start, and an older version cannot use a newer database. Take a [database backup by hand](cnpg-backup-restore.md#take-a-backup-by-hand) first. Going back means restoring that backup as well as the image. The [image README](../../kubernetes/apps/personal/hangar/image/README.md) covers moving our changes to a new release.

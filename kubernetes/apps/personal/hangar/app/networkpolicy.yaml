@@ -1,5 +1,5 @@
 ---
-# Default-deny policy for Hangar. Inbound is only the household gateway.
+# Default-deny policy for Hangar. Inbound is the household gateway and vmagent.
 # Outbound is DNS, its own database, Kanidm through that same gateway, and
 # public HTTPS, which it needs to look up and fetch models from Hugging Face.
 # The S3 endpoint is on the storage interface, which Cilium does not cover.
@@ -20,6 +20,15 @@ spec:
       toPorts:
         - ports:
             - port: "8080"
+              protocol: TCP
+    # vmagent scrapes Hangar's metrics.
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: observability
+            app.kubernetes.io/name: vmagent
+      toPorts:
+        - ports:
+            - port: "9464"
               protocol: TCP
   egress:
     - toEndpoints:
