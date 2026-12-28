@@ -846,7 +846,7 @@ jobs:
         run: actionlint
 
       - name: Validate Renovate configuration and workflow image updates
-        uses: docker://docker.io/renovate/renovate:45.51.3@sha256:076da48788ecb91a399721106282a453fbf6d4b1013730e3f88ed3bcf1a6f27e
+        uses: docker://docker.io/renovate/renovate:45.51.4@sha256:64281bb11f7badaf61b514b78b70f164a1ff3b0a0e360a0e53a96c1e8300d446
         with:
           entrypoint: bash
           args: >-
