@@ -1,0 +1,22 @@
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: hangar-alert-rules
+spec:
+  groups:
+    - name: hangar
+      labels:
+        cluster: k8s-prod
+      rules:
+        # On 2026-12-27 one dataset was converted over and over, 2,100 to 3,500
+        # times an hour for 11 hours, unnoticed. The busiest normal hour until
+        # then had 121 jobs of one kind.
+        - alert: HangarJobsLooping
+          expr: sum by (namespace, kind) (increase(hangar_jobs_duration_seconds_count[1h])) > 1000
+          for: 30m
+          labels:
+            severity: info
+          annotations:
+            summary: Hangar keeps running {{ $labels.kind }} jobs, {{ $value | humanize }} in the last hour
+            description: 'Hangar has run more than 1,000 {{ $labels.kind }} jobs an hour for 30 minutes, which keeps Athena busy. Unless a very large import is under way, look in Hangar for one dataset or model being processed again and again.'
