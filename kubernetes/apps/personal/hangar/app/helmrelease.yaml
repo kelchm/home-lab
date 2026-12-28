@@ -3,7 +3,8 @@
 #
 # Private only: the household gateway serves it at home, and NetBird's
 # existing permit to that gateway serves it away. Downloads pass through this
-# pod, so readers never need to reach the S3 endpoint.
+# pod, so readers never need to reach the S3 endpoint, except on the name
+# hangar-direct, which sends them there for large files.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -67,6 +68,10 @@ spec:
                 value: "true"
               - name: HANGAR_STORAGE_S3_DOWNLOAD_MODE
                 value: proxy
+              # For the Sparks, which reach the S3 endpoint over 10GbE. This
+              # pod's node has 1GbE to clients.
+              - name: HANGAR_STORAGE_S3_REDIRECT_HOSTS
+                value: hangar-direct.home.kelch.io
               # Clients cannot reach the S3 endpoint, so uploads pass through
               # Hangar. An importer on Athena can use direct; see the runbook.
               - name: HANGAR_STORAGE_S3_UPLOAD_MODE
@@ -194,7 +199,7 @@ spec:
           gethomepage.dev/icon: mdi-database
           gethomepage.dev/description: Datasets and models
           gethomepage.dev/weight: "50"
-        hostnames: [hangar.home.kelch.io]
+        hostnames: [hangar.home.kelch.io, hangar-direct.home.kelch.io]
         parentRefs:
           - name: gateway-services
             namespace: network
