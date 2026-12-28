@@ -51,6 +51,11 @@ spec:
                 value: 10.42.0.0/16
               - name: HANGAR_SERVER_SHUTDOWN_TIMEOUT
                 value: 75s
+              - name: HANGAR_TELEMETRY_METRICS
+                value: prometheus
+              # Only the pod network, like the port above.
+              - name: HANGAR_TELEMETRY_PROMETHEUS_LISTEN
+                value: $(POD_IP):9464
               - name: HANGAR_DATABASE_DRIVER
                 value: postgres
               - name: HANGAR_DATABASE_DSN
@@ -171,7 +176,16 @@ spec:
         controller: hangar
         ports:
           http:
+            primary: true
             port: *port
+          metrics:
+            port: 9464
+    serviceMonitor:
+      app:
+        endpoints:
+          - port: metrics
+            path: /metrics
+            interval: 1m
     # Nothing here is kept: state is in PostgreSQL and the bucket.
     persistence:
       data:

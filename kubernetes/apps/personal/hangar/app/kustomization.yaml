@@ -12,4 +12,5 @@ resources:
   - ./objectstore.yaml
   - ./scheduledbackup.yaml
   - ./helmrelease.yaml
+  - ./job-alerts.yaml
   - ./networkpolicy.yaml
