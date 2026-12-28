@@ -94,14 +94,17 @@ The files of an interrupted push are never listed; run it again and it continues
 
 On a Spark, use `https://hangar-direct.home.kelch.io` as `HF_ENDPOINT` or `HANGAR_CLI_URL`. It is the same Hangar with the same tokens, but the `hangar` CLI keeps its login per address, so run `hangar login --url https://hangar-direct.home.kelch.io` once or set `HANGAR_CLI_TOKEN`. It answers a download of a large file with a link to Athena's S3 endpoint that works for an hour. Files that pass through Hangar share its node's 1GbE port.
 
-| Spark, 2026-12-28 | Speed |
+| Downloading a model on a Spark, 2026-12-28 | Speed |
 |---|---|
 | Through Hangar | 114 MB/s |
-| Direct, one file on one connection | 145–158 MB/s |
-| Direct, 8 files at once, as `hf download` does by default | 449–469 MB/s |
-| Direct, one file on 8 connections | 479–585 MB/s |
+| Direct, `hf download` | 194 MB/s |
+| Direct, `hangar pull` | 204–226 MB/s |
+| Direct, four `hf download` commands, each for part of the files | 419 MB/s |
+| Direct, `GODEBUG=http2client=0 hangar pull` | 452 MB/s |
 
-One connection is slow because Athena reads only 4 MB ahead and each drive takes about 22 ms to answer.
+Use the last one for large models. By default `hangar pull` sends its four downloads over one HTTP/2 connection; the variable, a standard switch in Go programs, gives each its own. `hf` is held back by Python, which mostly runs one thread at a time. The `hangar pull` tests read a recently added model that Athena still had in memory, so a model that has to come from its drives can be somewhat slower.
+
+A single file on one connection gets about 150 MB/s when Athena has to read it from its drives, because it reads only 4 MB ahead and each drive takes about 22 ms to answer.
 
 - **Pods need the host's network.** Ordinary pods cannot reach the S3 endpoint, on any node. Give a pod that downloads `hostNetwork: true` and `dnsPolicy: ClusterFirstWithHostNet`; without the second it cannot look up our names.
 - **Use it only where the S3 endpoint is reachable.** Elsewhere, such as over NetBird, small files arrive and large ones time out. Use `https://hangar.home.kelch.io` there.
