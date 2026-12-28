@@ -29,8 +29,9 @@ jobs:
       contents: read
       packages: write # used only on main
     env:
-      VERSION: 1.4.2-kelchm.5
+      VERSION: 1.4.2-kelchm.6
       DIRECTORY: kubernetes/apps/personal/hangar/image
+      IMAGE: ghcr.io/kelchm/home-lab/hangar
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,20 +62,30 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Pushes the image that was just tried, not a second build.
-      - name: Publish and print the reference to pin
+      - name: Refuse to replace a published version
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        env:
-          REPOSITORY: ${{ github.repository }}
         run: |
-          image="ghcr.io/${REPOSITORY,,}/hangar:${VERSION}"
-          if answer="$(docker manifest inspect "$image" 2>&1)"; then
-            echo "$image is already published; raise VERSION to publish a change." >&2
+          if answer="$(docker manifest inspect "$IMAGE:$VERSION" 2>&1)"; then
+            echo "$IMAGE:$VERSION is already published; raise VERSION to publish a change." >&2
             exit 1
           elif [[ "$answer" != *"manifest unknown"* ]]; then
-            echo "Cannot tell whether $image exists: $answer" >&2
+            echo "Cannot tell whether $IMAGE:$VERSION exists: $answer" >&2
             exit 1
           fi
-          docker tag localhost/hangar:candidate "$image"
-          docker push "$image"
-          docker inspect --format '{{index .RepoDigests 0}}' "$image" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The amd64 half comes from the cache of the build that was just tried.
+      # arm64, for pods on the Sparks, differs only in the Go target.
+      - name: Build for both platforms, and publish from main
+        id: both
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ env.DIRECTORY }}
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ env.VERSION }}
+          push: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+      - name: Print the reference to pin
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          DIGEST: ${{ steps.both.outputs.digest }}
+        run: echo "$IMAGE:$VERSION@$DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
