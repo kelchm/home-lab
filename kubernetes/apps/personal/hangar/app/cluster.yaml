@@ -6,6 +6,9 @@ apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
   name: hangar-db
+  annotations:
+    # A rebuilt cluster recovers from, then archives into, the same archive.
+    cnpg.io/skipEmptyWalArchiveCheck: enabled
 spec:
   instances: 2
   primaryUpdateMethod: switchover
@@ -39,12 +42,18 @@ spec:
     pg_hba:
       - host all all 10.32.25.0/24 reject
       - host all all ::/0 reject
-  # First start only. After the first base backup completes, switch to the
-  # recovery bootstrap the other databases use (docs/runbooks/hangar.md).
   bootstrap:
-    initdb:
+    recovery:
+      source: hangar-db
       database: hangar
       owner: hangar
+  externalClusters:
+    - name: hangar-db
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: hangar-db
+          serverName: hangar-db-pg18
   plugins:
     - name: barman-cloud.cloudnative-pg.io
       isWALArchiver: true

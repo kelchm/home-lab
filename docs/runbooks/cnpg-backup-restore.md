@@ -393,12 +393,13 @@ spec:
 - It reuses the source's `ObjectStore` and credentials. For `bambuddy-db` use `database: bambuddy`, `owner: bambuddy`, the same `imageName` as `bambuddy-db` and `serverName: bambuddy-db-pg18`.
 - CloudNativePG generates a new `<name>-app` secret and sets the owner's password to match.
 - The newest data it can return is the last archived segment: up to 5 minutes old, or older if archiving was stalled.
+- **A backup that has just completed cannot be restored for up to 5 minutes.** Its first WAL segment may not be archived yet, and the restore then fails with `WAL not found` and gives up. Wait until `pg_stat_archiver.last_archived_wal` on the live primary has passed the backup's start segment, then delete the failed Cluster and create it again.
 
 Copy only the data needed back: run `pg_dump` through `kubectl -n <ns> exec <restore-pod> -c postgres --` using the local PostgreSQL socket, review the resulting SQL, then feed the selected SQL to `kubectl -n <ns> exec -i <live-primary> -c postgres -- psql --username=postgres --dbname=<database> --set=ON_ERROR_STOP=on --single-transaction`. The live databases' Cilium policies block a restore pod's TCP connection through the `-rw` service, so use exec on both sides instead of opening that network path. Do not load an unreviewed full dump into an existing application database. Afterwards delete the restore Cluster and its claim. To replace the database outright with its state at that moment, use [Replace a database](#replace-a-database) instead.
 
 ### 2. After the Cluster or the whole Kubernetes cluster is rebuilt
 
-Nothing to do by hand. The Visionect, Bambuddy and Dawarich Cluster manifests carry a permanent `bootstrap.recovery` stanza, which CloudNativePG reads only when it creates a data directory. When Flux applies a Cluster that has no volume, it restores the newest base backup, replays the archived WAL, and carries on archiving into the same archive on a new timeline.
+Nothing to do by hand. The Visionect, Bambuddy, Dawarich and Hangar Cluster manifests carry a permanent `bootstrap.recovery` stanza, which CloudNativePG reads only when it creates a data directory. When Flux applies a Cluster that has no volume, it restores the newest base backup, replays the archived WAL, and carries on archiving into the same archive on a new timeline.
 
 - It needs the plugin, the `ObjectStore`, the backup secret and the store on Athena. Flux orders the first three; the Cluster's Kustomization depends on `plugin-barman-cloud`.
 - It only fires for a new volume. To force it for an existing Cluster, see [Replace a database](#replace-a-database).
