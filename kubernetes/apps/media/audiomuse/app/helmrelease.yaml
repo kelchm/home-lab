@@ -20,6 +20,9 @@ spec:
     kind: OCIRepository
     name: audiomuse
   interval: 1h
+  # The regular nodes took 6 minutes to pull the image, and a database migration
+  # may take 10 more. The default 5 would roll an upgrade back partway through.
+  timeout: 20m
   values:
     controllers:
       audiomuse:
