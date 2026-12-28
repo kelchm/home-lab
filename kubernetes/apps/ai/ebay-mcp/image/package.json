@@ -1,0 +1,8 @@
+{
+  "name": "ebay-mcp-image",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "ebay-mcp": "4.2.0"
+  }
+}

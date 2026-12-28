@@ -40,6 +40,14 @@ spec:
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: ai
+            app.kubernetes.io/name: ebay-mcp
+      toPorts:
+        - ports:
+            - port: "8000"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ai
             app.kubernetes.io/name: flux-operator-mcp
       toPorts:
         - ports:

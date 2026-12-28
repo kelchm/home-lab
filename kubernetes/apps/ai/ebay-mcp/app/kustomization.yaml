@@ -1,0 +1,8 @@
+---
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Add ./secret.sops.yaml when the eBay keys exist: ../README.md#turn-it-on
+resources:
+  - ./ocirepository.yaml
+  - ./networkpolicy.yaml
+  - ./helmrelease.yaml

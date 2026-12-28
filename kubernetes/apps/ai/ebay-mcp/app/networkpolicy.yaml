@@ -1,0 +1,41 @@
+---
+# Default-deny shape: only MCPHub in the ai namespace reaches the ebay-mcp HTTP
+# transport. The Browse tools and their token request use api.ebay.com only.
+# IPv6 is disabled cluster-wide; add equivalent IPv6 policy before enabling it.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: ebay-mcp
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: ebay-mcp
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ai
+            app.kubernetes.io/name: mcphub
+      toPorts:
+        - ports:
+            - port: "8000"
+              protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchName: api.ebay.com
+    - toFQDNs:
+        - matchName: api.ebay.com
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP

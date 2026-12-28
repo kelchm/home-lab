@@ -1,0 +1,87 @@
+---
+# In-cluster HTTP MCP server reached by MCPHub via Service DNS at
+# http://ebay-mcp.ai.svc.cluster.local:8000/mcp. Not on any Gateway.
+#
+# Searches and reads public eBay listings through the Browse API with app keys;
+# it has no eBay account sign-in. The image itself loads only the read-only
+# Browse tools. It exits at startup if the keys are missing.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: ebay-mcp
+spec:
+  chartRef:
+    kind: OCIRepository
+    name: ebay-mcp
+  interval: 1h
+  values:
+    controllers:
+      ebay-mcp:
+        annotations:
+          secret.reloader.stakater.com/reload: ebay-mcp-secrets
+        containers:
+          app:
+            image:
+              # Built from ../image by .github/workflows/ebay-mcp-image.yaml.
+              # Pin the published digest before turning the app on.
+              repository: ghcr.io/kelchm/home-lab/ebay-mcp
+              tag: 4.2.0-kelchm.1
+            env:
+              EBAY_ENVIRONMENT: production
+              EBAY_MARKETPLACE_ID: EBAY_US
+            # EBAY_CLIENT_ID, EBAY_CLIENT_SECRET and optionally
+            # EBAY_BUYER_LOCATION, which is kept out of this public repository.
+            envFrom:
+              - secretRef:
+                  name: ebay-mcp-secrets
+            probes:
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: &healthPath /healthz
+                    port: &port 8000
+                  periodSeconds: 5
+                  timeoutSeconds: 2
+                  failureThreshold: 12
+              liveness: &steadyStateProbes
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: *healthPath
+                    port: *port
+                  periodSeconds: 10
+                  timeoutSeconds: 2
+                  failureThreshold: 3
+              readiness: *steadyStateProbes
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: { drop: ["ALL"] }
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                memory: 256Mi
+    defaultPodOptions:
+      automountServiceAccountToken: false
+      # Query the allowed absolute hostname before trying search suffixes,
+      # which the exact-name DNS policy intentionally rejects.
+      dnsConfig:
+        options:
+          - name: ndots
+            value: "1"
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+    service:
+      app:
+        controller: ebay-mcp
+        ports:
+          http:
+            port: *port
