@@ -108,6 +108,16 @@ spec:
         - ports:
             - port: "8096"
               protocol: TCP
+    # Navidrome backend.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: media
+            app.kubernetes.io/name: navidrome
+            io.cilium.k8s.policy.serviceaccount: navidrome
+      toPorts:
+        - ports:
+            - port: "4533"
+              protocol: TCP
     # Seerr backend.
     - toEndpoints:
         - matchLabels:
