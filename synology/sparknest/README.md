@@ -41,4 +41,4 @@ Before deleting:
 - Accept that Hangar then holds the only copy of the models that are gone upstream, which its `gone-upstream` collection lists. Model weights are not sent off-site, by choice.
 - Compare again if anything was added to SparkNest after 2026-12-28.
 
-Then delete `/volume1/models/sparknest` and `/volume1/docker/sparknest`, which holds its cluster secret. `/volume1/models/import-staging` (980 GiB) and `/volume1/models/modelkeep` (630 GiB) need their own decision. Nearly all of their data is shared with other folders, most likely SparkNest's, because it cloned files instead of copying them. So deleting SparkNest alone may free much less than 2.1 TiB.
+Then delete `/volume1/models/sparknest` and `/volume1/docker/sparknest`, which holds its cluster secret. `/volume1/models/import-staging` (980 GiB) and `/volume1/models/modelkeep` (630 GiB) need their own decision. Nearly all of their data is shared with other folders, most likely SparkNest's, because it cloned files instead of copying them. Deleting SparkNest alone would free about 1.15 TiB, which is what only it uses (`btrfs filesystem du`, 2026-12-28).
