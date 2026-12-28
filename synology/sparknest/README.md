@@ -4,7 +4,7 @@ SparkNest was the interim archive for model weights on Athena from November 2026
 
 ## What Hangar has
 
-On 2026-12-28 every file in SparkNest was compared with Hangar by SHA-256, and Hangar passed a restore test the same day. All models are in Hangar except the first row below. The rest is not a model of its own.
+On 2026-12-28 every file in SparkNest was compared with Hangar by SHA-256, and Hangar passed a restore test the same day. All models are in Hangar except the MLX build of Muse Glimmer and the `tiny-gpt2` test model. The other rows are not models of their own.
 
 | Only in SparkNest | Size | What it is |
 |---|---|---|
