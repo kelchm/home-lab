@@ -376,6 +376,16 @@ spec:
         - ports:
             - port: "8686"
               protocol: TCP
+    # AudioMuse backend.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: media
+            app.kubernetes.io/name: audiomuse
+            io.cilium.k8s.policy.serviceaccount: audiomuse
+      toPorts:
+        - ports:
+            - port: "8000"
+              protocol: TCP
     # Prowlarr backend.
     - toEndpoints:
         - matchLabels:

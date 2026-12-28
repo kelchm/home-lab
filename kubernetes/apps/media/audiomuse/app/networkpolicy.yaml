@@ -1,0 +1,50 @@
+---
+# AudioMuse runs with its own login off and trusts the admin gateway's OIDC
+# middleware, so a direct connection has full control. This policy is that
+# boundary: only the admin Traefik instance and Navidrome's plugin get in.
+#
+# Outbound is DNS and Navidrome, no internet. The models are in the image, and
+# audio, lyrics and playlists all go through Navidrome. The database listens
+# on loopback only.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: audiomuse
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: audiomuse
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: network
+            app.kubernetes.io/instance: traefik-admin-network
+            io.cilium.k8s.policy.serviceaccount: traefik-admin
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: media
+            app.kubernetes.io/name: navidrome
+            io.cilium.k8s.policy.serviceaccount: navidrome
+      toPorts:
+        - ports:
+            - port: "8000"
+              protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: media
+            app.kubernetes.io/name: navidrome
+            io.cilium.k8s.policy.serviceaccount: navidrome
+      toPorts:
+        - ports:
+            - port: "4533"
+              protocol: TCP

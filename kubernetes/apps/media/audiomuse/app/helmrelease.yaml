@@ -1,0 +1,229 @@
+---
+# AudioMuse-AI: analyzes how the library sounds, for the similar songs and
+# artists its Navidrome plugin adds, and for its own web app's map, song paths
+# and text search. Setup: docs/runbooks/audiomuse.md.
+#
+# One pod: the web app, the worker that analyzes audio, and their PostgreSQL,
+# which listens only on the pod's loopback and so needs no password. It never
+# sees the library mount; it downloads each track from Navidrome.
+#
+# Its own login is off. The admin gateway's OIDC middleware is the login, and
+# networkpolicy.yaml keeps everything else out.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: audiomuse
+spec:
+  chartRef:
+    kind: OCIRepository
+    name: audiomuse
+  interval: 1h
+  values:
+    controllers:
+      audiomuse:
+        # One database on one RWO volume.
+        strategy: Recreate
+        initContainers:
+          # Native sidecar: ready before the app starts, stopped after it.
+          database:
+            restartPolicy: Always
+            image:
+              # The version AudioMuse supports. A major upgrade needs a dump
+              # and restore, so Renovate offers minor releases only.
+              repository: docker.io/library/postgres
+              tag: 15.20-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
+            args: ["postgres", "-c", "listen_addresses=127.0.0.1"]
+            env:
+              POSTGRES_USER: &db-user audiomuse
+              POSTGRES_DB: &db-name audiomusedb
+              POSTGRES_HOST_AUTH_METHOD: trust
+              PGDATA: /var/lib/postgresql/data/pgdata
+            probes:
+              # Over TCP: first-start initialization answers only on the socket.
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  exec:
+                    command: ["pg_isready", "-h", "127.0.0.1", "-U", *db-user, "-d", *db-name]
+                  periodSeconds: 5
+                  timeoutSeconds: 5
+                  # Crash recovery replays WAL before it accepts connections.
+                  failureThreshold: 60
+            securityContext:
+              # The image's postgres user.
+              runAsUser: 70
+              runAsGroup: 70
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: { drop: ["ALL"] }
+            resources:
+              requests:
+                cpu: 50m
+                memory: 256Mi
+              limits:
+                memory: 2Gi
+        containers:
+          app:
+            image: &image
+              repository: ghcr.io/neptunehub/audiomuse-ai
+              tag: 3.9.0@sha256:74f7865bccef118a128f89ae80d7beedf7ebb0e24db69646964f5f02cc1c07cf
+            # Copied into the database on the first start. After that the
+            # setup page's saved values win over changes made here.
+            env: &env
+              SERVICE_TYPE: flask
+              TZ: America/New_York
+              POSTGRES_HOST: 127.0.0.1
+              POSTGRES_USER: *db-user
+              POSTGRES_DB: *db-name
+              MEDIASERVER_TYPE: navidrome
+              NAVIDROME_URL: http://navidrome.media.svc.cluster.local:4533
+              AUTH_ENABLED: "false"
+              # Behind Traefik, which terminates TLS.
+              ENABLE_PROXY_FIX: "true"
+              FLASK_BUILTIN_HTTPS: "false"
+              # Its add-on store installs third-party code at runtime.
+              PLUGINS_ENABLED: "false"
+              # Defaults to the model folder, which is read-only here.
+              CLAP_OTHER_FEATURES_CACHE_DIR: /app/cache
+              HOME: /tmp
+            probes:
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: &health { path: /api/health, port: &port 8000 }
+                  periodSeconds: 5
+                  # Upgrades migrate the database before it listens.
+                  failureThreshold: 120
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: *health
+                  periodSeconds: 30
+                  timeoutSeconds: 10
+                  failureThreshold: 5
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: *health
+                  periodSeconds: 15
+                  timeoutSeconds: 10
+                  failureThreshold: 3
+            securityContext: &container-security
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: { drop: ["ALL"] }
+            resources:
+              requests:
+                cpu: 50m
+                memory: 512Mi
+              limits:
+                memory: 3Gi
+          worker:
+            image: *image
+            env:
+              <<: *env
+              SERVICE_TYPE: worker
+            securityContext: *container-security
+            resources:
+              requests:
+                cpu: 200m
+                memory: 1Gi
+              limits:
+                # AudioMuse sizes its threads from this. A first analysis runs
+                # for hours, and these nodes also run the control plane.
+                cpu: "4"
+                memory: 8Gi
+    defaultPodOptions:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
+    service:
+      app:
+        controller: audiomuse
+        ports:
+          http:
+            port: *port
+    persistence:
+      # Settings and every track's analysis. Losing it means analyzing the
+      # library again. In Longhorn's default backup group.
+      database:
+        type: persistentVolumeClaim
+        storageClass: longhorn
+        size: 10Gi
+        accessMode: ReadWriteOnce
+        advancedMounts:
+          audiomuse:
+            database:
+              - path: /var/lib/postgresql/data
+      database-run:
+        type: emptyDir
+        sizeLimit: 64Mi
+        advancedMounts:
+          audiomuse:
+            database:
+              - path: /var/run/postgresql
+                subPath: run
+              - path: /tmp
+                subPath: tmp
+      # Tracks being analyzed, search indexes copied out of the database, and
+      # backups made for download. Not shared: each container keeps its own
+      # process-control socket in /tmp.
+      scratch:
+        type: emptyDir
+        sizeLimit: 10Gi
+        advancedMounts:
+          audiomuse:
+            app:
+              - path: /app/temp_audio
+                subPath: app/audio
+              - path: /app/ivf_cache
+                subPath: app/index
+              - path: /app/cache
+                subPath: app/cache
+              - path: /app/backup
+                subPath: app/backup
+              - path: /tmp
+                subPath: app/tmp
+            worker:
+              - path: /app/temp_audio
+                subPath: worker/audio
+              - path: /app/ivf_cache
+                subPath: worker/index
+              - path: /app/cache
+                subPath: worker/cache
+              - path: /tmp
+                subPath: worker/tmp
+    route:
+      app:
+        annotations:
+          gethomepage.dev/enabled: "true"
+          gethomepage.dev/group: Media
+          gethomepage.dev/name: AudioMuse
+          gethomepage.dev/href: https://audiomuse.home.kelch.io
+          gethomepage.dev/icon: audiomuse-ai.png
+          gethomepage.dev/description: Music discovery
+          gethomepage.dev/weight: "17"
+        hostnames: ["audiomuse.home.kelch.io"]
+        parentRefs:
+          - name: gateway-admin
+            namespace: network
+            sectionName: https
+        rules:
+          - backendRefs:
+              - identifier: app
+                port: *port
+            filters:
+              - type: ExtensionRef
+                extensionRef:
+                  group: traefik.io
+                  kind: Middleware
+                  name: kanidm-oidc
