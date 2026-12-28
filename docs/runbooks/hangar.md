@@ -66,6 +66,8 @@ configs:
   data_files: preview/recordings.parquet
 ```
 
+All the tables a card names must be in the same format, or some will not open.
+
 Write samples with pyarrow. Hangar cannot read some Parquet files that DuckDB writes, and then the Viewer tab shows an error; the files themselves are fine.
 
 ## Save, find and fetch
@@ -97,13 +99,20 @@ Create an admin-scope token under **Settings**, **Tokens**, and pass it in the e
 ```sh
 export HANGAR_ADMIN_TOKEN="$(op read '<reference>')"
 scripts/hangar/access.py project birdsong
+scripts/hangar/access.py closed diary       # a project no machine can open
 scripts/hangar/access.py machine thinkpad   # writes .private/hangar-thinkpad.token
 scripts/hangar/access.py cancel thinkpad    # shuts it out at once
 ```
 
+**Closed projects** are for data that machines must not read, such as other people's private messages. Only projects marked "Open to machines" in their description let machines in, and `access.py project` writes that mark. Leaving machines out is not enough: Hangar shows a repository to everyone who is signed in unless it is private.
+
+- Push new repositories to a closed project with `--create --private`.
+- `--private` changes nothing on a repository that already exists. Make that one private under its **Settings** before you add anything.
+- `access.py list` warns about everything that still lets a machine in.
+
 Running `machine` again replaces the token. A cancelled machine can still finish sending an upload it had already started, for up to a day, but cannot save it as a dataset.
 
-A machine can read, add and update in every project. It cannot delete a project's datasets or rewrite the history of `main`, so an overwritten version stays there. It can delete tags and other branches, and repositories it creates outside the projects, under its own name. An admin can restore any deleted repository for 35 days.
+A machine can read, add and update in every project that is not closed. It cannot delete a project's datasets or rewrite the history of `main`, so an overwritten version stays there. It can delete tags and other branches, and repositories it creates outside the projects, under its own name. An admin can restore any deleted repository for 35 days.
 
 ## Turn it on
 
