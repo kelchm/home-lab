@@ -19,7 +19,7 @@ spec:
           app:
             image:
               repository: docker.io/wojooo/inker
-              tag: latest@sha256:7174e13390aceee8afb14c1b1c3a952ade4e387607b41b646c78b5e8af7286e9
+              tag: latest@sha256:773783344a53db5b670e706253f263a877dc9cb70d904fb6093d9999b6d0bc8e
             env:
               TZ: America/New_York
               CORS_ORIGINS: https://inker.home.kelch.io
