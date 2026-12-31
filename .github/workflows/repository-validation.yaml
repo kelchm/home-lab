@@ -28,6 +28,7 @@ jobs:
       # default to true on main so the latest commit is validated as a whole.
       bootstrap_changed: ${{ steps.changed-files.outputs.bootstrap_any_changed || 'true' }}
       compute_queue_changed: ${{ steps.changed-files.outputs.compute_queue_any_changed || 'true' }}
+      inference_drill_changed: ${{ steps.changed-files.outputs.inference_drill_any_changed || 'true' }}
       docs_changed: ${{ steps.changed-files.outputs.docs_any_changed || 'true' }}
       hosts_changed: ${{ steps.changed-files.outputs.hosts_any_changed || 'true' }}
       kanidm_compatibility_changed: ${{ steps.changed-files.outputs.kanidm_compatibility_any_changed || 'true' }}
@@ -67,6 +68,15 @@ jobs:
               - 'kubernetes/apps/build/compute-queue/**'
               - 'tools/compute/queue_policy.py'
               - 'tools/compute/labrun/**'
+            inference_drill:
+              - '.github/workflows/repository-validation.yaml'
+              - '.mise.toml'
+              - 'kubernetes/apps/inference/agentgateway/app/configmap.yaml'
+              - 'kubernetes/apps/inference/agentgateway/app/helmrelease.yaml'
+              - 'kubernetes/apps/inference/ingress/app/httproute.yaml'
+              - 'tools/compute/gateway/**'
+              - 'tools/compute/gateway_drill.py'
+              - 'tools/compute/tests/test_gateway.py'
             docs:
               - '.github/workflows/repository-validation.yaml'
               - '.mise.toml'
@@ -140,6 +150,9 @@ jobs:
               - 'scripts/healthchecks.py'
               - 'scripts/ci/test-healthchecks.py'
               - 'tools/compute/**'
+              - 'kubernetes/apps/inference/agentgateway/app/configmap.yaml'
+              - 'kubernetes/apps/inference/agentgateway/app/helmrelease.yaml'
+              - 'kubernetes/apps/inference/ingress/app/httproute.yaml'
               - 'kubernetes/apps/build/spark-builder/app/statefulset.yaml'
               - 'sparks/inference/k8s/glm53-native-tp2.yaml'
               - 'scripts/ci/check-renovate-problems.py'
@@ -702,6 +715,11 @@ jobs:
       - name: Test detached compute recipes and lifecycle offline
         if: needs.pre-job.outputs.scripts_changed == 'true'
         run: python3 -m unittest discover -s tools/compute/tests -v
+
+      - name: Exercise the pinned gateway on an isolated Docker network
+        if: needs.pre-job.outputs.inference_drill_changed == 'true'
+        timeout-minutes: 6
+        run: python3 tools/compute/gateway_drill.py
 
       - name: Install Helm for the compute admission check
         if: needs.pre-job.outputs.compute_queue_changed == 'true'
