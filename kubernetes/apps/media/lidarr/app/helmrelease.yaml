@@ -19,7 +19,11 @@ spec:
               repository: ghcr.io/home-operations/lidarr
               tag: 4.0.0.5292@sha256:84dfd8cd27ea4b0358be81f415893cd9da9728a4f416e08da93721f54240aafb
             env:
-              TZ: America/New_York
+              # Lidarr 4.0 compares stored UTC LastRssSyncReleaseInfo.publishDate
+              # as container-local time against UTC RSS feeds, creating a 5-hour
+              # phantom gap every sync under America/New_York and triggering
+              # multi-page Prowlarr queries + constant gap warnings.
+              TZ: UTC
               LIDARR__AUTH__METHOD: External
             probes:
               liveness: &probes

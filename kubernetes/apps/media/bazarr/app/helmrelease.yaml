@@ -21,6 +21,9 @@ spec:
             env:
               TZ: America/New_York
             probes:
+              # Send Host: localhost so general.allowed_hosts (with localhost,
+              # bazarr.media.svc.cluster.local, and bazarr.home.kelch.io) can
+              # be enforced without rejecting kubelet's pod-IP probes with 400.
               liveness: &probes
                 enabled: true
                 custom: true
@@ -28,6 +31,9 @@ spec:
                   httpGet:
                     path: /
                     port: &port 6767
+                    httpHeaders:
+                      - name: Host
+                        value: localhost
                   initialDelaySeconds: 30
                   periodSeconds: 30
                   timeoutSeconds: 5
