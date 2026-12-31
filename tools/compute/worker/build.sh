@@ -23,7 +23,7 @@ COPY BUILD-INFO /
 COPY --chmod=0755 tf-cuda-test /
 EOF
 else
-    wget -T 30 -O Dockerfile "$LAB_DOCKERFILE"
+    timeout -k 2 "$remaining" wget -T 30 -O Dockerfile "$LAB_DOCKERFILE"
     echo "$LAB_DOCKERFILE_SHA  Dockerfile" | sha256sum -c -
     # The pinned build stage needs no local COPY inputs. Export only the test and provenance.
     cat >> Dockerfile <<'EOF'
@@ -34,9 +34,14 @@ EOF
 fi
 remaining=$((LAB_END - $(date +%s)))
 [ "$remaining" -gt 0 ] || exit 1
-timeout "$remaining" buildctl-daemonless.sh build --frontend dockerfile.v0 \
+# A child of the daemonless helper can outlive BusyBox timeout's direct target.
+# A pipe to tee would keep PID 1 waiting for that child instead of exiting.
+rc=0
+timeout -k 2 "$remaining" buildctl-daemonless.sh build --frontend dockerfile.v0 \
     --local context=. --local dockerfile=. --progress=plain \
-    --output type=local,dest=/out "$@" 2>&1 | tee /out/build.log
+    --output type=local,dest=/out "$@" > /out/build.log 2>&1 || rc=$?
+tail -c 262144 /out/build.log
+[ "$rc" -eq 0 ] || exit "$rc"
 cd /out
 test -x tf-cuda-test
 grep -Fx "tf_commit=$LAB_REVISION" BUILD-INFO

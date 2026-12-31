@@ -132,6 +132,26 @@ def exercise(directory, cluster, cli, node):
     require(run("submit", directory / "cancel.json")["phase"] == "canceled", "cancel replayed")
     print("PASS  Failed prerequisite and cancellation")
 
+    # Simulate admission near the cutoff. A child keeping a logging pipe open
+    # must not hold the worker until the relative Kubernetes deadline.
+    job = render(Request.parse(json.loads(request("late", "d").read_text())))
+    cmd = job["spec"]["template"]["spec"]["initContainers"][1]["command"]
+    cmd[2] = """cat >/tmp/buildctl-daemonless.sh <<'EOF'
+#!/bin/sh
+sleep 30
+echo overdue
+EOF
+chmod +x /tmp/buildctl-daemonless.sh
+export PATH=/tmp:$PATH LAB_END=$(($(date +%s)+2))
+""" + cmd[2]
+    cluster.call("create", "-f", "-", data=job)
+    until(lambda: run("status", "late")["phase"] == "failed", "build ran beyond its cutoff")
+    pod = cluster.get("pods", "-l", f"{ID}=late")["items"][0]
+    term = pod["status"]["initContainerStatuses"][1]["state"]["terminated"]
+    duration = datetime.fromisoformat(term["finishedAt"]) - datetime.fromisoformat(term["startedAt"])
+    require(term["exitCode"] in (137, 143) and duration.total_seconds() < 10, f"late timeout {term}")
+    print("PASS  Build cutoff with a long-lived child process")
+
 
 def main():
     with tempfile.TemporaryDirectory(prefix="compute-") as d:

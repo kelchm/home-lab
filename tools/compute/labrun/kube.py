@@ -51,12 +51,17 @@ class Cluster:
 
     def submit(self, req, queued=False):
         self.check_target(req)
+        # Recover a lost acknowledgement even if the recipe or queue has since changed.
+        existing = self.call("get", "job", req.name, "--ignore-not-found", "-o", "json").stdout
+        if existing:
+            return self.match(req, queued, json.loads(existing))
+        if queued:
+            queue = self.get("localqueues.kueue.x-k8s.io", "heavy")
+            self.get("clusterqueues.kueue.x-k8s.io", queue["spec"]["clusterQueue"])
+            self.get("workloadpriorityclasses.kueue.x-k8s.io", req.priority)
         manifest = render(req, queued)
         remaining = timestamp(req.expiresAt) - int(time.time())
         if not 30 <= remaining <= 7200:
-            existing = self.call("get", "job", req.name, "--ignore-not-found", "-o", "json").stdout
-            if existing:
-                return self.match(req, queued, json.loads(existing))
             raise Error("expiresAt must be 30 seconds to two hours from now")
         spec = manifest["spec"]
         spec["activeDeadlineSeconds"] = min(spec["activeDeadlineSeconds"], remaining)
@@ -87,32 +92,43 @@ class Cluster:
         req = request_for(job)
         self.check_target(req)
         pods = self.get("pods", "-l", f"{ID}={req.id}")["items"]
-        wl = self.workload(job) if job["spec"].get("suspend") else None
-        return observe(job, pods, wl)
+        return self._observe([job], pods)[0]
 
     def runs(self):
         jobs = self.get("jobs", "-l", ID)["items"]
         pods = self.get("pods", "-l", ID)["items"]
+        return sorted(self._observe(jobs, pods), key=lambda item: item["submittedAt"], reverse=True)
+
+    def _observe(self, jobs, pods):
         workloads = []
+        unavailable = False
         if any(j["spec"].get("suspend") and QUEUE in j["metadata"]["labels"] for j in jobs):
-            workloads = self.get("workloads.kueue.x-k8s.io")["items"]
+            try:
+                workloads = self.get("workloads.kueue.x-k8s.io")["items"]
+            except (Error, subprocess.TimeoutExpired):
+                unavailable = True
         result = []
         for job in jobs:
             self.check_target(request_for(job))
             wl = next((w for w in workloads if owned(w, job)), None)
-            result.append(observe(job, pods, wl))
-        return sorted(result, key=lambda item: item["submittedAt"], reverse=True)
+            state = observe(job, pods, wl)
+            if state["phase"] == "queued" and wl is None:
+                state["reason"] = "queue status unavailable" if unavailable else "awaiting Kueue Workload"
+            result.append(state)
+        return result
 
-    def patch(self, resource, obj, changes):
+    def patch(self, resource, obj, changes, *, versioned=True):
         meta = obj["metadata"]
+        fields = ("uid", "resourceVersion") if versioned else ("uid",)
         ops = [{"op": "test", "path": "/metadata/" + k, "value": meta[k]}
-               for k in ("uid", "resourceVersion")] + changes
+               for k in fields] + changes
         return json.loads(self.call("patch", resource, meta["name"], "--type=json",
                                     "-p", canonical(ops), "-o", "json").stdout)
 
-    def annotate(self, job, key, value, changes=None):
+    def annotate(self, job, key, value, changes=None, *, versioned=True):
         path = "/metadata/annotations/" + key.replace("/", "~1")
-        return self.patch("job", job, [{"op": "add", "path": path, "value": value}] + (changes or []))
+        return self.patch("job", job, [{"op": "add", "path": path, "value": value}] + (changes or []),
+                          versioned=versioned)
 
     def cancel(self, job):
         if condition(job, "Complete") or condition(job, "Failed"):
@@ -123,15 +139,11 @@ class Cluster:
                 raise Error("no Kueue Workload yet; retry cancellation")
             if wl["spec"].get("active", True):
                 self.patch("workloads.kueue.x-k8s.io", wl,
-                           [{"op": "add", "path": "/spec/active", "value": False}])
-            current = self.job(request_for(job).id)
-            if current["metadata"]["uid"] != job["metadata"]["uid"]:
-                raise Error("run replaced during cancellation")
-            job = current
-            changes = []
-        else:
-            changes = [{"op": "add", "path": "/spec/suspend", "value": True}]
-        return self.annotate(job, CANCEL, "true", changes)
+                           [{"op": "add", "path": "/spec/active", "value": False}], versioned=False)
+            # Kueue can immediately rewrite Job status and suspend. This one-way
+            # marker must follow that same Job UID through those version changes.
+            return self.annotate(job, CANCEL, "true", versioned=False)
+        return self.annotate(job, CANCEL, "true", [{"op": "add", "path": "/spec/suspend", "value": True}])
 
     def wait(self, run_id, seconds):
         until = time.monotonic() + seconds

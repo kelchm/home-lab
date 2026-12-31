@@ -1,5 +1,6 @@
 """Offline contract and recovery tests. No Docker, credentials, model or cluster required."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -168,6 +169,57 @@ class LifecycleTest(unittest.TestCase):
         job["spec"]["suspend"] = True
         wl = {"metadata": pod["metadata"], "spec": {"active": False}}
         self.assertEqual(observe(job, [], wl)["phase"], "held")
+
+    def test_missing_queue_does_not_create_a_stranded_job(self):
+        req, job, _ = running()
+        job["metadata"]["labels"][QUEUE] = "heavy"
+        job["spec"]["suspend"] = True
+        c = object.__new__(Cluster)
+        c.hardware = False
+        c.call = Mock(return_value=Mock(stdout=""))
+        c.get = Mock(side_effect=Error("no Kueue"))
+        with self.assertRaisesRegex(Error, "no Kueue"):
+            c.submit(req, queued=True)
+        self.assertEqual([t.args[0] for t in c.call.call_args_list], ["get"])
+        c.call.return_value.stdout = canonical(job)
+        self.assertEqual(c.submit(req, queued=True), job)
+        self.assertEqual(c._observe([job], [])[0]["reason"], "queue status unavailable")
+
+    def test_queued_cancellation_tolerates_concurrent_status_updates(self):
+        _, job, pod = running()
+        job["metadata"]["labels"][QUEUE] = "heavy"
+        wl = {"metadata": {**pod["metadata"], "name": "wl"}, "spec": {"active": True}}
+        c = object.__new__(Cluster)
+        c.get = Mock(return_value={"items": [wl]})
+        c.call = Mock(return_value=Mock(stdout=canonical(job)))
+        c.cancel(job)
+        for command, obj in zip(c.call.call_args_list, [wl, job], strict=True):
+            ops = json.loads(command.args[command.args.index("-p")+1])
+            guards = [op for op in ops if op["op"] == "test"]
+            self.assertEqual(guards, [{"op": "test", "path": "/metadata/uid", "value": obj["metadata"]["uid"]}])
+        self.assertEqual(ops[-1]["value"], "true")
+
+    def test_reader_cleanup_does_not_mask_valid_result(self):
+        req, job, pod, rec = completed()
+        content = f"tf_commit={req.revision}\n".encode()
+        rec["files"] = {f: hashlib.sha256(content).hexdigest() for f in FILES}
+        state = {**observe(job, [pod]), "result": rec}
+        client = Mock()
+        client.status.return_value = state
+
+        def operation(action, *args, **kwargs):
+            if action == "create":
+                return Mock(stdout='{"metadata":{"name":"reader"}}')
+            if action == "delete":
+                raise Error("cleanup failed")
+            if action == "exec":
+                kwargs["stdout"].write(content)
+
+        client.call.side_effect = operation
+        with tempfile.TemporaryDirectory() as temp, patch("sys.stderr"):
+            dest = Path(temp) / "bundle"
+            fetch(client, job, dest)
+            self.assertEqual(json.loads((dest / "result.json").read_text()), state)
 
     def test_bad_download_cannot_publish_or_overwrite(self):
         _, job, pod, _ = completed()

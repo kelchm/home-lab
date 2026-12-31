@@ -16,6 +16,8 @@ Cluster observability on Talos (`node-exporter`, `smartctl-exporter`, `nvidia-gp
 
 ## Build worker
 
+[The detached compute pilot](../tools/compute/README.md) has a local kind drill and an unqualified TensorFold hardware recipe. It runs separately from the shared worker. Use the existing builder below for normal builds.
+
 `spark-builder` is one pod on `k8s-prod-spark-1` with a BuildKit container and a Nix container. It takes Talos kernel, CUDA image and NixOS builds off the Mac while GLM keeps serving. Flux deploys it from [`kubernetes/apps/build/`](../kubernetes/apps/build/spark-builder/app/statefulset.yaml). Nothing listens on the network: both containers are reached through `kubectl exec`.
 
 [kelchm/dotfiles](https://github.com/kelchm/dotfiles) sets up the `spark` buildx builder and the `spark-nix` SSH host on any machine that has this repo's `kubeconfig` at `~/Development/Personal/home-lab/kubeconfig`. If they are missing, put the file there and run `chezmoi apply`.

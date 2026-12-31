@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -88,7 +90,11 @@ def fetch(cluster, job, dest):
                     if hashlib.file_digest(buf, "sha256").hexdigest() != rec["files"][file]:
                         raise Error(f"checksum mismatch for {file}")
         finally:
-            cluster.call("delete", "pod", name, "--ignore-not-found", "--wait=false")
+            try:
+                cluster.call("delete", "pod", name, "--ignore-not-found", "--wait=false")
+            except (Error, OSError, subprocess.TimeoutExpired) as exc:
+                # Don't mask verification failures or discard verified output.
+                print(f"lab: reader {name} cleanup failed, check its deadline: {exc}", file=sys.stderr)
         if f"tf_commit={req.revision}" not in (root / "BUILD-INFO").read_text().splitlines():
             raise Error("downloaded build revision mismatch")
         (root / "result.json").write_text(json.dumps(state, indent=2) + "\n")
