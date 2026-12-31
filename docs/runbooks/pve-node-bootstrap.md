@@ -6,18 +6,18 @@ Use this runbook to operate the existing out-of-band console and PXE infrastruct
 
 | Component | Endpoint | Role |
 |---|---|---|
-| Stock GLKVM UI | `https://10.32.20.10/` | HDMI console, USB HID keyboard, firmware and appliance management |
+| [Rack console](../../devices/kvm-compute-rack/README.md) | `https://kvm-compute-rack.home.kelch.io/` | HDMI console, USB HID and channel selection |
 | netboot.xyz UI | `http://10.32.20.5:3000/` | Menu and local-asset administration |
 | netboot.xyz assets | `http://10.32.20.5:8080/` | Locally served installer and live-image payloads |
 | netboot.xyz TFTP | `10.32.20.5:69/udp`, `netboot.xyz-snponly.efi` | UEFI PXE bootloader |
 
 GLKVM provides console and keyboard but no ATX control. A responsive OS can reboot through SSH or Ctrl-Alt-Delete; a hard hang or powered-off node requires a physical power action.
 
-Do not use GLKVM virtual media on these hosts. The appliance's composite HID and mass-storage device reset-loops through the downstream KVM's full-speed Hotkey port, which can make the BIOS keyboard unavailable. PXE leaves mass storage disabled, preserves KVM switching, and is the proven installation path.
+Do not use GLKVM virtual media on these hosts. The vendor unit's composite HID and mass-storage device reset-looped through the downstream KVM's full-speed Hotkey port, which can make the BIOS keyboard unavailable. PXE leaves mass storage disabled, preserves KVM switching, and is the proven installation path.
 
 ## PVE KVM mapping
 
-The owner-confirmed downstream mapping is committed in `devices/glkvm/override.yaml`:
+The owner-confirmed downstream mapping is committed in [the rack profile](../../devices/kvm-compute-rack/configuration.nix):
 
 | KVM port | Host |
 |---|---|
@@ -27,9 +27,9 @@ The owner-confirmed downstream mapping is committed in `devices/glkvm/override.y
 
 Before sending HID input:
 
-1. Select one candidate downstream port with the physical switch buttons or `/etc/kvmd/user/bin/kvm-switch PORT` over SSH on GLKVM. The stock UI has no custom Hosts menu.
+1. Select one candidate downstream port with the physical switch buttons or the kvmkit console.
 2. Compare the displayed hostname, chassis label, and expected power state. Do not identify a node from an old IP shown by a stale installation.
-3. Stop if the observed host disagrees with the committed mapping. Correct the physical or recorded mapping before continuing, apply the override, and verify channel selection once.
+3. Stop if the observed host disagrees with the committed mapping. Correct the physical or recorded mapping and verify channel selection before continuing.
 
 Treat an unverified channel as the wrong host. Never launch a destructive installer or firmware tool until the on-screen identity and the private hardware inventory agree.
 
@@ -48,7 +48,7 @@ Ports 1–3 use the VLAN 20 access profile. Ports 13–15 use `pve-guest-trunk`,
 ## Preflight
 
 1. Unlock the operator SSH key provider and verify non-interactive access to GLKVM and Athena before starting a reboot.
-2. Open the stock GLKVM video page to watch the sequence. Scripted captures don't need it: `capture-screen.sh` starts its own short-lived stream when no viewer is open.
+2. Open the rack console to watch the sequence. The vendor capture and HID scripts do not run on kvmkit.
 3. Verify the PXE services from a VLAN 20 client:
 
    ```sh
@@ -94,26 +94,9 @@ Apply this checklist independently to `pve-sbx-1`, `pve-sbx-2`, and `pve-sbx-3`.
 One-shot F9, F10, and F12 presses during POST are unreliable on these EliteDesk hosts. Holding Esc through POST and selecting the desired function from the HP Startup Menu is the proven sequence.
 
 1. Select and visually verify the target KVM channel.
-2. Reboot a healthy host through its OS. If only HID is available, send Ctrl-Alt-Delete from the stock GLKVM UI or run:
-
-   ```sh
-   ssh root@10.32.20.10 '/etc/kvmd/user/bin/hid-type ctrl-alt-del'
-   ```
-
-3. As the reboot begins, hold Esc for 30 seconds:
-
-   ```sh
-   ssh root@10.32.20.10 '/etc/kvmd/user/bin/hid-hold-key 0x29 30'
-   ```
-
-   This hold was proven with the older GLKVM helpers. With the [bounded helpers](../../devices/glkvm/README.md#bounded-hid-helpers), a POST hold is not yet accepted: a USB report stall longer than one second ends it with a nonzero exit after earlier input may have acted. Check the screen before repeating, and record the exit status, elapsed time and result in [#419](https://github.com/kelchm/home-lab/issues/419).
-
-4. At the HP Startup Menu, choose **F12 Network Boot**, then select **IPv4** with Down and Enter. The paced helper sequence is:
-
-   ```sh
-   ssh root@10.32.20.10 '/etc/kvmd/user/bin/hid-type f12 sleep:1 down enter'
-   ```
-
+2. Reboot a healthy host through its OS. If only HID is available, confirm the target again before sending Ctrl-Alt-Delete.
+3. As the reboot begins, hold Esc through POST for up to 30 seconds. The original proof used the vendor unit. Verify press and release with a local keyboard available before relying on this sequence remotely with kvmkit. Check the screen before repeating. See [the vendor helper qualification](https://github.com/kelchm/home-lab/issues/419) for the earlier limitations.
+4. At the HP Startup Menu, choose **F12 Network Boot**, then select **IPv4** with Down and Enter.
 5. Confirm the UEFI client receives a VLAN 20 DHCP lease, downloads `netboot.xyz-snponly.efi` from Athena, and reaches the netboot.xyz menu.
 
 If the host misses the menu, reboot and repeat the held-Esc sequence. Do not type recovery URLs at the iPXE shell unless unavoidable; this HID path has dropped characters there.
@@ -176,13 +159,8 @@ Before moving to the next node:
    - Record `lspci -nnk`, interface names and `ethtool` driver and firmware data in the private inventory. The onboard NIC is `nic1`; the RTL8125 is `nic0` and must hold a 2.5 Gb/s link and sustain `iperf3` without resets or PCIe/AER errors.
    - Run sustained NVMe I/O and memory and CPU burn-in, then the [routine host checks](../../proxmox/README.md#routine-checks).
    - Reboot, then remove AC power completely, and confirm both NIC identities and all LVM volumes return unchanged.
-4. Capture the final console and record the verified downstream KVM port:
-
-   ```sh
-   devices/glkvm/capture-screen.sh /tmp/pve-bootstrap.jpg
-   ```
-
-5. Confirm the node can be recovered through both the stock GLKVM UI and the held-Esc PXE sequence before depending on remote-only maintenance.
+4. Record the verified downstream KVM port in the private inventory. Keep any console capture private.
+5. Confirm recovery through the rack console and held-Esc PXE sequence before depending on remote-only maintenance.
 
 ## Join the cluster
 
@@ -198,7 +176,6 @@ A rebuilt node returning under an existing name must first be removed from the c
 
 ## Troubleshooting
 
-- **Viewer works but scripted capture fails:** check SSH to GLKVM first. With no viewer open, the helper needs `/dev/video0` to itself: a leftover capture shows in `pgrep -af capture-screen.sock` on GLKVM and can be killed, while kvmd's own stream is the one without that socket name. When the port is dark, as during POST or shutdown or on a blanked console, the helper says `no HDMI signal on the selected port`.
 - **Keyboard disappears in BIOS:** ensure GLKVM virtual media/mass storage is disabled, reconnect the viewer if needed, and cold-power-cycle physically if the composite device remains wedged.
 - **POST ignores F12:** use held Esc for 30 seconds, then choose F12 from the Startup Menu.
 - **iPXE prompt drops characters:** restart the PXE sequence instead of typing a long `chain` command.

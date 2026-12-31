@@ -9,3 +9,5 @@ state may drift from the repository, and firmware upgrades may require the
 configuration to be reapplied.
 
 Each device directory documents its deployment and recovery procedure.
+
+The [compute rack console](kvm-compute-rack/README.md) runs kvmkit. Keep the [vendor configuration and helpers](glkvm/README.md) for the offline rollback appliance only.
