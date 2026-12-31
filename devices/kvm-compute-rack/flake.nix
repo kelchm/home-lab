@@ -11,8 +11,7 @@
     in {
       packages.aarch64-linux = {
         image = (rack [ ]).image;
-        image-next = (rack [ ./switch.nix ]).image;
-        image-monitored = (rack [ ./collector.nix ]).image;
+        image-next = (rack [ ./switch.nix ./collector.nix ]).image;
       };
     };
 }
