@@ -1,0 +1,45 @@
+:root {
+  color-scheme: light dark;
+  --ink: var(--foreground, light-dark(#16252c, #e3ecee));
+  --subtle: var(--muted-foreground, light-dark(#526675, #b0c1c9));
+  --line: var(--border, light-dark(#dbe3e7, #39454c));
+  --sea: var(--chart-2, light-dark(#037c77, #71d4ce));
+}
+* {box-sizing: border-box}
+body {margin: 0; color: var(--ink); font: 14px/1.45 var(--font-sans, system-ui, sans-serif); font-variant-numeric: tabular-nums}
+main {max-width: 1120px; margin: 12px auto; overflow-wrap: anywhere}
+header {display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 5px}
+h2, main > header b {font-size: 16px; margin: 22px 0 8px; letter-spacing: -0.02em}
+main > header b {margin: 0}
+p, ul {margin: 8px 0}
+ul {padding-left: 19px}
+small, dt, th, footer {display: block; font-size: 12px; color: var(--subtle); font-weight: 450}
+.grid {display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 12px; margin: 14px 0}
+section {background: var(--card, light-dark(#f8fafb, #1b2329)); border: 1px solid var(--line); border-radius: var(--radius, 12px); padding: 16px}
+dl {display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 15px 0 10px}
+dd {margin: 0; font-size: 18px; font-weight: 590; letter-spacing: -0.025em}
+.track {height: 5px; background: var(--line); border-radius: 5px; overflow: hidden; margin: 8px 0}
+.track span {display: block; height: 5px; background: var(--sea)}
+.tag {display: inline-block; white-space: nowrap; border-radius: 6px; padding: 2px 7px; font-size: 12px; font-weight: 560; background: var(--secondary, light-dark(#edf1f5, #29363f))}
+.ok {color: color-mix(in srgb, var(--success, #16916c) 62%, var(--ink)); background: color-mix(in srgb, currentColor 10%, transparent)}
+.warn, .gap {color: color-mix(in srgb, var(--warning, #d2800b) 65%, var(--ink)); background: var(--warning-surface, color-mix(in srgb, currentColor 10%, transparent))}
+.gap {padding: 12px; border-radius: var(--radius, 8px)}
+.window {margin-top: 18px}
+.scroll {overflow-x: auto}
+table {width: 100%; border-collapse: collapse; font-size: 13px; text-align: left; min-width: 570px}
+th, td {display: table-cell; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top}
+th:first-child, td:first-child {padding-left: 0; max-width: 330px}
+th:last-child, td:last-child {padding-right: 0; text-align: right}
+th {white-space: nowrap}
+td small {margin-top: 2px}
+summary {cursor: pointer; color: var(--subtle); padding: 12px 0}
+footer {margin-top: 16px; padding: 10px 0; border-top: 1px solid var(--line)}
+@media (max-width: 600px) {
+  table, tbody {display: block; min-width: 0}
+  thead {position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)}
+  tr {display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--line)}
+  td, td:first-child, td:last-child {display: block; text-align: left; border: none; padding: 0; max-width: none}
+  td:first-child {grid-column: 1 / -1; font-weight: 600}
+  td:not(:first-child)::before {display: block; content: attr(data-label); color: var(--subtle); font-size: 11px; margin-bottom: 2px}
+  td small {margin: 0}
+}

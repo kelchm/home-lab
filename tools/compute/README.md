@@ -41,11 +41,48 @@ Commands that contact Kubernetes require both `--kubeconfig FILE` and `--context
 | `render REQUEST.json` | Emit the Job without contacting a cluster. |
 | `submit REQUEST.json` | Create the Job or recover the same request after a lost response. A conflicting request with the same ID fails. |
 | `list`, `status ID` | Read retained Jobs, owned pods and, for queued work, Kueue state. |
+| `inventory [--html NEW_FILE]` | Join managed runs, worker allocations and existing metrics. Write an optional private, static view of the same JSON. |
 | `wait ID --seconds 300` | Wait locally. Exit 0 for success, 1 for a stopped or unverified outcome, 2 on timeout or command error. A client timeout leaves work running. |
 | `cancel ID` | Suspend a plain Job or deactivate its Kueue Workload. Check for the final state before reusing capacity. |
 | `collect ID --out NEW_DIR` | Start a short-lived reader on the same worker, check every file against the receipt and publish the bundle by local directory rename. The reader mounts only this run's output, read-only. |
 
 A Job owns scheduling and the execution deadline. An init container builds before the main container starts. A single pod holds the device reservation during compilation. This keeps handoff local and costs an otherwise usable slot. Measure that cost before deciding whether to split the phases. A job-level deadline can reset across suspension. The worker checks the absolute cutoff again at startup and before each phase. Neither elapsed time nor a canceled client proves physical release.
+
+## Read-only workload board
+
+The [shared compute dashboard](../../scripts/grafana/render-compute.py) uses the existing Kanidm-backed Grafana and VictoriaMetrics datasource. After provisioning, open **Platforms → Sparks → Sparks / Shared compute**, or follow the link from **GPU and host health**. The dashboard uses existing series only. It shows live pods, immediate Kubernetes controllers, Jobs, inference, shared memory, device requests, builder CPU and scrape health. It does not expose prompts, command lines, client identities or credentials. A missing value can mean that a metric has never been exported.
+
+Use the CLI to see attribution and queue state unavailable in the metrics. With an authorized Kubernetes context, run the following from the repository root. Choose new, private output paths. Omit the time arguments to skip historical queries.
+
+```sh
+umask 077
+tools/compute/lab --hardware --kubeconfig "$LAB_CONFIG" --context "$LAB_CONTEXT" inventory \
+  --from "$START_UTC" --to "$END_UTC" --html "$REPORT_DIR/compute.html" > "$REPORT_DIR/compute.json"
+```
+
+This command only reads Kubernetes resources and existing metrics via the VictoriaMetrics service proxy. It never runs a command on a worker or contacts a model. It requires access to list worker nodes and their pods across namespaces, list pilot Jobs and pods, read queued Workloads and the LocalQueue when applicable, and GET the metrics service proxy. The CLI's HTML output has no network dependencies, auto-refresh or actions. It includes operational names and owner metadata. Keep snapshots private and check the timestamp before relying on them.
+
+- Workers are discovered by `nvidia.com/gpu.present=true` or the pilot pool label. The [fleet declaration](labrun/fleet.json) adds the physical memory topology and intended model placements, including both ranks. New hardware with no profile stays unknown. Regenerate the Grafana projection with `python3 scripts/grafana/render-compute.py` after changing the declaration.
+- Check the observed workers, pod readiness, reported park state and active calls separately. [TensorFold can report zero during unload](https://github.com/kelchm/TensorFold/blob/7e6f0c1ab509b2be32f2c524eb4eafb2e46f9096/docs/api.md#L1697-L1703), before a request can trigger a reload. The startup guard is the [existing Glimmer launch check](../../sparks/inference/k8s/README.md). It is **not** a measured wake budget. Never add device memory to physical RAM usage on a unified-memory node.
+- The CLI uses owner references and Job UIDs for attribution. A run label alone cannot establish ownership. Pod requests include init container peaks, restartable sidecars, pod-level CPU and RAM, and overhead. They describe declared resources. Grafana's narrower slot count uses normal container requests. A running builder can serve Nix or BuildKit between observations. The CPU figures are usage estimates, not individual build records.
+
+### Interference evidence
+
+Use an elapsed interval of one minute to two hours in UTC, for example `2027-01-01T14:00:00Z` through `2027-01-01T14:15:00Z`. Leave at least one additional scrape after the end. The command checks a nominally quiet pool. It has no exemption for benchmark traffic.
+
+| Verdict | Interpretation |
+| --- | --- |
+| `disturbed` | At least one activity signal was observed. The report also preserves any coverage gaps. |
+| `inconclusive` | No positive signal was found, but at least one required series, replica, boundary sample or scrape was missing or ambiguous. |
+| `clean` | Required series covered the interval and no configured threshold was crossed. This is sampled evidence only. |
+
+The check uses raw samples bracketing the interval, so activity just outside the requested time can count. It checks gateway POST counters on both replicas, model starts and in-flight routes, park transitions, running Jobs, container restarts, CPU and GPU activity. The pilot flags GPU utilization above 5% and a sum of per-container CPU peaks above 0.25 cores per pod. These are diagnostic choices, not admission limits. CPU peaks need not coincide. A missed short Job or sub-scrape request remains possible.
+
+The expected cadence is one second for model signals, five seconds for GPU and thirty seconds for the gateway, Kubernetes inventory and CPU counters. A gap longer than 1.5 times the expected interval makes that series incomplete. A continuously parked model need not export a generation-start counter. A fresh gateway replica can lack a POST counter entirely. Report that gap even when the scrape itself succeeds. Recheck sampling assumptions after changing monitoring.
+
+An interval needs evidence for every declared worker and rank. The check also considers engines observed only in history. Changed placements, unmatched container counters and pod turnover can make an interval inconclusive. A retained Job is exempt from the CPU check only with continuous terminal-phase evidence. An absent or unreadable heavy queue appears as an observation gap, including before the pilot queue has been installed.
+
+The board does not establish exclusivity, model-release safety or authorization to start a run. [Worker visibility](https://github.com/kelchm/home-lab/issues/2129) and [resource qualification](https://github.com/kelchm/home-lab/issues/2138) track the outstanding operating checks.
 
 ## Evidence and recovery
 

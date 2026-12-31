@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from labrun import Error, Request
+from labrun import Error, Request, timestamp
 from labrun.collect import fetch
 from labrun.jobs import render
 from labrun.kube import Cluster
@@ -24,6 +24,10 @@ def main():
         cmd.add_argument("request", type=Path, help="versioned request JSON")
         cmd.add_argument("--queued", action="store_true", help="start suspended for Kueue")
     commands.add_parser("list", help="list retained runs")
+    inv = commands.add_parser("inventory", help="read workers, workloads and existing telemetry")
+    inv.add_argument("--html", type=Path, help="also write a private snapshot to a new file")
+    inv.add_argument("--from", dest="since", metavar="UTC", help="check a past quiet interval")
+    inv.add_argument("--to", dest="until", metavar="UTC", help="end of the interval")
     queue = commands.add_parser("queue", help="inspect or pause admission for the heavy queue")
     queue.add_argument("operation", choices=("show", "hold", "resume"), default="show", nargs="?")
     priority = commands.add_parser("priority", help="reprioritize a pending run")
@@ -48,7 +52,18 @@ def main():
             print(json.dumps(render(req, args.queued), indent=2))
             return 0
     cluster = Cluster(args.kubeconfig, args.context, args.hardware)
-    if args.action == "list":
+    if args.action == "inventory":
+        from labrun.board import save
+        from labrun.inventory import inventory
+
+        if (args.since is None) != (args.until is None) or (args.since and not args.hardware):
+            raise Error("use both --from UTC and --to UTC with the hardware inventory")
+        since = timestamp(args.since) if args.since else None
+        until = timestamp(args.until) if args.until else None
+        out = inventory(cluster, since, until)
+        if args.html:
+            save(out, args.html)
+    elif args.action == "list":
         out = cluster.runs()
     elif args.action == "queue":
         out = cluster.queue(args.operation)

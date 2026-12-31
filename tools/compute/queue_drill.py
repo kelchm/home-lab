@@ -95,6 +95,7 @@ def exercise(directory, cluster, cli, local_queue):
     invoke("queue", "hold")
     cluster.call("apply", "--server-side", "--field-manager=kustomize-controller", "-f", "-", data=local_queue)
     require(invoke("queue", "show")["stopPolicy"] == "Hold", "declarative reapply reset the hold")
+    require(invoke("inventory")["queue"]["stopPolicy"] == "Hold", "board missed empty queue hold")
     for name, priority in (("large", "normal"), ("small", "background"), ("withdraw", "background")):
         submit(name, priority)
     until(lambda: cluster.workload(cluster.job("withdraw")), "no workload")
@@ -108,6 +109,10 @@ def exercise(directory, cluster, cli, local_queue):
 
     until(priority_updated, "priority did not change")
     require(not cluster.get("pods", "-l", ID)["items"], "a held queue admitted pods")
+    view = invoke("inventory")
+    require(view["queue"]["stopPolicy"] == "Hold", "board missed queue hold")
+    waiting = next(r for r in view["runs"] if r["id"] == "small")
+    require(waiting["phase"] == "queued" and waiting["priority"] == "interactive", "incorrect waiting run")
     invoke("queue", "resume")
     first = invoke("wait", "small", "--seconds", "135")
     second = invoke("wait", "large", "--seconds", "120")

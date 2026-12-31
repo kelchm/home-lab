@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from labrun import ID, Request, canonical
-from labrun.jobs import POOL, SLOT, render
+from labrun.jobs import POOL, PYTHON, SLOT, render
 from labrun.kube import Cluster
 
 ROOT = Path(__file__).resolve().parent
@@ -127,6 +127,20 @@ def exercise(directory, cluster, cli, node):
     require("waiting" in pod["status"]["containerStatuses"][0]["state"], "check ran after failed build")
     inject("cancel", "sleep 90")
     until(lambda: run("status", "cancel")["phase"] == "building", "slow build not observed")
+    # A second client must see the Job and an unrelated pod with no run labels.
+    cluster.call("create", "-f", "-", data={
+        "apiVersion": "v1", "kind": "Pod", "metadata": {"name": "independent"},
+        "spec": {"nodeName": node, "automountServiceAccountToken": False, "restartPolicy": "Never",
+                 "containers": [{"name": "fixture", "image": PYTHON, "command": ["sleep", "90"]}]}})
+    page = directory / "board.html"
+    view = run("inventory", "--html", page)
+    active = next(r for r in view["runs"] if r["id"] == "cancel")
+    residents = view["workers"][0]["occupants"]
+    require(active["phase"] == "building" and active["node"] == node, "inventory lost active phase or worker")
+    require(any(p["run"] == "cancel" and p["owner"] == active["owner"] for p in residents), "owner not joined")
+    require(any(p["pod"] == "independent" and not p["owner"] for p in residents), "unlabelled pod lost")
+    require("independent" in page.read_text() and active["owner"] in page.read_text(), "board disagrees with CLI")
+    print("PASS  Second-client board, managed run and independent occupant")
     run("cancel", "cancel")
     until(lambda: run("status", "cancel")["phase"] == "canceled", "cancel did not settle")
     require(run("submit", directory / "cancel.json")["phase"] == "canceled", "cancel replayed")

@@ -122,6 +122,7 @@ jobs:
               - 'scripts/monitoring/pve-alerts.test.yaml'
               - 'scripts/logging/**'
               - 'scripts/grafana/**'
+              - 'tools/compute/labrun/fleet.json'
               - 'scripts/ci/test-validate-cilium-policies.sh'
               - 'scripts/ci/validate-cilium-policies.sh'
               - 'scripts/ci/test-validate-unsafe-sysctls.sh'
@@ -387,6 +388,10 @@ jobs:
       - name: Validate the NTP dashboard against its generator
         if: needs.pre-job.outputs.kubernetes_changed == 'true'
         run: python3 scripts/grafana/render-ntp.py --check
+
+      - name: Validate the shared compute dashboard against its generator
+        if: needs.pre-job.outputs.kubernetes_changed == 'true'
+        run: python3 scripts/grafana/render-compute.py --check
 
       - name: Validate MCP gateway probe
         if: needs.pre-job.outputs.kubernetes_changed == 'true'

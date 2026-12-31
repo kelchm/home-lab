@@ -1,0 +1,18 @@
+{
+  "apiVersion": "compute.home.kelch.io/v1alpha1",
+  "workers": {
+    "k8s-prod-spark-1": {"memory": "unified", "devices": 1},
+    "k8s-prod-spark-2": {"memory": "unified", "devices": 1}
+  },
+  "services": {
+    "GLM-5.3-Flash": {
+      "intent": "serving",
+      "workers": ["k8s-prod-spark-1", "k8s-prod-spark-2"]
+    },
+    "Muse-Glimmer-1.5": {
+      "intent": "wake on demand",
+      "workers": ["k8s-prod-spark-2"],
+      "startupAvailableGiB": 34
+    }
+  }
+}
