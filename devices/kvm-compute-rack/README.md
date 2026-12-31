@@ -24,7 +24,7 @@ nix build .#packages.aarch64-linux.image
 ls -l result/boot.img result/rootfs.verity.img
 ```
 
-`image` preserves the installed site settings, including the build epoch. Keep this output for reproduction and recovery. Building, updating the lock and merging here never flash the device.
+`image` preserves the installed site settings, including the build epoch. Both outputs share one upstream pin. For each installation, record the home-lab commit and output name privately and retain the build artifacts and checksums. Rebuild from that commit and its lock for recovery. A later lock update affects both images. Building, updating the lock and merging here never flash the device.
 
 The **next release candidate** combines [the 10-second observation window](switch.nix) with the [optional collector](monitoring.md). Build it with `nix build .#packages.aarch64-linux.image-next --out-link result-next`. The longer window also delays feedback on a dark port. Without the collector token the service is skipped, so enabling monitoring later needs no image change. This candidate has not been installed.
 
