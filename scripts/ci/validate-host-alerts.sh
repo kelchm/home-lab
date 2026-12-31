@@ -14,3 +14,10 @@ yq 'select(.metadata.name == "vm-node-hardware-temperature") | {"groups": .spec.
 promtool check rules "$test_dir/rules.yaml" "$test_dir/node-link-rules.yaml" "$test_dir/node-temp-rules.yaml"
 cp scripts/monitoring/host-alerts.test.yaml "$test_dir/tests.yaml"
 promtool test rules "$test_dir/tests.yaml"
+
+# Exercise the staged replacement even while the vendor scrape is active.
+yq '.spec' kubernetes/apps/observability/victoria-metrics-k8s-stack/app/kvmkit.yaml > "$test_dir/kvmkit.yaml"
+cp scripts/monitoring/kvmkit-alerts.test.yaml "$test_dir/kvmkit-tests.yaml"
+promtool check config --syntax-only devices/kvm-compute-rack/scrape.yaml
+promtool check rules "$test_dir/kvmkit.yaml"
+promtool test rules "$test_dir/kvmkit-tests.yaml"

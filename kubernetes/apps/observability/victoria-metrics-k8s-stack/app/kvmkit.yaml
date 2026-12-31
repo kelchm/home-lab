@@ -1,0 +1,56 @@
+---
+# Replace glkvm.yaml in kustomization.yaml only after validating remote write.
+# Reuse the VMRule identity so Flux updates it in place at cutover.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: glkvm
+spec:
+  groups:
+    - name: glkvm
+      rules:
+        - alert: GLKVMMetricsMissing
+          expr: |
+            up{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"} == 0
+            or absent_over_time(up{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"}[2m])
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Compute rack console metrics are missing
+            description: Check the independent HTTPS probe, then the local scrape, kvmkit-collector and metrics-ingest token. See devices/kvm-compute-rack/monitoring.md.
+
+        - alert: GLKVMTemperatureHigh
+          expr: kvmkit_host_soc_temp_celsius{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"} > 95
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: GLKVM SoC is at {{ printf "%.0f" $value }} C
+            description: Check airflow around the compute rack console.
+
+        - alert: GLKVMMemoryLow
+          expr: |
+            100 * kvmkit_host_mem_used_bytes{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"}
+              / (kvmkit_host_mem_total_bytes{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"} > 0) > 90
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: GLKVM memory is {{ printf "%.0f" $value }}% used
+            description: Check memory consumers and collector limits before interrupting console sessions.
+
+        - alert: GLKVMHealthMetricsMissing
+          expr: |
+            up{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"} == 1
+            unless on (job, instance, platform) (
+              kvmkit_host_soc_temp_celsius
+              and kvmkit_host_mem_used_bytes
+              and (kvmkit_host_mem_total_bytes > 0)
+            )
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: GLKVM temperature or memory data is incomplete
+            description: Check the local kvmkit metrics and collector allowlist. Temperature and memory warnings need all three inputs.

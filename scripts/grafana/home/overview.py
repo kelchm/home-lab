@@ -64,7 +64,7 @@ SPARK_BOARD = f'{BOARD_CRITICAL} - max by (instance, platform) (node_thermal_zon
 SPARK_ROOM = ls(f'min by (instance) ({ls(SPARK_BOARD, source="board")} or {ls("max by (instance, platform) (nvidia_smi_temperature_gpu_tlimit)", source="gpu")})', platform="spark")
 # Assumed limits where a machine publishes none: 95 °C for the AMD CPUs, 85 °C for a Pi 5, and the alert lines for the KVM and the UniFi devices.
 ROOM = (f'(95 - {sens("Tctl")}) or ({sens("Package id 0", "node_hwmon_temp_crit_celsius")} - {sens("Package id 0")}) or {SPARK_ROOM}'
-        f' or (95 - {chip("k10temp")}) or (85 - {chip("cpu_thermal")}) or (95 - max by (instance, platform) (pikvm_hw_temp_cpu))'
+        f' or (95 - {chip("k10temp")}) or (85 - {chip("cpu_thermal")}) or (95 - max by (instance, platform) ({w.KVM_TEMP}))'
         ' or (70 - max by (instance, platform) (label_replace(unpoller_device_temperature_celsius, "instance", "$1", "name", "(.*)")))')
 SECTORS = 'sum by (platform, instance, device) ({__name__=~"drive:ata_(reallocated|pending|uncorrectable)_sectors"})'
 R += [rule(f'sys({say("room < 5", "$1 °C from its limit")})', "Running hot", 2, ("instance",)),
@@ -242,7 +242,7 @@ THINGS = {
                 cls("Internet links", f"unpoller_wan_interface_state{{{UNI}}}", "wan_interface"), cls("WAN devices", "starlink_dish_info or tmobile_device_info", "instance"),
                 cls("Service probes", f'probe_success{{{BB},probe="unifi-gateway"}}', "probe")],
     "power": [cls("UPSs", w.UPS_LIST, "ups")],
-    "devices": [cls("Machines", machines("pi-node"), "instance"), cls("Filesystems", fsys("pi"), "instance", "mountpoint"), cls("Consoles", 'up{job="glkvm-kvmd"}', "instance")]}
+    "devices": [cls("Machines", machines("pi-node"), "instance"), cls("Filesystems", fsys("pi"), "instance", "mountpoint"), cls("Consoles", w.KVM_UP, "instance")]}
 
 
 def inventory(c, things):
