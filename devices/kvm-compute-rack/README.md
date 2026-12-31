@@ -16,7 +16,7 @@ Allow the picture to settle before retrying. Capture took about 5.8 seconds to r
 
 ## Build the image
 
-From this directory, use Nix with flakes and a builder that supports `aarch64-linux`. The nested lock pins the upstream board support and its dependencies. On a native ARM Linux builder use `nix build .#image`. On macOS or x86 Linux use the full output path and a configured ARM Linux builder. Selecting the attribute alone does not provide a builder.
+From this directory, use Nix with flakes and a builder that supports `aarch64-linux`. While kvmkit is private, the Nix GitHub fetcher needs authorized read access to fetch either pinned revision. Keep credentials outside the checkout and the flake. On a native ARM Linux builder use `nix build .#image`. On macOS or x86 Linux use the full output path and a configured ARM Linux builder. Selecting the attribute alone does not provide a builder.
 
 ```sh
 nix eval --no-update-lock-file --raw .#packages.aarch64-linux.image.drvPath
@@ -24,15 +24,24 @@ nix build --no-update-lock-file .#packages.aarch64-linux.image
 (cd result && sha256sum --check SHA256SUMS)
 ```
 
-`image` preserves the installed site settings, including the build epoch. Both outputs share one upstream pin. The builder generates `SHA256SUMS` for `boot.img` and `rootfs.verity.img`. Check both files together before using them. For each installation, record the home-lab commit and output name privately and retain the build artifacts and checksums. Building, updating the lock and merging here never flash the device.
+Both outputs use [the current lock](flake.lock), which includes the version display and WebSocket shutdown fixes. `image` preserves the installed site settings, including the build epoch, but uses the updated binaries. For the exact installed pair, use [the recovery build](#reproduce-the-2026-12-31-installation).
+
+The builder generates `SHA256SUMS` for `boot.img` and `rootfs.verity.img`. Check both files together before using them. For each installation, record the home-lab commit and output name privately and retain the build artifacts and checksums. Building, updating the lock and merging here never flash the device.
 
 The **next release candidate** combines [the 10-second observation window](switch.nix) with the [optional collector](monitoring.md). Build it with `nix build --no-update-lock-file .#packages.aarch64-linux.image-next --out-link result-next` and run `(cd result-next && sha256sum --check SHA256SUMS)`. The longer window also delays feedback on a dark port. Without the collector token the service is skipped, so enabling monitoring later needs no image change. This candidate has not been installed.
 
 ### Reproduce the 2026-12-31 installation
 
-The installed boot and root filesystem match `image` built with [kvmkit `9f0959f`](https://github.com/kelchm/kvmkit/commit/9f0959f82ca1fd7341ee2d3d7680f2048b70de47) and the complete [baseline lock](flake.lock). Its kvmkit source NAR hash is `sha256-ue1SSqyLcJzl3saWOH7Rw+imaHuM6sGrqzMyl2lrSCs=`. Use the 3.5-second profile in [configuration.nix](configuration.nix) without the collector. Compare the rebuilt pair against the retained installation checksums as well as checking the generated manifest.
+The installed boot and root filesystem match `image` built with [kvmkit `9f0959f`](https://github.com/kelchm/kvmkit/commit/9f0959f82ca1fd7341ee2d3d7680f2048b70de47) and the complete [installation lock](installed-20261231.lock). Its kvmkit source NAR hash is `sha256-ue1SSqyLcJzl3saWOH7Rw+imaHuM6sGrqzMyl2lrSCs=`. Use the 3.5-second profile in [configuration.nix](configuration.nix) without the collector. Compare the rebuilt pair against the retained installation checksums as well as checking the generated manifest.
 
-The default build above reproduces this installation. When advancing the default pin, keep the original lock unchanged as `installed-20261231.lock` and select it with `--reference-lock-file ./installed-20261231.lock` for recovery. Retaining the entire lock preserves the matching nixpkgs revision even if the upgrade is squash-merged.
+Use the installation lock for this build only. It preserves the original nixpkgs revision as well as the appliance source. Keep it unchanged when updating the default pin.
+
+```sh
+nix build --no-update-lock-file --no-write-lock-file \
+  --reference-lock-file ./installed-20261231.lock \
+  .#packages.aarch64-linux.image --out-link result-installed
+(cd result-installed && sha256sum --check SHA256SUMS)
+```
 
 ## Isolated setup and recovery
 

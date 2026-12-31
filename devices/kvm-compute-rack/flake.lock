@@ -5,11 +5,11 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1798734609,
-        "narHash": "sha256-ue1SSqyLcJzl3saWOH7Rw+imaHuM6sGrqzMyl2lrSCs=",
+        "lastModified": 1798737677,
+        "narHash": "sha256-1W/LsypLsoqxWfyGCWI85zNOtnXk27bet29/ikDjuME=",
         "owner": "kelchm",
         "repo": "kvmkit",
-        "rev": "9f0959f82ca1fd7341ee2d3d7680f2048b70de47",
+        "rev": "9aa0616a7715492517b6eba48b72fe9a14d07bd8",
         "type": "github"
       },
       "original": {
