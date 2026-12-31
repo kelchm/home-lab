@@ -63,15 +63,13 @@ spec:
               # consumed by Helm. Wrap in {{` `}} so Helm emits it literally
               # for gluetun's own templater to substitute at runtime.
               #
-              # The hook posts once per forward, with no retry. On a pod start
-              # gluetun can forward before qB's API listens; that post fails
-              # (`running up command: exit status 4`) and qB keeps its old
-              # listen port until gluetun next re-establishes forwarding,
-              # usually within minutes (3,379 times in the 30 days to
-              # 2026-11-10; one failed post, on 2026-10-29). A retry loop is
-              # deliberately not added: gluetun starts its NAT-PMP keepalive
-              # only after the hook returns, so a hook that waits risks the
-              # 60-second mapping lapsing.
+              # The hook posts once per forward, with no retry: gluetun starts
+              # its NAT-PMP keepalive only after the hook returns, so a hook
+              # that waits risks the 60-second mapping lapsing. On pod start,
+              # gluetun usually forwards before qB's API listens and this
+              # initial post fails (`running up command: exit status 4`); the
+              # app container's postStart hook handles that startup race,
+              # while this hook still pushes subsequent port rotations live.
               VPN_PORT_FORWARDING_UP_COMMAND: >-
                 /bin/sh -c 'wget -O- --post-data="json={\"listen_port\":{{`{{PORT}}`}}}"
                 http://localhost:8080/api/v2/app/setPreferences 2>&1'
@@ -153,6 +151,33 @@ spec:
                   secretKeyRef:
                     name: qbittorrent-secret
                     key: WEBUI_PASSWORD_PBKDF2
+            lifecycle:
+              # Close the startup race with gluetun's VPN_PORT_FORWARDING_UP_COMMAND:
+              # gluetun is startup-probed before app starts and usually opens
+              # its forwarded port before qBittorrent listens on :8080, leaving
+              # qB firewalled until the NAT-PMP lease drops. Once :8080
+              # answers, sync whatever port gluetun already holds; later
+              # rotations are pushed live by gluetun's up-hook.
+              postStart:
+                exec:
+                  command:
+                    - /bin/sh
+                    - -c
+                    - >-
+                      deadline=$(( $(date +%s) + 60 ));
+                      while [ "$(date +%s)" -lt "$deadline" ]; do
+                        port=$(curl -fsS -m 2 http://127.0.0.1:8000/v1/portforward 2>/dev/null | sed -n 's/.*"port":[[:space:]]*\([0-9][0-9]*\).*/\1/p');
+                        if [ -n "$port" ] && [ "$port" -gt 0 ] 2>/dev/null \
+                          && curl -fsS -m 5 --data-urlencode "json={\"listen_port\":$port}" http://127.0.0.1:8080/api/v2/app/setPreferences >/dev/null 2>&1; then
+                          actual=$(curl -fsS -m 2 http://127.0.0.1:8080/api/v2/app/preferences 2>/dev/null | sed -n 's/.*"listen_port":[[:space:]]*\([0-9][0-9]*\).*/\1/p');
+                          current=$(curl -fsS -m 2 http://127.0.0.1:8000/v1/portforward 2>/dev/null | sed -n 's/.*"port":[[:space:]]*\([0-9][0-9]*\).*/\1/p');
+                          if [ -n "$actual" ] && [ "$actual" = "$current" ]; then
+                            exit 0;
+                          fi;
+                        fi;
+                        sleep 2;
+                      done;
+                      exit 0
             probes:
               liveness: &probes
                 enabled: true
