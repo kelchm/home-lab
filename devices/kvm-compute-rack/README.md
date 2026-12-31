@@ -24,7 +24,7 @@ nix build --no-update-lock-file .#packages.aarch64-linux.image
 (cd result && sha256sum --check SHA256SUMS)
 ```
 
-Both outputs use [the current lock](flake.lock), which includes the version display and WebSocket shutdown fixes. `image` preserves the installed site settings, including the build epoch, but uses the updated binaries. For the exact installed pair, use [the recovery build](#reproduce-the-2026-12-31-installation).
+Both outputs use [the current lock](flake.lock), which includes the version display and WebSocket shutdown fixes. In these builds the sign-in form accepts password manager autofill with the fixed `admin` label. `image` preserves the installed site settings, including the build epoch, but uses the updated binaries. For the exact installed pair, use [the recovery build](#reproduce-the-2026-12-31-installation).
 
 The builder generates `SHA256SUMS` for `boot.img` and `rootfs.verity.img`. Check both files together before using them. For each installation, record the home-lab commit and output name privately and retain the build artifacts and checksums. Building, updating the lock and merging here never flash the device.
 
@@ -34,7 +34,7 @@ The **next release candidate** combines [the 10-second observation window](switc
 
 The installed boot and root filesystem match `image` built with [kvmkit `9f0959f`](https://github.com/kelchm/kvmkit/commit/9f0959f82ca1fd7341ee2d3d7680f2048b70de47) and the complete [installation lock](installed-20261231.lock). Its kvmkit source NAR hash is `sha256-ue1SSqyLcJzl3saWOH7Rw+imaHuM6sGrqzMyl2lrSCs=`. Use the 3.5-second profile in [configuration.nix](configuration.nix) without the collector. Compare the rebuilt pair against the retained installation checksums as well as checking the generated manifest.
 
-Use the installation lock for this build only. It preserves the original nixpkgs revision as well as the appliance source. Keep it unchanged when updating the default pin.
+Use the installation lock for this build only. It preserves the original nixpkgs revision as well as the appliance source. Keep it unchanged when updating the default pin. If the flake or site profile has since changed, use the home-lab revision that introduced this installation lock.
 
 ```sh
 nix build --no-update-lock-file --no-write-lock-file \
