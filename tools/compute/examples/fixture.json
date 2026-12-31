@@ -1,0 +1,10 @@
+{
+  "apiVersion": "compute.home.kelch.io/v1alpha1",
+  "id": "local-proof",
+  "owner": "operator",
+  "project": "compute",
+  "reason": "Exercise the artifact handoff without a GPU",
+  "recipe": "fixture",
+  "revision": "1111111111111111111111111111111111111111",
+  "expiresAt": "2026-01-01T00:00:00Z"
+}

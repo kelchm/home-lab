@@ -1,0 +1,12 @@
+{
+  "source": "ed70f9955c93c7e8fcd560bf92ddbc481dce52ed",
+  "dockerfileSHA256": "1d1057503b680bbef5b76394606c71e06ac2b85c0abfdae593fbfbd1f5a6cadb",
+  "build": {
+    "base_image": "nvidia/cuda@sha256:afc92f9727f96346f2912934f11e5a43aa0581aca4a826bd5c8fd4ab6b152bcc",
+    "runtime_image": "nvidia/cuda@sha256:585155539dd4ff2ab653ee59d812aae81a9406a5804596d516c06e3a5719eb26",
+    "zig_version": "0.17.0",
+    "zig_sha256": "9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8",
+    "zig_cpu": "cortex_a725+aes-mte-perfmon+sha2+sha3+sm4-spe",
+    "sm": "121"
+  }
+}

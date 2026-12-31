@@ -130,6 +130,9 @@ jobs:
               - '.agents/skills/talos-rollout/scripts/*.jq'
               - 'scripts/healthchecks.py'
               - 'scripts/ci/test-healthchecks.py'
+              - 'tools/compute/**'
+              - 'kubernetes/apps/build/spark-builder/app/statefulset.yaml'
+              - 'sparks/inference/k8s/glm53-native-tp2.yaml'
               - 'scripts/ci/check-renovate-problems.py'
               - 'scripts/ci/test-renovate-problems.py'
               - 'scripts/ci/fixtures/renovate-dashboard-*.txt'
@@ -686,6 +689,10 @@ jobs:
       - name: Test healthchecks apply safety without credentials or network access
         if: needs.pre-job.outputs.scripts_changed == 'true'
         run: python3 scripts/ci/test-healthchecks.py
+
+      - name: Test detached compute recipes and lifecycle offline
+        if: needs.pre-job.outputs.scripts_changed == 'true'
+        run: python3 -m unittest discover -s tools/compute/tests -v
 
       - name: Test Renovate problem check without credentials or network access
         if: needs.pre-job.outputs.scripts_changed == 'true'

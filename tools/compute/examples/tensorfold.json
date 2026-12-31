@@ -1,0 +1,10 @@
+{
+  "apiVersion": "compute.home.kelch.io/v1alpha1",
+  "id": "tf-smoke-example",
+  "owner": "operator",
+  "project": "tensorfold",
+  "reason": "Qualify the detached CUDA smoke check",
+  "recipe": "tensorfold-smoke",
+  "revision": "2ddf8ee96198fc3309a8f1d02faf6c674b998cef",
+  "expiresAt": "2026-01-01T00:00:00Z"
+}
