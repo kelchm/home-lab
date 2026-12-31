@@ -72,9 +72,11 @@ def exercise(directory, cluster, cli, local_queue):
     def invoke(*args):
         return json.loads(subprocess.check_output([*cli, *args], text=True, timeout=165))
 
-    def make(name, priority="normal"):
+    def make(name, priority="normal", *, end=None):
         req = json.loads((ROOT / "examples/fixture.json").read_text())
-        end = datetime.now(UTC) + timedelta(minutes=15)
+        end = end or datetime.now(UTC) + timedelta(minutes=15)
+        if name == "small":
+            req.update(project="other-project", owner="other-operator")
         req.update(id=name, priority=priority, expiresAt=end.strftime("%Y-%m-%dT%H:%M:%SZ"))
         path = directory / f"{name}.json"
         path.write_text(canonical(req))
@@ -110,6 +112,7 @@ def exercise(directory, cluster, cli, local_queue):
     first = invoke("wait", "small", "--seconds", "135")
     second = invoke("wait", "large", "--seconds", "120")
     require(first["completedAt"] <= second["startedAt"], "nonexclusive or inverted priority order")
+    require(first["request"]["project"] != second["request"]["project"], "lost project attribution")
     require(invoke("status", "withdraw")["phase"] == "canceled", "canceled run started")
     print("PASS  Hold, cancellation, priority change and single-slot admission")
 
@@ -123,24 +126,37 @@ def exercise(directory, cluster, cli, local_queue):
     until(lambda: invoke("status", "active")["phase"] == "building", "active job did not start")
     submit("next", "normal")
     until(lambda: order() == ["lab-next"], "pending run missing from visibility API", 18)
+    cutoff = datetime.now(UTC) + timedelta(seconds=40)
+    invoke("submit", "--queued", make("expires", "interactive", end=cutoff))
+    until(lambda: order() == ["lab-expires", "lab-next"], "expiry case not waiting", 18)
     ns = "kueue-system"
     cluster.call("-n", ns, "scale", "deployment/kueue-controller-manager", "--replicas=0")
     until(lambda: not cluster.get("pods", "-n", ns)["items"], "manager pods still running")
     rejected = subprocess.run([*cli, "submit", "--queued", make("offline")], capture_output=True,
                               text=True, timeout=40, check=False)
     require(rejected.returncode and "webhook" in rejected.stderr, "managed create should be refused")
-    # An ordinary Job in the same namespace and a model stand-in outside it
+    # An ordinary Job in the same namespace and two model stand-ins outside it
     # must both be able to start, even though Kueue cannot respond.
     cluster.call("create", "job", "ordinary", "--image=" + PYTHON, "--", "true")
     cluster.call("create", "namespace", "inference")
-    cluster.call("-n", "inference", "create", "deployment", "resident", "--image=" + PYTHON, "--", "sleep", "300")
-    cluster.call("-n", "inference", "rollout", "status", "deployment/resident", "--timeout=60s", timeout=65)
+    for model in ("resident", "secondary"):
+        cluster.call("-n", "inference", "create", "deployment", model, "--image=" + PYTHON, "--", "sleep", "300")
+        cluster.call("-n", "inference", "rollout", "status", "deployment/"+model, "--timeout=60s", timeout=65)
     cluster.call("wait", "--for=condition=complete", "job/ordinary", "--timeout=50s", timeout=60)
     until(lambda: not cluster.get("pods", "-l", f"{ID}=active")["items"], "deadline did not stop payload")
     require(invoke("status", "next")["phase"] == "queued", "follower started while queue was unavailable")
+    until(lambda: datetime.now(UTC) > cutoff, "absolute cutoff never passed", 45)
     cluster.call("-n", ns, "scale", "deployment/kueue-controller-manager", "--replicas=2")
     wait_controller(cluster)
     invoke("wait", "next", "--seconds", "110")
+    until(lambda: invoke("status", "expires")["phase"] == "failed", "stale run did not release admission")
+    pod, = cluster.get("pods", "-l", f"{ID}=expires")["items"]
+    statuses = {c["name"]: c["state"] for c in pod["status"]["initContainerStatuses"]}
+    require(statuses["prepare"]["terminated"]["exitCode"] != 0 and "waiting" in statuses["build"],
+            "expired payload reached the builder")
+    require("Window closed" in cluster.call("logs", "job/lab-expires", "-c", "prepare").stdout,
+            "stale run failed for the wrong reason")
+    print("PASS  Queued expiry across controller outage stopped before build and released the slot")
     require(invoke("status", "active")["reason"] == "DeadlineExceeded", "wrong terminal condition")
     print("PASS  Controller outage, ordinary work, deadline, backlog recovery")
 

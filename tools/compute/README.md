@@ -75,7 +75,7 @@ python3 tools/compute/queue_policy.py
 mise x aqua:kubernetes-sigs/kind@0.33.0 -- python3 -u tools/compute/queue_drill.py
 ```
 
-The first command pulls the Helm chart by digest and checks its configuration, post-rendered CRDs and webhooks without a cluster. The drill installs the repository's pinned cert-manager chart in kind, then substitutes the temporary namespace, control-plane placement, worker hostname and simulated slot. It pauses admission, reapplies the declarative queue, cancels a waiter, promotes a job and verifies serial execution. With both controller replicas down it checks rejection of managed work, ordinary Job and Deployment startup, an active deadline and recovery of a waiting job.
+The first command pulls the Helm chart by digest and checks its configuration, post-rendered CRDs and webhooks without a cluster. The drill installs the repository's pinned cert-manager chart in kind, then substitutes the temporary namespace, control-plane placement, worker hostname and simulated slot. It pauses admission, reapplies the declarative queue, cancels a waiter, promotes a job and verifies serial execution across two projects. With both controller replicas down it checks rejection of managed work, startup of an ordinary Job and two independent service stand-ins, and an active deadline. A queued request expires during the outage. On recovery its setup step must refuse the build before the next eligible job can use the slot.
 
 ### What the slot protects
 
