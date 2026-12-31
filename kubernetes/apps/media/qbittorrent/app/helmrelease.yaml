@@ -169,7 +169,11 @@ spec:
                         port=$(curl -fsS -m 2 http://127.0.0.1:8000/v1/portforward 2>/dev/null | sed -n 's/.*"port":[[:space:]]*\([0-9][0-9]*\).*/\1/p');
                         if [ -n "$port" ] && [ "$port" -gt 0 ] 2>/dev/null \
                           && curl -fsS -m 5 --data-urlencode "json={\"listen_port\":$port}" http://127.0.0.1:8080/api/v2/app/setPreferences >/dev/null 2>&1; then
-                          exit 0;
+                          actual=$(curl -fsS -m 2 http://127.0.0.1:8080/api/v2/app/preferences 2>/dev/null | sed -n 's/.*"listen_port":[[:space:]]*\([0-9][0-9]*\).*/\1/p');
+                          current=$(curl -fsS -m 2 http://127.0.0.1:8000/v1/portforward 2>/dev/null | sed -n 's/.*"port":[[:space:]]*\([0-9][0-9]*\).*/\1/p');
+                          if [ -n "$actual" ] && [ "$actual" = "$current" ]; then
+                            exit 0;
+                          fi;
                         fi;
                         sleep 2;
                       done;
