@@ -104,5 +104,5 @@ spec:
             severity: warning
           annotations:
             summary: "Certificate for {{ $labels.probe }} expires in {{ $value | humanizeDuration }}"
-            description: "{{ $labels.target }} has less than 14 days of served certificate validity. Check the host's own ACME renewal: the Athena ACME runbook for athena-dsm, devices/glkvm/README.md#tls for kvm-compute-rack, the UniFi console's certificate settings for unifi-console."
+            description: "{{ $labels.target }} has less than 14 days of served certificate validity. Check the host's own ACME renewal: the Athena ACME runbook for athena-dsm, devices/kvm-compute-rack/README.md#isolated-setup-and-recovery for kvm-compute-rack, the UniFi console's certificate settings for unifi-console."
             runbook_url: https://github.com/kelchm/home-lab/blob/main/docs/runbooks/host-monitoring.md#service-probes

@@ -1,0 +1,91 @@
+---
+rule_files: [kvmkit.yaml]
+evaluation_interval: 1m
+tests:
+  - name: A failed local scrape warns after ten minutes and recovers
+    interval: 1m
+    input_series:
+      - series: 'up{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"}'
+        values: '0x10 1'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 9m
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 10m
+        exp_samples:
+          - labels: &missing 'ALERTS{alertname="GLKVMMetricsMissing",alertstate="firing",job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm",severity="warning"}'
+            value: 1
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 11m
+        exp_samples: []
+
+  - name: A stopped collector warns even with healthy vendor and unrelated pushes
+    interval: 1m
+    input_series:
+      - series: 'up{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"}'
+        values: '1 _x14'
+      - series: 'up{job="glkvm-kvmd",instance="glkvm",platform="glkvm"}'
+        values: '1x14'
+      - series: 'up{job="glkvm-kvmkit",instance="other",platform="pi"}'
+        values: '1x14'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 12m
+        exp_samples:
+          - labels: *missing
+            value: 1
+
+  - name: Working inputs warn on sustained heat and memory pressure only above threshold
+    interval: 1m
+    input_series:
+      - series: &up 'up{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"}'
+        values: '1x32'
+      - series: &temp 'kvmkit_host_soc_temp_celsius{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"}'
+        values: '95 96x31'
+      - series: &used 'kvmkit_host_mem_used_bytes{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"}'
+        values: '900 910x31'
+      - series: &total 'kvmkit_host_mem_total_bytes{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"}'
+        values: '1000x32'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 15m
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 30m
+        exp_samples:
+          - labels: &hot 'ALERTS{alertname="GLKVMTemperatureHigh",alertstate="firing",job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm",severity="warning"}'
+            value: 1
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 31m
+        exp_samples:
+          - labels: *hot
+            value: 1
+          - labels: 'ALERTS{alertname="GLKVMMemoryLow",alertstate="firing",job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm",severity="warning"}'
+            value: 1
+
+  - name: An invalid denominator or missing sensor warns without a bogus memory alert
+    interval: 1m
+    input_series:
+      - series: *up
+        values: '1x35'
+      - series: *temp
+        values: '60x30 stale'
+      - series: *used
+        values: '700x35'
+      - series: *total
+        values: '0x30 1000x4'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 29m
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 30m
+        exp_samples:
+          - labels: &health 'ALERTS{alertname="GLKVMHealthMetricsMissing",alertstate="firing",job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm",severity="warning"}'
+            value: 1
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 35m
+        exp_samples:
+          - labels: *health
+            value: 1

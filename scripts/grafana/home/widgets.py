@@ -511,14 +511,19 @@ W.trend("ups-load", "UPS load", [("{{ups}}", U_LOAD)], "percent", hi=100, names=
 W.trend("ups-runtime", "UPS runtime at this load", [("{{ups}}", f"{U_RUNTIME} / 60")], "m", names=UPS_NAMES, desc="How long each battery would last at the load of the moment.")
 
 # ================================================================== devices
-KVM = 'job="glkvm-kvmd"'
+KVM = 'job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"'
+VENDOR = 'job="glkvm-kvmd",instance="glkvm"'
+KVM_UP = f'up{{{KVM}}} or on () up{{{VENDOR}}}'
+KVM_TEMP = f'kvmkit_host_soc_temp_celsius{{{KVM}}} or on () pikvm_hw_temp_cpu{{{VENDOR}}}'
+KVM_MEMORY = f'100 * kvmkit_host_mem_used_bytes{{{KVM}}} / (kvmkit_host_mem_total_bytes{{{KVM}}} > 0) or on () pikvm_hw_mem_percent{{{VENDOR}}}'
+KVM_HTTPS = 'probe_success{job="pi-blackbox",probe="kvm-compute-rack"}'
 W.tiles("glkvm", "Recovery console · glkvm", [
-    ("Reachable", zero(f"max(up{{{KVM}}})"), dict(mappings=yes("Yes", "No"), thresholds=th([{"value": None, "color": "red"}, {"value": 1, "color": NEUTRAL}]))),
-    ("CPU", f"max(pikvm_hw_cpu_percent{{{KVM}}})", dict(unit="percent", thresholds=TILE_LOAD)),
-    ("Memory", f"max(pikvm_hw_mem_percent{{{KVM}}})", dict(unit="percent", thresholds=th(QUIET + [{"value": 80, "color": LOOK}, {"value": 90, "color": "orange"}]))),
-    ("Temperature", f"max(pikvm_hw_temp_cpu{{{KVM}}})", dict(unit="celsius")),
-    ("To its limit", f"95 - max(pikvm_hw_temp_cpu{{{KVM}}})", dict(unit="celsius", thresholds=ROOM_TILE))],
-    desc="The GL-RM1PE console that reaches the machines when nothing else can. Its limit is the 95 °C alert line; the chip itself trips at 115 °C.")
+    ("HTTPS", zero(f"max({KVM_HTTPS})"), dict(mappings=yes("OK", "Check"), thresholds=th([{"value": None, "color": "red"}, {"value": 1, "color": NEUTRAL}]))),
+    ("Metrics", zero(f"max({KVM_UP})"), dict(mappings=yes("OK", "Check"), thresholds=th([{"value": None, "color": "red"}, {"value": 1, "color": NEUTRAL}]))),
+    ("Memory", f"max({KVM_MEMORY})", dict(unit="percent", thresholds=th(QUIET + [{"value": 80, "color": LOOK}, {"value": 90, "color": "orange"}]))),
+    ("Temperature", f"max({KVM_TEMP})", dict(unit="celsius")),
+    ("To its limit", f"95 - max({KVM_TEMP})", dict(unit="celsius", thresholds=ROOM_TILE))],
+    desc="The rack Pi checks HTTPS independently of the console metrics. Temperature headroom uses the 95 °C alert threshold.")
 
 # ================================================================== variables
 UPS_RX = '/(?=.*lbl="(?<text>[^"]+)")(?=.*ups="(?<value>[^"]+)")/'

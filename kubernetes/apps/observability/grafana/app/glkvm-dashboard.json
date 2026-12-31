@@ -15,7 +15,7 @@
       }
     ]
   },
-  "description": "The GL-RM1PE recovery console: whether its metrics endpoint answers, and its temperature, CPU, memory and network, from kvmd's own export.",
+  "description": "Compute rack console health from the local kvmkit collector, the independent rack Pi HTTPS probe and the original kvmd export.",
   "editable": false,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -32,7 +32,7 @@
     {
       "title": "Console",
       "type": "link",
-      "url": "https://10.32.20.10/",
+      "url": "https://kvm-compute-rack.home.kelch.io/",
       "keepTime": false,
       "includeVars": false,
       "targetBlank": true
@@ -43,8 +43,8 @@
     {
       "id": 1,
       "type": "stat",
-      "title": "Metrics endpoint",
-      "description": "Whether vmagent's last scrape of kvmd's export succeeded. GLKVMMetricsMissing fires after 10 minutes of failures and names the checks that tell a broken export from a down appliance.",
+      "title": "Console HTTPS",
+      "description": "The rack Pi checks the trusted HTTPS origin independently of both metrics jobs. A successful probe does not test login or HID.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -61,7 +61,7 @@
             "mode": "thresholds"
           },
           "unit": "none",
-          "noValue": "No scrape",
+          "noValue": "No probe",
           "mappings": [
             {
               "type": "value",
@@ -116,7 +116,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "up{job=\"glkvm-kvmd\",instance=\"glkvm\"}",
+          "expr": "probe_success{job=\"pi-blackbox\",instance=\"ups-compute-rack\",probe=\"kvm-compute-rack\"}",
           "legendFormat": "",
           "refId": "A",
           "range": false,
@@ -128,7 +128,7 @@
       "id": 2,
       "type": "stat",
       "title": "SoC temperature",
-      "description": "The SoC's only thermal trip is critical, at 115 C, where the kernel shuts the appliance down. GLKVMTemperatureHigh fires above 95 C for 15 minutes.",
+      "description": "GLKVMTemperatureHigh warns above 95 \u00b0C for 15 minutes.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -195,7 +195,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "pikvm_hw_temp_cpu{job=\"glkvm-kvmd\",instance=\"glkvm\"}",
+          "expr": "kvmkit_host_soc_temp_celsius{job=\"glkvm-kvmkit\",instance=\"kvm-compute-rack\",platform=\"glkvm\"} or on () pikvm_hw_temp_cpu{job=\"glkvm-kvmd\",instance=\"glkvm\"}",
           "legendFormat": "",
           "refId": "A",
           "range": false,
@@ -207,7 +207,7 @@
       "id": 3,
       "type": "stat",
       "title": "Memory used",
-      "description": "Share of the appliance's 1 GiB in use, excluding reclaimable cache. GLKVMMemoryLow fires above 90% for 30 minutes.",
+      "description": "Used memory divided by total memory. GLKVMMemoryLow warns above 90% for 30 minutes.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -270,7 +270,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "pikvm_hw_mem_percent{job=\"glkvm-kvmd\",instance=\"glkvm\"}",
+          "expr": "100 * kvmkit_host_mem_used_bytes{job=\"glkvm-kvmkit\",instance=\"kvm-compute-rack\",platform=\"glkvm\"} / (kvmkit_host_mem_total_bytes{job=\"glkvm-kvmkit\",instance=\"kvm-compute-rack\",platform=\"glkvm\"} > 0) or on () pikvm_hw_mem_percent{job=\"glkvm-kvmd\",instance=\"glkvm\"}",
           "legendFormat": "",
           "refId": "A",
           "range": false,
@@ -281,8 +281,8 @@
     {
       "id": 4,
       "type": "stat",
-      "title": "CPU busy",
-      "description": "CPU in use since kvmd's previous health reading. Load average is not shown: the SoC's media threads keep it between 8 and 10 while the CPU is mostly idle.",
+      "title": "Metrics scrape",
+      "description": "Local scrape on the replacement, falling back to the vendor job when no replacement scrape is present. See both jobs below.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -298,23 +298,36 @@
           "color": {
             "mode": "thresholds"
           },
-          "unit": "percent",
-          "noValue": "Unavailable",
-          "mappings": [],
+          "unit": "none",
+          "noValue": "No data",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Failing",
+                  "index": 0
+                },
+                "1": {
+                  "text": "OK",
+                  "index": 1
+                }
+              }
+            }
+          ],
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "text",
+                "color": "red",
                 "value": null
               },
               {
-                "color": "yellow",
-                "value": 90
+                "color": "text",
+                "value": 1
               }
             ]
-          },
-          "decimals": 0
+          }
         },
         "overrides": []
       },
@@ -341,7 +354,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "pikvm_hw_cpu_percent{job=\"glkvm-kvmd\",instance=\"glkvm\"}",
+          "expr": "up{job=\"glkvm-kvmkit\",instance=\"kvm-compute-rack\",platform=\"glkvm\"} or on () up{job=\"glkvm-kvmd\",instance=\"glkvm\"}",
           "legendFormat": "",
           "refId": "A",
           "range": false,
@@ -352,8 +365,8 @@
     {
       "id": 5,
       "type": "stat",
-      "title": "Network out",
-      "description": "Bytes sent on every interface except loopback. An open console's video stream accounts for most of it.",
+      "title": "HDMI signal",
+      "description": "A dark port can be normal during a switch or when a target is asleep. Signal alone does not identify the host.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -369,19 +382,36 @@
           "color": {
             "mode": "thresholds"
           },
-          "unit": "Bps",
-          "noValue": "Unavailable",
-          "mappings": [],
+          "unit": "none",
+          "noValue": "No data",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "No signal",
+                  "index": 0
+                },
+                "1": {
+                  "text": "Signal",
+                  "index": 1
+                }
+              }
+            }
+          ],
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
                 "color": "text",
                 "value": null
+              },
+              {
+                "color": "text",
+                "value": 1
               }
             ]
-          },
-          "decimals": 1
+          }
         },
         "overrides": []
       },
@@ -408,7 +438,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "rate(pikvm_hw_net_bytes_sent{job=\"glkvm-kvmd\",instance=\"glkvm\"}[5m])",
+          "expr": "kvmkit_hdmi_signal{job=\"glkvm-kvmkit\",instance=\"kvm-compute-rack\",platform=\"glkvm\"}",
           "legendFormat": "",
           "refId": "A",
           "range": false,
@@ -420,7 +450,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "SoC temperature",
-      "description": "The red line is the 115 C critical trip; the dashed line is GLKVMTemperatureHigh's 95 C threshold.",
+      "description": "The dashed line is the 95 \u00b0C warning threshold.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -459,10 +489,6 @@
               {
                 "color": "orange",
                 "value": 95
-              },
-              {
-                "color": "red",
-                "value": 115
               }
             ]
           }
@@ -503,7 +529,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "pikvm_hw_temp_cpu{job=\"glkvm-kvmd\",instance=\"glkvm\"}",
+          "expr": "kvmkit_host_soc_temp_celsius{job=\"glkvm-kvmkit\",instance=\"kvm-compute-rack\",platform=\"glkvm\"} or on () pikvm_hw_temp_cpu{job=\"glkvm-kvmd\",instance=\"glkvm\"}",
           "legendFormat": "SoC",
           "refId": "A",
           "range": true,
@@ -514,8 +540,8 @@
     {
       "id": 7,
       "type": "timeseries",
-      "title": "CPU and memory",
-      "description": "CPU busy and memory used, as shares of the appliance's own capacity.",
+      "title": "Memory used",
+      "description": "Memory use across the two appliances. The vendor reports its own percentage.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -558,21 +584,6 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "CPU busy"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#73A650"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
               "options": "Memory used"
             },
             "properties": [
@@ -605,21 +616,9 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "pikvm_hw_cpu_percent{job=\"glkvm-kvmd\",instance=\"glkvm\"}",
-          "legendFormat": "CPU busy",
-          "refId": "A",
-          "range": true,
-          "instant": false
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "editorMode": "code",
-          "expr": "pikvm_hw_mem_percent{job=\"glkvm-kvmd\",instance=\"glkvm\"}",
+          "expr": "100 * kvmkit_host_mem_used_bytes{job=\"glkvm-kvmkit\",instance=\"kvm-compute-rack\",platform=\"glkvm\"} / (kvmkit_host_mem_total_bytes{job=\"glkvm-kvmkit\",instance=\"kvm-compute-rack\",platform=\"glkvm\"} > 0) or on () pikvm_hw_mem_percent{job=\"glkvm-kvmd\",instance=\"glkvm\"}",
           "legendFormat": "Memory used",
-          "refId": "B",
+          "refId": "A",
           "range": true,
           "instant": false
         }
@@ -628,8 +627,8 @@
     {
       "id": 8,
       "type": "timeseries",
-      "title": "Network",
-      "description": "Bytes per second on every interface except loopback.",
+      "title": "HDMI capture",
+      "description": "Capture dimensions in pixels. A change in resolution can help explain a slow transition.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -645,7 +644,7 @@
           "color": {
             "mode": "fixed"
           },
-          "unit": "Bps",
+          "unit": "short",
           "custom": {
             "drawStyle": "line",
             "lineWidth": 2,
@@ -672,7 +671,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Sent"
+              "options": "Width"
             },
             "properties": [
               {
@@ -687,7 +686,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Received"
+              "options": "Height"
             },
             "properties": [
               {
@@ -719,8 +718,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "rate(pikvm_hw_net_bytes_sent{job=\"glkvm-kvmd\",instance=\"glkvm\"}[5m])",
-          "legendFormat": "Sent",
+          "expr": "kvmkit_hdmi_width{job=\"glkvm-kvmkit\",instance=\"kvm-compute-rack\",platform=\"glkvm\"}",
+          "legendFormat": "Width",
           "refId": "A",
           "range": true,
           "instant": false
@@ -731,8 +730,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "rate(pikvm_hw_net_bytes_recv{job=\"glkvm-kvmd\",instance=\"glkvm\"}[5m])",
-          "legendFormat": "Received",
+          "expr": "kvmkit_hdmi_height{job=\"glkvm-kvmkit\",instance=\"kvm-compute-rack\",platform=\"glkvm\"}",
+          "legendFormat": "Height",
           "refId": "B",
           "range": true,
           "instant": false
@@ -743,7 +742,7 @@
       "id": 9,
       "type": "state-timeline",
       "title": "Metrics endpoint",
-      "description": "Scrape outcome over time. A gap means vmagent recorded nothing, such as while the cluster itself was down.",
+      "description": "Local kvmkit scrape and original vendor scrape shown separately. A gap in remote write can mean loss of telemetry while the console still works.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -752,7 +751,7 @@
         "x": 0,
         "y": 12,
         "w": 24,
-        "h": 3
+        "h": 4
       },
       "fieldConfig": {
         "defaults": {
@@ -821,6 +820,18 @@
           "refId": "A",
           "range": true,
           "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "up{job=\"glkvm-kvmkit\",instance=\"kvm-compute-rack\",platform=\"glkvm\"}",
+          "legendFormat": "kvmkit",
+          "refId": "B",
+          "range": true,
+          "instant": false
         }
       ]
     },
@@ -830,7 +841,7 @@
       "title": "What this covers",
       "gridPos": {
         "x": 0,
-        "y": 15,
+        "y": 16,
         "w": 24,
         "h": 5
       },
@@ -841,7 +852,7 @@
           "showLineNumbers": false,
           "showMiniMap": false
         },
-        "content": "This is the console appliance itself, from kvmd's own export. One console serves eight hosts through the downstream KVM switch, and nothing here observes the host on the selected port: HDMI signal, keyboard enumeration and the selected port are not exported. Host health is on [Hosts](/d/hosts).\n\nNot measured: ATX power, which is not wired and is dropped at scrape; uptime; filesystems; and certificate expiry, because the appliance serves its vendor's self-signed certificate.\n\n[Console](https://10.32.20.10/) \u00b7 [Appliance runbook](https://github.com/kelchm/home-lab/blob/main/devices/glkvm/README.md#monitoring)"
+        "content": "The original kvmd job fails against kvmkit. The local collector reports only after separate enrollment. Check the HTTPS probe before treating missing metrics as a console outage. The rack Pi also measures the served certificate.\n\nConfirm the visible host before sending input. No metric identifies the selected port or proves delivery of a key.\n\n[Console](https://kvm-compute-rack.home.kelch.io/) \u00b7 [Monitoring and rollback](https://github.com/kelchm/home-lab/blob/main/devices/kvm-compute-rack/monitoring.md) \u00b7 [Hosts](/d/hosts)"
       }
     }
   ],

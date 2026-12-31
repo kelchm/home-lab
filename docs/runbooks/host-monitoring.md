@@ -153,7 +153,7 @@ Power and heat use the Pi rules, `NodeSupplyVoltageLow` and `NodeCPUTemperatureC
 
 ## GLKVM
 
-The recovery console runs no collector of its own. The cluster's vmagent scrapes kvmd's native export directly, as for the Proxmox API, with `instance="glkvm"` and `platform="glkvm"`. The appliance changes, metrics, alerts and acceptance checks are in the [GLKVM README](../../devices/glkvm/README.md#monitoring).
+The [rack console](../../devices/kvm-compute-rack/README.md) now runs kvmkit. The vendor scrape (`glkvm-kvmd`, instance `glkvm`) fails on the replacement. The rack Pi's independent HTTPS and certificate checks still apply. The [collector migration](../../devices/kvm-compute-rack/monitoring.md) stages local collection and remote write under `glkvm-kvmkit`, instance `kvm-compute-rack`. Both use `platform="glkvm"`. Switching the alert source requires verified delivery and a separate change.
 
 ## Verify a host
 
@@ -345,7 +345,7 @@ The targets come from the [address registry and LB pools](../architecture.md#lb-
 | Homepage | `https://home.kelch.io/` | `http_401` | HTTP 401 from the authentication middleware, valid TLS; do not follow | 60s |
 | Cloudflare tunnel | `https://echo.kelch.io/` | `http_2xx` | HTTP 200 through the public edge and tunnel, valid TLS | 60s |
 | Athena DSM (`athena-dsm`) | `https://athena.home.kelch.io:5001/` | `http_2xx` | DSM login page, HTTP 200 with normally trusted TLS | 60s |
-| GLKVM console (`kvm-compute-rack`) | `https://kvm-compute-rack.home.kelch.io/` | `http_2xx` | GL login page, HTTP 200 with normally trusted TLS | 60s |
+| GLKVM console (`kvm-compute-rack`) | `https://kvm-compute-rack.home.kelch.io/` | `http_2xx` | Console page, HTTP 200 with normally trusted TLS | 60s |
 | UniFi console (`unifi-console`) | `https://unifi.home.kelch.io/` | `http_2xx` | UniFi OS login page on the gateway's VLAN 20 address, HTTP 200 with normally trusted TLS | 60s |
 | k8s-gateway | `10.32.130.2:53` | `dns_k8s_gateway` | UDP lookup of `auth.home.kelch.io` A: `NOERROR` and `10.32.140.1` | 60s |
 | UniFi gateway | `10.32.1.1` | `icmp` | ICMP echo reply | 60s |

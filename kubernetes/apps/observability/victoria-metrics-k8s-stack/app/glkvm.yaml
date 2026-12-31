@@ -44,13 +44,11 @@ spec:
           annotations:
             summary: vmagent cannot read the GLKVM's kvmd metrics
             description: >-
-              The console itself may still work: open https://10.32.20.10/.
-              `curl -sk -o /dev/null -w '%{http_code}'
-              https://10.32.20.10/api/export/prometheus/metrics` separates the
-              causes: 401 means the metrics override is gone and 500 the export
-              patch, both usually after a firmware update; 502 means kvmd is
-              down; no connection means the appliance or its network. See
-              devices/glkvm/README.md#monitoring.
+              Check https://kvm-compute-rack.home.kelch.io/ independently.
+              The replacement has no kvmd endpoint. Follow
+              devices/kvm-compute-rack/monitoring.md before changing this job.
+              Only troubleshoot the vendor export on the original appliance
+              using devices/glkvm/README.md#monitoring.
 
         # The only thermal trip on the SoC is critical, at 115 C, where the
         # kernel powers the appliance off.

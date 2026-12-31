@@ -285,10 +285,10 @@ ranked("ups-bars", f"{w.U_RUNTIME} / 60", "ups", "$1 min", 0.45)
 chart("ups-chart", "Compute rack load · 24 h", [series(match(w.U_LOAD, "ups", "compute-rack"), "compute-rack")], "percent", hi=100)
 
 # ------------------------------------------------------------------ devices
-DEVICE_HEAT = 'max by (instance) (node_hwmon_temp_celsius{platform="pi"}) or max by (instance) (pikvm_hw_temp_cpu{job="glkvm-kvmd"})'
+DEVICE_HEAT = f'max by (instance) (node_hwmon_temp_celsius{{platform="pi"}}) or max by (instance) ({w.KVM_TEMP})'
 heading("dev-head", "Devices", 64, "Pis and console", 98)
 state("dev-state", "devices")
-stat("dev-facts", [q('count(up{job="pi-node"} == 1)', "Pis up", "A"), q('max(up{job="glkvm-kvmd"})', "console", "B"),
+stat("dev-facts", [q('count(up{job="pi-node"} == 1)', "Pis up", "A"), q(f"max({w.KVM_HTTPS})", "console", "B"),
                    q('min(time() - node_boot_time_seconds{platform="pi"})', "up for", "C")], 22, label=13,
      names=[by_name("console", mappings=[{"type": "value", "options": {"1": {"text": "up", "index": 0}, "0": {"text": "down", "index": 1}}}]), by_name("up for", unit="dtdurations")])
 P.add("dev-heat", "", "stat", [q(f"sort_desc({DEVICE_HEAT})", "{{instance}}")],

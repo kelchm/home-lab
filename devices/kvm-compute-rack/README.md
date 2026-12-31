@@ -4,6 +4,8 @@ Open [kvm-compute-rack](https://kvm-compute-rack.home.kelch.io/) for video, keyb
 
 On 2026-12-31 the replacement passed normal boot, trusted HTTPS locally and over cellular with NetBird, operator SSH after reboot, enumeration of one keyboard and two mice, and a 2 → 1 → 2 round trip. Channels 3–8 and the held-Esc boot procedure still need physical verification on this unit. The rack has no remote ATX power control.
 
+The rack Pi checks HTTPS independently. See [monitoring and cutover](monitoring.md) for the failing vendor scrape and optional local collector.
+
 ## Operate the switch
 
 Keep the HDMI-side USB-C data port connected to the switch's **Hotkey** socket. Leave virtual media detached. An ordinary sharing socket can pass the selection digit to the host. If the keyboard and both mice disappear, check the cable and downstream hub/controller enumeration before changing the USB configuration.
