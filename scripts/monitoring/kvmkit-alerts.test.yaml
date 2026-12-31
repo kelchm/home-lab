@@ -41,7 +41,7 @@ tests:
     input_series:
       - series: &up 'up{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"}'
         values: '1x32'
-      - series: &temp 'kvmkit_host_soc_temp_celsius{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"}'
+      - series: &temp 'kvmkit_host_soc_temp_celsius{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm",sensor="soc"}'
         values: '95 96x31'
       - series: &used 'kvmkit_host_mem_used_bytes{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"}'
         values: '900 910x31'
@@ -54,7 +54,7 @@ tests:
       - expr: ALERTS{alertstate="firing"}
         eval_time: 30m
         exp_samples:
-          - labels: &hot 'ALERTS{alertname="GLKVMTemperatureHigh",alertstate="firing",job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm",severity="warning"}'
+          - labels: &hot 'ALERTS{alertname="GLKVMTemperatureHigh",alertstate="firing",sensor="soc",job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm",severity="warning"}'
             value: 1
       - expr: ALERTS{alertstate="firing"}
         eval_time: 31m

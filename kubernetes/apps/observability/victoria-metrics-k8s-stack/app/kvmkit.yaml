@@ -45,8 +45,9 @@ spec:
             up{job="glkvm-kvmkit",instance="kvm-compute-rack",platform="glkvm"} == 1
             unless on (job, instance, platform) (
               kvmkit_host_soc_temp_celsius
-              and kvmkit_host_mem_used_bytes
-              and (kvmkit_host_mem_total_bytes > 0)
+              and on (job, instance, platform) (
+                kvmkit_host_mem_used_bytes / (kvmkit_host_mem_total_bytes > 0)
+              )
             )
           for: 30m
           labels:
