@@ -1,7 +1,6 @@
 # GL.iNet KVM customizations
 
-Configuration for the GL-RM1PE at `10.32.20.10`. This is manually applied
-appliance state; Flux does not reconcile it.
+**Offline rollback appliance only.** The [replacement console](../kvm-compute-rack/README.md) now uses the same name and address. Disconnect it before reconnecting this unit. The procedures and historical readbacks below apply only to the vendor firmware.
 
 Firmware `V1.10.1 release2` (`/etc/version`), build `rm10-1.10.0beta2-30-g265a7f2656-dirty` (`/etc/os-release`), kvmd 4.82, verified 2026-10-17. GL.iNet builds RM1PE firmware from its RM10 tree, so the build string names the RM10 while `/etc/version` and `/proc/gl-hw-info/model` say RM1PE.
 

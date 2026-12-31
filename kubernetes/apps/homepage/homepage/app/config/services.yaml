@@ -63,9 +63,9 @@
         weight: 50
     - GLKVM:
         icon: pikvm-light.svg
-        href: https://10.32.20.10
+        href: https://kvm-compute-rack.home.kelch.io/
         description: GL-RM1PE KVM
-        siteMonitor: https://10.32.20.10
+        siteMonitor: https://kvm-compute-rack.home.kelch.io/
         weight: 60
     - netboot.xyz:
         icon: netbootxyz.svg

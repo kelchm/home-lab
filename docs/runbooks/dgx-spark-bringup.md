@@ -52,14 +52,7 @@ independent physical rails or failure domains.
 
 ### GLKVM console
 
-Both Sparks are connected to the stock GLKVM console at `https://10.32.20.10/`: `spark-1` is downstream port 7 and `spark-2` is port 8. The optional [Hosts bar](../../devices/glkvm/README.md#optional-hosts-bar) at `https://10.32.20.10/hosts/` adds switching buttons around the stock console. Physical switch buttons and the paced SSH helper also work:
-
-```sh
-ssh root@10.32.20.10 '/etc/kvmd/user/bin/kvm-switch 7' # spark-1
-ssh root@10.32.20.10 '/etc/kvmd/user/bin/kvm-switch 8' # spark-2
-```
-
-Visually confirm the expected Spark before sending keyboard input. GLKVM provides video and USB HID but no ATX control, so a powered-off or hard-hung Spark still requires a physical power action. Appliance deployment and recovery live in [`devices/glkvm/README.md`](../../devices/glkvm/README.md).
+Open the [compute rack console](https://kvm-compute-rack.home.kelch.io/) and select `spark-1` on port 7 or `spark-2` on port 8, or use the physical switch buttons. Visually confirm the expected Spark before sending keyboard input. GLKVM provides video and USB HID but no ATX control, so a powered-off or hard-hung Spark still requires a physical power action. See [deployment and recovery](../../devices/kvm-compute-rack/README.md).
 
 #### Restoring a missing Spark text console
 
@@ -86,7 +79,7 @@ ls /sys/class/drm/
 REMOTE
 ```
 
-Do not force-remove a busy module or unload `nvidia`, `nvidia_uvm`, or `nvidia_modeset`. If the attempt does not restore video, inspect connector status, available modes, EDID, and the GLKVM's `/sys/bus/i2c/devices/1-002b/resolution` before further changes. The module options above are temporary; a rollback to `modeset=0 fbdev=1` uses the same guarded display-module reload and must stop if the module is busy. A host reboot or physical power cycle is a separate escalation after saving workload state.
+Do not force-remove a busy module or unload `nvidia`, `nvidia_uvm`, or `nvidia_modeset`. If the attempt does not restore video, inspect connector status, available modes, EDID, and the console's reported HDMI signal and resolution before further changes. The module options above are temporary; a rollback to `modeset=0 fbdev=1` uses the same guarded display-module reload and must stop if the module is busy. A host reboot or physical power cycle is a separate escalation after saving workload state.
 
 Validated live on spark-1 on 2026-10-20: the display-only reload completed without stopping the TensorFold process, created `nvidia-drmdrmfb` and an enabled HDMI connector, and restored a visible `spark-1 login:` prompt at `1920x1080@60`. The host recorded both a Right-arrow press and release from GLKVM. TensorFold retained PID 846013 and its 109,309 MiB allocation, and `/health` still reported `status: ok`. GDM remained stopped; `getty@tty1` was started and was already enabled. No change was made to spark-2 or the existing boot target.
 

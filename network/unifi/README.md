@@ -66,6 +66,14 @@ While they ran, the Tailscale routers advertised `10.32.0.0/16`; that routing ag
 
 On 2026-09-02, positive validation from both router VMs reached the Default and Main gateways, PVE at `10.32.20.21:8006` (HTTP 200), the Kubernetes API at `10.32.30.8:6443` (HTTP 401 without credentials), and the two Traefik VIPs at `10.32.130.1:443` and `10.32.140.1:443` (HTTP 404 without a host match). Before this allow existed, both routers were unable to ping PVE management or connect to its UI.
 
+### Compute rack console
+
+The 2026-11-27 route and WAN checks above describe the original unit. The [replacement](../../devices/kvm-compute-rack/README.md) came online on 2026-12-31 with its own hardware identity. The static address and DNS record stayed the same. Device-specific UniFi changes are pending verification.
+
+Before changing anything, save a private readback of the fixed assignment and route selectors. Identify the active client by its physical port and device inventory. Keep `10.32.20.10` out of the DHCP pool or reserved throughout the transfer. Check the local DNS record for `kvm-compute-rack.home.kelch.io`. Transfer the fixed assignment and the KVM member of the T-Mobile route if they still select the offline unit. Preserve router 1, WAN fallback and the Starlink route. Do not clone the old device address.
+
+Read back the client, assignment and route. Check egress on WAN1, both routers' existing paths, LAN HTTPS and an away NetBird session after reconnect. For a physical swap back, isolate the replacement first and restore the original client selectors from the private readback.
+
 ## DGX Spark applied state
 
 Both DGX Sparks cut over from standalone DGX OS (`spark-1`/`spark-2` on VLAN 21 via `spark-trunk`) to Talos Kubernetes workers (`k8s-prod-spark-1` and `k8s-prod-spark-2`) on 2026-12-16 ([#1722](https://github.com/kelchm/home-lab/issues/1722)). Core Aggregation ports 7 and 8 now use per-port all-tagged overrides (leaving the legacy `spark-trunk` profile unused and inert):
