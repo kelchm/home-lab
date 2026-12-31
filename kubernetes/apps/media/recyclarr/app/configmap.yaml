@@ -25,7 +25,12 @@ data:
         quality_definition:
           type: series
         quality_profiles:
-          - trash_id: 72dae194fc92bf828f32cde7744e51a1  # WEB-1080p
+          # Use TRaSH's WEB-1080p (Alternative) ladder under the existing
+          # WEB-1080p name so all series and Seerr keep profile ID 7 in place
+          # while gaining Bluray-1080p / HDTV-1080p / 720p fallback below the
+          # WEB 1080p cutoff.
+          - trash_id: 9d142234e45d6143785ac55f5a9e8dc9  # WEB-1080p (Alternative)
+            name: WEB-1080p
             reset_unmatched_scores:
               enabled: true
           - trash_id: d1498e7d189fbe6c7110ceaabb7473e6  # WEB-2160p
@@ -42,6 +47,7 @@ data:
               select:
                 - d7c747094a7c65f4c2de083c24899e8b  # FreeLeech
                 - 5ab46ff851b76c337e13e81a4353875f  # INTERNAL
+            - trash_id: d920fd959d220306888f40b6f38e1578  # [Optional] Season Packs
             - trash_id: bad5bc85573a0134e1e1987c46f67e98  # [Optional] Accessibility
               select:
                 - 44ccbcbc74506f208973e1463b11705f  # WiTH AD
