@@ -83,7 +83,7 @@ services:
   # task-logs/pve-tasks.yaml.
   fluent-bit:
     <<: *service
-    image: docker.io/fluent/fluent-bit:5.2.2@sha256:eea52a2acac36efb36a1c19b14adce3b739ac2fe75aaa1a2cb6947a314db4caa
+    image: docker.io/fluent/fluent-bit:5.2.3@sha256:bb2a1f34f7b63458a65b03b24792010d69e20ed50a45188e31dab4eed7e8a6e2
     # Root without capabilities, to read the root-owned journal and token, and task logs, which
     # are www-data:root 0640, through their group.
     user: "0:0"
