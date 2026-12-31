@@ -19,14 +19,20 @@ Allow the picture to settle before retrying. Capture took about 5.8 seconds to r
 From this directory, use Nix with flakes and a builder that supports `aarch64-linux`. The nested lock pins the upstream board support and its dependencies. On a native ARM Linux builder use `nix build .#image`. On macOS or x86 Linux use the full output path and a configured ARM Linux builder. Selecting the attribute alone does not provide a builder.
 
 ```sh
-nix eval --raw .#packages.aarch64-linux.image.drvPath
-nix build .#packages.aarch64-linux.image
-ls -l result/boot.img result/rootfs.verity.img
+nix eval --no-update-lock-file --raw .#packages.aarch64-linux.image.drvPath
+nix build --no-update-lock-file .#packages.aarch64-linux.image
+(cd result && sha256sum --check SHA256SUMS)
 ```
 
-`image` preserves the installed site settings, including the build epoch. Both outputs share one upstream pin. For each installation, record the home-lab commit and output name privately and retain the build artifacts and checksums. Rebuild from that commit and its lock for recovery. A later lock update affects both images. Building, updating the lock and merging here never flash the device.
+`image` preserves the installed site settings, including the build epoch. Both outputs share one upstream pin. The builder generates `SHA256SUMS` for `boot.img` and `rootfs.verity.img`. Check both files together before using them. For each installation, record the home-lab commit and output name privately and retain the build artifacts and checksums. Building, updating the lock and merging here never flash the device.
 
-The **next release candidate** combines [the 10-second observation window](switch.nix) with the [optional collector](monitoring.md). Build it with `nix build .#packages.aarch64-linux.image-next --out-link result-next`. The longer window also delays feedback on a dark port. Without the collector token the service is skipped, so enabling monitoring later needs no image change. This candidate has not been installed.
+The **next release candidate** combines [the 10-second observation window](switch.nix) with the [optional collector](monitoring.md). Build it with `nix build --no-update-lock-file .#packages.aarch64-linux.image-next --out-link result-next` and run `(cd result-next && sha256sum --check SHA256SUMS)`. The longer window also delays feedback on a dark port. Without the collector token the service is skipped, so enabling monitoring later needs no image change. This candidate has not been installed.
+
+### Reproduce the 2026-12-31 installation
+
+The installed boot and root filesystem match `image` built with [kvmkit `9f0959f`](https://github.com/kelchm/kvmkit/commit/9f0959f82ca1fd7341ee2d3d7680f2048b70de47) and the complete [baseline lock](flake.lock). Its kvmkit source NAR hash is `sha256-ue1SSqyLcJzl3saWOH7Rw+imaHuM6sGrqzMyl2lrSCs=`. Use the 3.5-second profile in [configuration.nix](configuration.nix) without the collector. Compare the rebuilt pair against the retained installation checksums as well as checking the generated manifest.
+
+The default build above reproduces this installation. When advancing the default pin, keep the original lock unchanged as `installed-20261231.lock` and select it with `--reference-lock-file ./installed-20261231.lock` for recovery. Retaining the entire lock preserves the matching nixpkgs revision even if the upgrade is squash-merged.
 
 ## Isolated setup and recovery
 
