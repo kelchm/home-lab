@@ -42,6 +42,7 @@ Commands that contact Kubernetes require both `--kubeconfig FILE` and `--context
 | `submit REQUEST.json` | Create the Job or recover the same request after a lost response. A conflicting request with the same ID fails. |
 | `list`, `status ID` | Read retained Jobs, owned pods and, for queued work, Kueue state. |
 | `inventory [--html NEW_FILE]` | Join managed runs, worker allocations and existing metrics. Write an optional private, static view of the same JSON. |
+| `residency MODEL --from UTC --to UTC` | Compare recorded park and wake transitions with node `MemAvailable` for a declared single-worker service. Read only the metrics proxy. |
 | `wait ID --seconds 300` | Wait locally. Exit 0 for success, 1 for a stopped or unverified outcome, 2 on timeout or command error. A client timeout leaves work running. |
 | `cancel ID` | Suspend a plain Job or deactivate its Kueue Workload. Check for the final state before reusing capacity. |
 | `collect ID --out NEW_DIR` | Start a short-lived reader on the same worker, check every file against the receipt and publish the bundle by local directory rename. The reader mounts only this run's output, read-only. |
@@ -83,6 +84,17 @@ The expected cadence is one second for model signals, five seconds for GPU and t
 An interval needs evidence for every declared worker and rank. The check also considers engines observed only in history. Changed placements, unmatched container counters and pod turnover can make an interval inconclusive. A retained Job is exempt from the CPU check only with continuous terminal-phase evidence. An absent or unreadable heavy queue appears as an observation gap, including before the pilot queue has been installed.
 
 The board does not establish exclusivity, model-release safety or authorization to start a run. [Worker visibility](https://github.com/kelchm/home-lab/issues/2129) and [resource qualification](https://github.com/kelchm/home-lab/issues/2138) track the outstanding operating checks.
+
+### Historical memory observations
+
+For a single-worker service with a declared wake policy, select a past period longer than five minutes and no more than seven days. Use the same target options and UTC format as for inventory. This operation needs only GET access to the VictoriaMetrics proxy. It reads the existing engine and node time series in daily blocks. It cannot start, wake or park an engine.
+
+```sh
+tools/compute/lab --hardware --kubeconfig "$LAB_CONFIG" --context "$LAB_CONTEXT" \
+  residency Muse-Glimmer-1.5 --from "$START_UTC" --to "$END_UTC"
+```
+
+For each transition, `deltaBytes` is median `MemAvailable` after the change minus the median before it. Expect positive deltas for parks and negative deltas for wakes. Inspect `events`, `rejected` and `gaps` along with the per-process summaries. A zero sample count means no qualifying observation for that group. Missing history can hide transitions. A failed metrics query makes the command fail. The command leaves the wake budget unknown. The [residency evaluation](../../docs/evaluations/tensorfold-residency.md) explains exclusions, configuration differences and the remaining hardware evidence needed.
 
 ## Evidence and recovery
 

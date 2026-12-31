@@ -28,11 +28,13 @@ class Series:
     labels: dict
     points: list
     incomplete: bool = False
+    invalid_at: tuple = ()
 
 
 class Metrics:
-    def __init__(self, cluster):
+    def __init__(self, cluster, *, strict=False):
         self.cluster = cluster
+        self.strict = strict
 
     def read(self, selector, start, end):
         query = selector + f"[{end-start+1}s]"
@@ -40,18 +42,23 @@ class Metrics:
         try:
             raw = json.loads(self.cluster.call("get", "--raw", url, timeout=15).stdout)
             if raw["status"] != "success" or raw["data"]["resultType"] != "matrix" or raw.get("isPartial"):
-                return []
+                raise ValueError("incomplete response")
             result = []
             for row in raw["data"]["result"]:
                 points = [(float(t), float(v)) for t, v in row["values"]]
-                valid = [(t, v) for t, v in points if math.isfinite(v) and math.isfinite(t)]
+                if any(not math.isfinite(t) for t, _ in points):
+                    raise ValueError("invalid timestamp")
+                valid = [(t, v) for t, v in points if math.isfinite(v)]
+                invalid = tuple(t for t, v in points if not math.isfinite(v))
                 # Never expose client, IP, path, image or host label sets in output.
                 labels = {key: value for key, value in row["metric"].items()
                           if key in ("instance", "node", "namespace", "pod", "container", "model", "route",
-                                     "created_by_kind", "phase")}
-                result.append(Series(labels, valid, not valid or len(points) != len(valid)))
+                                     "created_by_kind", "phase", "recipe")}
+                result.append(Series(labels, valid, not valid or bool(invalid), invalid))
             return result
-        except (Error, subprocess.TimeoutExpired, KeyError, TypeError, ValueError):
+        except (Error, subprocess.TimeoutExpired, KeyError, TypeError, ValueError) as exc:
+            if self.strict:
+                raise Error(f"unavailable or incomplete metrics response for {selector.partition('{')[0]}") from exc
             return []
 
 

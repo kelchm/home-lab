@@ -28,6 +28,10 @@ def main():
     inv.add_argument("--html", type=Path, help="also write a private snapshot to a new file")
     inv.add_argument("--from", dest="since", metavar="UTC", help="check a past quiet interval")
     inv.add_argument("--to", dest="until", metavar="UTC", help="end of the interval")
+    history = commands.add_parser("residency", help="compare host headroom around recorded model parks and wakes")
+    history.add_argument("model", help="single-worker service in the fleet declaration")
+    history.add_argument("--from", dest="since", metavar="UTC", required=True)
+    history.add_argument("--to", dest="until", metavar="UTC", required=True)
     queue = commands.add_parser("queue", help="inspect or pause admission for the heavy queue")
     queue.add_argument("operation", choices=("show", "hold", "resume"), default="show", nargs="?")
     priority = commands.add_parser("priority", help="reprioritize a pending run")
@@ -52,7 +56,14 @@ def main():
             print(json.dumps(render(req, args.queued), indent=2))
             return 0
     cluster = Cluster(args.kubeconfig, args.context, args.hardware)
-    if args.action == "inventory":
+    if args.action == "residency":
+        from labrun.residency import report
+        from labrun.telemetry import Metrics
+
+        if not cluster.hardware:
+            raise Error("residency requires a hardware metrics source")
+        out = report(Metrics(cluster, strict=True), args.model, timestamp(args.since), timestamp(args.until))
+    elif args.action == "inventory":
         from labrun.board import save
         from labrun.inventory import inventory
 

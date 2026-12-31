@@ -101,6 +101,7 @@ Implemented or superseded plans preserve context. Use the maintained documentati
 ## Decision records & benchmarks
 
 - [Inference handoffs](evaluations/inference-handoff.md) — gateway admission, stream completion and client retry behavior when compute capacity changes.
+- [TensorFold residency](evaluations/tensorfold-residency.md) — memory observations, wake and restore support in the deployed forks, and upstream contribution candidates.
 - [Hugging Face cache on Athena](evaluations/hugging-face-nas-cache.md) — evaluation findings and replacement requirements.
 - [Kubernetes log collectors](evaluations/kubernetes-log-collectors.md) — delivery measurements, application query compatibility, and migration recommendation.
 - [Grafana VictoriaLogs Drilldown](evaluations/grafana-victorialogs-drilldown.md) — v0.33.1 candidate qualification, observed UX limits and operator acceptance.
