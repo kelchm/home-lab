@@ -24,6 +24,11 @@ def main():
         cmd.add_argument("request", type=Path, help="versioned request JSON")
         cmd.add_argument("--queued", action="store_true", help="start suspended for Kueue")
     commands.add_parser("list", help="list retained runs")
+    queue = commands.add_parser("queue", help="inspect or pause admission for the heavy queue")
+    queue.add_argument("operation", choices=("show", "hold", "resume"), default="show", nargs="?")
+    priority = commands.add_parser("priority", help="reprioritize a pending run")
+    priority.add_argument("id")
+    priority.add_argument("priority", choices=("background", "normal", "interactive"))
     for action, description in {
         "status": "inspect a run and its evidence",
         "wait": "wait for a verified outcome or a terminal condition",
@@ -45,6 +50,10 @@ def main():
     cluster = Cluster(args.kubeconfig, args.context, args.hardware)
     if args.action == "list":
         out = cluster.runs()
+    elif args.action == "queue":
+        out = cluster.queue(args.operation)
+    elif args.action == "priority":
+        out = cluster.status(cluster.priority(cluster.job(args.id), args.priority))
     elif args.action == "submit":
         out = cluster.status(cluster.submit(req, args.queued))
     elif args.action == "wait":

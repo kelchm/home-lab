@@ -62,7 +62,7 @@ def render(req, queued=False):
     path = output_root(req)
     labels = {ID: req.id, PREFIX + "recipe": req.recipe}
     if queued:
-        labels.update({QUEUE: "heavy", PRIORITY: req.priority})
+        labels.update({QUEUE: "heavy", PRIORITY: "compute-" + req.priority})
     env = {"LAB_REVISION": req.revision, "LAB_RECIPE": req.recipe, "LAB_REQUEST": req.fingerprint,
            "LAB_END": str(timestamp(req.expiresAt))}
 

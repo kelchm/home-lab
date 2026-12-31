@@ -1,0 +1,21 @@
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: kueue
+spec:
+  # The controller and build/compute-queue are separate rollout decisions.
+  suspend: true
+  interval: 1h
+  path: ./kubernetes/apps/kube-system/kueue/app
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+    namespace: flux-system
+  targetNamespace: kube-system
+  healthChecks:
+    - apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      name: kueue
+      namespace: kube-system

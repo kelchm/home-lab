@@ -91,7 +91,7 @@ def observe(job, pods, workload=None):
         "apiVersion": VERSION, "request": asdict(req), "uid": meta["uid"],
         "submittedAt": meta["creationTimestamp"], "startedAt": status.get("startTime"),
         "completedAt": status.get("completionTime"), "node": bound,
-        "priority": meta["labels"].get(PRIORITY, req.priority),
+        "priority": meta["labels"].get(PRIORITY, req.priority).removeprefix("compute-"),
         "queue": meta["labels"].get(QUEUE), "phase": "pending", "reason": "",
         "result": None,
     }

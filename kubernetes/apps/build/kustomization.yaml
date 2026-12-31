@@ -8,4 +8,5 @@ components:
 
 resources:
   - ./namespace.yaml
+  - ./compute-queue/ks.yaml
   - ./spark-builder/ks.yaml

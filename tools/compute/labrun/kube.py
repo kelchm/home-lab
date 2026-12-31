@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from . import CUDA, ID, Error, canonical, identifier, timestamp
-from .jobs import QUEUE, render
+from .jobs import PRIORITY, QUEUE, render
 from .state import CANCEL, TERMINAL, condition, observe, owned, request_for
 
 
@@ -58,7 +58,7 @@ class Cluster:
         if queued:
             queue = self.get("localqueues.kueue.x-k8s.io", "heavy")
             self.get("clusterqueues.kueue.x-k8s.io", queue["spec"]["clusterQueue"])
-            self.get("workloadpriorityclasses.kueue.x-k8s.io", req.priority)
+            self.get("workloadpriorityclasses.kueue.x-k8s.io", "compute-" + req.priority)
         manifest = render(req, queued)
         remaining = timestamp(req.expiresAt) - int(time.time())
         if not 30 <= remaining <= 7200:
@@ -129,6 +129,31 @@ class Cluster:
         path = "/metadata/annotations/" + key.replace("/", "~1")
         return self.patch("job", job, [{"op": "add", "path": path, "value": value}] + (changes or []),
                           versioned=versioned)
+
+    def priority(self, job, priority):
+        wl = self.workload(job)
+        if not (wl and job["spec"].get("suspend") and not job.get("status", {}).get("startTime")
+                and wl["spec"].get("active", True) and not wl.get("status", {}).get("admission")
+                and not job["metadata"]["annotations"].get(CANCEL)):
+            raise Error("only a pending, active Kueue submission can change priority")
+        value = "compute-" + priority
+        self.get("workloadpriorityclasses.kueue.x-k8s.io", value)
+        return self.patch("job", job, [
+            {"op": "test", "path": "/spec/suspend", "value": True},
+            {"op": "add", "path": "/metadata/labels/" + PRIORITY.replace("/", "~1"), "value": value},
+        ])
+
+    def queue(self, action):
+        resource = "localqueues.kueue.x-k8s.io"
+        obj = self.get(resource, "heavy")
+        if obj["spec"].get("clusterQueue") != "compute-heavy":
+            raise Error("unexpected ClusterQueue")
+        if action != "show":
+            policy = "Hold" if action == "hold" else "None"
+            obj = self.patch(resource, obj, [{"op": "add", "path": "/spec/stopPolicy", "value": policy}])
+        return {"queue": "heavy", "namespace": self.namespace, "stopPolicy": obj["spec"].get("stopPolicy", "None"),
+                "pending": obj.get("status", {}).get("pendingWorkloads", 0),
+                "admitted": obj.get("status", {}).get("admittedWorkloads", 0)}
 
     def cancel(self, job):
         if condition(job, "Complete") or condition(job, "Failed"):

@@ -1,0 +1,74 @@
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: Topology
+metadata:
+  name: compute-hosts
+spec:
+  levels:
+    - nodeLabel: kubernetes.io/hostname
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: compute-worker
+spec:
+  nodeLabels:
+    kubernetes.io/hostname: k8s-prod-spark-1
+  topologyName: compute-hosts
+  tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: compute-heavy
+spec:
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: build
+  queueingStrategy: StrictFIFO
+  preemption:
+    withinClusterQueue: Never
+  # The pod quota serializes managed work. Requests cannot establish
+  # physical headroom on GB10. Unmanaged callers need a separate hold.
+  resourceGroups:
+    - coveredResources: [pods, cpu, memory, nvidia.com/gpu]
+      flavors:
+        - name: compute-worker
+          resources:
+            - name: pods
+              nominalQuota: "1"
+            - name: cpu
+              nominalQuota: "14"
+            - name: memory
+              nominalQuota: 24Gi
+            - name: nvidia.com/gpu
+              nominalQuota: "1"
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: heavy
+  namespace: build
+spec:
+  clusterQueue: compute-heavy
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata:
+  name: compute-interactive
+value: 100
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata:
+  name: compute-normal
+value: 0
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata:
+  name: compute-background
+value: -100

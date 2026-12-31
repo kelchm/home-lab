@@ -1,0 +1,14 @@
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: kueue
+spec:
+  interval: 15m
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+  ref:
+    tag: 0.21.2
+    digest: sha256:9d0ccf8a758e8fdf92912d2313ef6bc746b44259e2012c26051987048a67eb39
+  url: oci://registry.k8s.io/kueue/charts/kueue
