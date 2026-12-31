@@ -32,7 +32,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: unpoller
-          image: ghcr.io/unpoller/unpoller:v5.14.2@sha256:92645f3b6e8f879ad99c90d1dec51f487901c329df1e34af595aae2bcd0f1fcf
+          image: ghcr.io/unpoller/unpoller:v5.16.0@sha256:7754f93931429c9e92ccadba1241dc0f2534fda0ba111af5bd422ec7fa5510d8
           args: ["--config", "/config/up.conf"]
           ports:
             - name: metrics
