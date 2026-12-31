@@ -16,6 +16,7 @@ class Cluster:
         if not (context and kubeconfig and Path(kubeconfig).is_file()):
             raise Error("explicit --kubeconfig FILE and --context NAME required")
         self.hardware = hardware
+        self.context = context
         self.namespace = "build" if hardware else "compute-test"
         self.args = ["kubectl", "--kubeconfig", str(Path(kubeconfig).resolve()), "--context", context,
                      "--namespace", self.namespace]
@@ -122,7 +123,10 @@ class Cluster:
         fields = ("uid", "resourceVersion") if versioned else ("uid",)
         ops = [{"op": "test", "path": "/metadata/" + k, "value": meta[k]}
                for k in fields] + changes
-        return json.loads(self.call("patch", resource, meta["name"], "--type=json",
+        # The operator owns stopPolicy on a Flux-managed LocalQueue. Flux
+        # preserves fields added with this manager and omitted from Git.
+        manager = ["--field-manager=flux-client-side-apply"] if resource.startswith("localqueues.") else []
+        return json.loads(self.call("patch", resource, meta["name"], *manager, "--type=json",
                                     "-p", canonical(ops), "-o", "json").stdout)
 
     def annotate(self, job, key, value, changes=None, *, versioned=True):

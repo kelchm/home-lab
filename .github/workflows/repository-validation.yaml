@@ -62,9 +62,11 @@ jobs:
             compute_queue:
               - '.github/workflows/repository-validation.yaml'
               - '.mise.toml'
+              - 'kubernetes/flux/cluster/ks.yaml'
               - 'kubernetes/apps/kube-system/kueue/**'
               - 'kubernetes/apps/build/compute-queue/**'
               - 'tools/compute/queue_policy.py'
+              - 'tools/compute/labrun/**'
             docs:
               - '.github/workflows/repository-validation.yaml'
               - '.mise.toml'
@@ -652,7 +654,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        if: needs.pre-job.outputs.scripts_changed == 'true'
+        if: needs.pre-job.outputs.scripts_changed == 'true' || needs.pre-job.outputs.compute_queue_changed == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -705,7 +707,7 @@ jobs:
         if: needs.pre-job.outputs.compute_queue_changed == 'true'
         uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          install_args: "aqua:helm/helm aqua:mikefarah/yq"
+          install_args: "aqua:helm/helm aqua:mikefarah/yq aqua:kubernetes-sigs/kustomize"
 
       - name: Check the pinned Kueue chart's rendered admission scope
         if: needs.pre-job.outputs.compute_queue_changed == 'true'

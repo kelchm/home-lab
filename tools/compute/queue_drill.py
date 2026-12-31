@@ -11,9 +11,11 @@ from drill import ROOT, isolated, require, until
 from labrun import ID, Request, canonical
 from labrun.jobs import PYTHON, SLOT, render
 from queue_policy import (
+    APPS,
     HOST,
     NAMESPACE,
     checked_chart,
+    pull,
     render_chart,
     validate,
     yaml_documents,
@@ -22,6 +24,13 @@ from queue_policy import (
 
 def install(directory, cluster, node):
     chart, release, policy = checked_chart(directory)
+    cert_dir = directory / "cert"
+    cert_dir.mkdir()
+    cert = pull(cert_dir, APPS / "cert-manager/cert-manager/app/ocirepository.yaml")
+    subprocess.run(["helm", "install", "cert-manager", str(cert), "--namespace", "cert-manager",
+                    "--create-namespace", "--set", "crds.enabled=true", "--wait", "--timeout", "220s",
+                    "--kubeconfig", str(directory / "kubeconfig"), "--kube-context", cluster.context],
+                   check=True, timeout=250, stdout=subprocess.DEVNULL)
     values = release["spec"]["values"]
     values["managerConfig"]["structuredOverrides"]["managedJobsNamespaceSelector"]["matchLabels"] = {
         NAMESPACE: cluster.namespace}
@@ -48,16 +57,18 @@ def install(directory, cluster, node):
     flavor = next(item for item in policy if item["kind"] == "ResourceFlavor")
     until(lambda: cluster.call("create", "--dry-run=server", "-f", "-", data=flavor,
                                check=False).returncode == 0, "resource admission not ready", 60)
-    cluster.call("apply", "-f", "-", data={"apiVersion": "v1", "kind": "List", "items": policy})
+    cluster.call("apply", "--server-side", "--field-manager=kustomize-controller", "-f", "-",
+                 data={"apiVersion": "v1", "kind": "List", "items": policy})
     print("PASS  Pinned chart, both webhook configurations and the scoped queue")
+    return next(o for o in policy if o["kind"] == "LocalQueue")
 
 
 def wait_controller(cluster):
     cluster.call("-n", "kueue-system", "rollout", "status", "deployment/kueue-controller-manager",
-                 "--timeout=130s", timeout=140)
+                 "--timeout=180s", timeout=190)
 
 
-def exercise(directory, cluster, cli, node):
+def exercise(directory, cluster, cli, local_queue):
     def invoke(*args):
         return json.loads(subprocess.check_output([*cli, *args], text=True, timeout=165))
 
@@ -80,12 +91,15 @@ def exercise(directory, cluster, cli, node):
         return [i["metadata"]["ownerReferences"][0]["name"] for i in json.loads(result.stdout)["items"]]
 
     invoke("queue", "hold")
+    cluster.call("apply", "--server-side", "--field-manager=kustomize-controller", "-f", "-", data=local_queue)
+    require(invoke("queue", "show")["stopPolicy"] == "Hold", "declarative reapply reset the hold")
     for name, priority in (("large", "normal"), ("small", "background"), ("withdraw", "background")):
         submit(name, priority)
     until(lambda: cluster.workload(cluster.job("withdraw")), "no workload")
     invoke("cancel", "withdraw")
     until(lambda: invoke("status", "withdraw")["phase"] == "canceled", "cancel did not stick")
     invoke("priority", "small", "interactive")
+
     def priority_updated():
         workload = cluster.workload(cluster.job("small"))
         return workload and workload["spec"].get("priority") == 100
@@ -135,8 +149,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="queue-drill-") as tmp:
         directory = Path(tmp)
         with isolated(directory) as (cluster, cli, node):
-            install(directory, cluster, node)
-            exercise(directory, cluster, cli, node)
+            local_queue = install(directory, cluster, node)
+            exercise(directory, cluster, cli, local_queue)
 
 
 if __name__ == "__main__":

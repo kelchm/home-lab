@@ -6,6 +6,9 @@ metadata:
 spec:
   # The controller and build/compute-queue are separate rollout decisions.
   suspend: true
+  dependsOn:
+    - name: cert-manager
+      namespace: cert-manager
   interval: 1h
   path: ./kubernetes/apps/kube-system/kueue/app
   prune: true

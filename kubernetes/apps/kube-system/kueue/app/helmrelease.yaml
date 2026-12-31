@@ -12,9 +12,29 @@ spec:
   targetNamespace: kueue-system
   install:
     createNamespace: true
+  # These CRDs are chart templates. Deleting them also deletes active
+  # Workload records, including the deactivation of a canceled submission.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              group: apiextensions.k8s.io
+              kind: CustomResourceDefinition
+            patch: |-
+              - op: add
+                path: /metadata/annotations/helm.sh~1resource-policy
+                value: keep
   values:
+    # Have both replicas consume the same certificates from first boot.
+    enableCertManager: true
     controllerManager:
       replicas: 2
+      # This pilot has one eligible worker, with node-local results. No
+      # automatic replacement or eviction to search for another worker.
+      featureGates:
+        - {name: TASFailedNodeReplacement, enabled: false}
+        - {name: TASFailedNodeReplacementFailFast, enabled: false}
+        - {name: TASReplaceNodeOnPodTermination, enabled: false}
       nodeSelector:
         kubernetes.io/arch: amd64
       podDisruptionBudget:

@@ -33,8 +33,8 @@ def manifest(path):
     return doc
 
 
-def pull(directory):
-    source = manifest(CONTROLLER / "ocirepository.yaml")["spec"]
+def pull(directory, source_path=CONTROLLER / "ocirepository.yaml"):
+    source = manifest(source_path)["spec"]
     ref = source["ref"]
     require(re.fullmatch("sha256:[a-f0-9]{64}", ref["digest"]), "missing immutable chart reference")
     # Helm OCI pulls accept a digest. A moved tag cannot change what the drill installs.
@@ -43,16 +43,31 @@ def pull(directory):
     chart, = directory.glob("*.tgz")
     meta, = yaml_documents(subprocess.check_output(
         ["helm", "show", "chart", "--kubeconfig", "/dev/null", str(chart)], text=True))
-    require(meta["name"] == "kueue" and meta["version"] == ref["tag"], "OCI tag/digest mismatch")
+    require(meta["name"] == source["url"].split("/")[-1] and meta["version"] == ref["tag"],
+            "OCI tag/digest mismatch")
     return chart
 
 
 def render_chart(chart, release):
     spec = release["spec"]
-    return subprocess.check_output(
+    raw = subprocess.check_output(
         ["helm", "template", "--kubeconfig", "/dev/null", spec["releaseName"], str(chart),
          "--namespace", spec["targetNamespace"], "--values", "-"],
         input=json.dumps(spec["values"]), text=True, timeout=60)
+    # Apply the HelmRelease's actual post-render patch instead of checking a
+    # different set of CRDs from the ones that Flux will manage.
+    renderer, = spec["postRenderers"]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)
+        (path / "chart.yaml").write_text(raw)
+        (path / "kustomization.yaml").write_text(json.dumps({
+            "apiVersion": "kustomize.config.k8s.io/v1beta1", "kind": "Kustomization",
+            "resources": ["chart.yaml"], **renderer["kustomize"]}))
+        rendered = subprocess.check_output(["kustomize", "build", tmp], text=True, timeout=60)
+    crds = [d for d in yaml_documents(rendered) if d["kind"] == "CustomResourceDefinition"]
+    require(crds and all(c["metadata"]["annotations"].get("helm.sh/resource-policy") == "keep"
+                         for c in crds), "Helm could delete Kueue state on uninstall")
+    return rendered
 
 
 def validate(objects, queues, namespace="build", node=HARDWARE_NODE, device="nvidia.com/gpu"):
@@ -74,7 +89,8 @@ def validate(objects, queues, namespace="build", node=HARDWARE_NODE, device="nvi
             require(hook.get("objectSelector") == expected, f"{name} can intercept unlabelled applications")
             if name in ("mjob.kb.io", "vjob.kb.io"):
                 require(hook.get("failurePolicy") == "Fail", "managed submissions must fail closed")
-                require(all(r["apiGroups"] == ["batch"] and r["resources"] == ["jobs"] for r in rules),
+                require(all(r["apiGroups"] == ["batch"] and r["resources"] == ["jobs"] for r in rules)
+                        and any("CREATE" in r["operations"] and "v1" in r["apiVersions"] for r in rules),
                         "unexpected Job integration")
                 jobs.add(name)
     require(jobs == {"mjob.kb.io", "vjob.kb.io"}, "missing admission webhooks")
@@ -88,7 +104,8 @@ def validate(objects, queues, namespace="build", node=HARDWARE_NODE, device="nvi
             "review the cold build timeout and automatic requeue policy")
     cq, = [o["spec"] for o in queues if o["kind"] == "ClusterQueue"]
     require(cq["namespaceSelector"] == ns and cq["queueingStrategy"] == "StrictFIFO"
-            and cq["preemption"]["withinClusterQueue"] == "Never", "queue scope or order changed")
+            and not cq.get("cohortName") and not cq.get("cohort")
+            and cq["preemption"] == {"withinClusterQueue": "Never"}, "queue scope or order changed")
     group, = cq["resourceGroups"]
     flavor, = group["flavors"]
     quota = {r["name"]: r["nominalQuota"] for r in flavor["resources"]}
@@ -98,6 +115,7 @@ def validate(objects, queues, namespace="build", node=HARDWARE_NODE, device="nvi
     local, = [o for o in queues if o["kind"] == "LocalQueue"]
     require(local["metadata"] == {"name": "heavy", "namespace": namespace}
             and local["spec"]["clusterQueue"] == "compute-heavy", "wrong local queue")
+    require("stopPolicy" not in local["spec"], "Flux must not own the runtime hold")
     priorities = {o["metadata"]["name"]: o["value"] for o in queues if o["kind"] == "WorkloadPriorityClass"}
     require(priorities["compute-interactive"] > priorities["compute-normal"] > priorities["compute-background"],
             "unexpected priority order")
