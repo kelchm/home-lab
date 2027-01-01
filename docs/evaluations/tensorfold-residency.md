@@ -33,7 +33,7 @@ A read-only VictoriaMetrics query over `2026-12-25T18:31:08Z` to `2027-01-01T18:
 | Park (`0 → 1`) | 5 | +27.00 GiB | +27.35 GiB | +27.67 GiB | 0 |
 | Wake (`1 → 0`) | 5 | −29.70 GiB | −27.26 GiB | −26.89 GiB | 0 |
 
-These observational numbers confirm that Glimmer consistently returns ~27.3 GiB of `MemAvailable` on park and re-consumes ~27.3–29.7 GiB on wake during quiet periods. They intentionally leave `wakeBudgetBytes` unqualified until an active borrower + wake test verifies safe reuse and recovery.
+These observational numbers confirm that Glimmer consistently returns ~27.3 GiB of `MemAvailable` on park and re-consumes 26.89–29.70 GiB on wake during quiet periods. They intentionally leave `wakeBudgetBytes` unqualified until an active borrower + wake test verifies safe reuse and recovery.
 
 The [park gauge](https://github.com/kelchm/TensorFold/blob/7e6f0c1ab509b2be32f2c524eb4eafb2e46f9096/docs/api.md#L1697-L1703) can remain zero while the engine is closing. A rise to one marks a reloadable state. Neither edge measures the start of a request, full release time or first token. The host signal includes the other rank, unrelated processes and kernel activity. Thirty-second samples can miss transient peaks.
 

@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -41,6 +42,14 @@ CHAT_USAGE = {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
 def require(cond, message):
     if not cond:
         raise ValueError(message)
+
+
+def has_key(obj, key):
+    if isinstance(obj, dict):
+        return key in obj or any(has_key(v, key) for v in obj.values())
+    if isinstance(obj, list):
+        return any(has_key(v, key) for v in obj)
+    return False
 
 
 def load_yaml_docs(text):
@@ -104,7 +113,7 @@ def load_settings(inference_dir=INFERENCE):
     require(len(config_docs) == 1, "expected single gateway config document")
     config = config_docs[0]
     llm = config["llm"]
-    require("retry" not in llm["policies"], "unexpected gateway retry policy")
+    require(not has_key(config, "retry"), "unexpected gateway retry policy")
 
     models = llm["models"]
     virtual = llm["virtualModels"]
@@ -387,7 +396,8 @@ def run_probes(plan):
                     require(actual in expected_models and call["port"] == ports[actual], (vname, call))
                     expected_path = (
                         RESPONSES if path == RESPONSES and "responses" in formats[actual] else
-                        CHAT if path == RESPONSES else path
+                        MESSAGES if path == MESSAGES and "messages" in formats[actual] else
+                        CHAT
                     )
                     require(call["path"] == expected_path, (vname, path, expected_path, call))
     print("PASS  All configured models and aliases across Chat, Messages, and native/translated Responses", flush=True)
@@ -454,6 +464,8 @@ def main():
         else:
             run_drain(plan)
         return
+
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
     image, cfg, plan = load_settings()
     print(f"PASS  Static HTTPRoute and agentgateway policy checks for {image}", flush=True)
