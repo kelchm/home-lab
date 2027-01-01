@@ -1,3 +1,13 @@
 [worker.oci]
   gc = true
   maxUsedSpace = "150GB"
+
+# Replace BuildKit's default GC rules, whose first rule prunes cache mounts and
+# source checkouts unused for 48 hours down to 512 MB regardless of maxUsedSpace.
+[[worker.oci.gcpolicy]]
+  keepDuration = "1440h"
+  maxUsedSpace = "150GB"
+
+[[worker.oci.gcpolicy]]
+  all = true
+  maxUsedSpace = "150GB"

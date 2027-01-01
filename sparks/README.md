@@ -47,14 +47,14 @@ Linking the TensorFold engine needs more memory mappings than the kernel's defau
 | Build | Peak memory, not counting file cache |
 |---|---|
 | Talos kernel | 17–18 GiB for about a minute near the end, under 5 GiB otherwise |
-| CUDA image (`glm53-mia`, `TOOLS=1`) | 16 GiB |
+| CUDA image (`glm53-mia`, `TOOLS=1`) | Up to ~23 GiB during Zig linking (measured 23.1 GiB against the 24 GiB pod cap; lower `ZIG_JOBS` when headroom is tight) |
 | One NixOS system | about 2 GiB |
 
 Going over the limit kills one whole container, not just the offending step. It restarts by itself with its cache intact, but the build has to be run again. `NodeOOMKillDetected` also fires, because it counts every OOM kill on a Spark.
 
 ### Caches
 
-Both caches are on spark-1's data disk and survive restarts. BuildKit trims its cache to about 150 GiB, and a daily pass trims the Nix store to about 100 GB. To clear them by hand while nothing is building:
+Both caches are on spark-1's data disk and survive restarts. BuildKit keeps cache mounts and layers up to 60 days within its 150 GiB cap (overriding BuildKit's default 48-hour / 512 MB cache-mount prune rule), and a daily pass trims the Nix store to about 100 GB. To clear them by hand while nothing is building:
 
 ```sh
 export KUBECONFIG=~/Development/Personal/home-lab/kubeconfig
