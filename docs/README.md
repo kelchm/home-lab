@@ -105,6 +105,9 @@ Implemented or superseded plans preserve context. Use the maintained documentati
 - [Grafana VictoriaLogs Drilldown](evaluations/grafana-victorialogs-drilldown.md) — v0.33.1 candidate qualification, observed UX limits and operator acceptance.
 - [Log schema and collector](evaluations/log-schema-and-collector.md) — OpenTelemetry log schema decisions, collector measurements and Fluent Bit delivery drill.
 - [Log-content alerting](evaluations/log-alerting.md) — which application log conditions page, rejected candidates with evidence, and how LogsQL rules are tested.
+- [Sharing the DGX Sparks between workloads](evaluations/spark-workload-sharing.md) — measured demand, options considered, Talos OOM ranking, and staged settings; scheduling prototype not deployed.
+- [Inference requests during compute handoffs](evaluations/inference-handoff.md) — local `agentgateway` retry, cut-stream, drain, and client replay evaluation.
+- [Lending memory while serving inference](evaluations/tensorfold-residency.md) — TensorFold source compatibility, 7-day Glimmer park/wake observations, and upstream contribution assessment.
 - [storage-benchmarks](storage-benchmarks.md) — Longhorn fio results, pre/post storage-network cutover.
 - [**sn770-zfs-qualification.md**](sn770-zfs-qualification.md) — WD_BLACK SN770 reproduction matrix, evidence index, and the remaining qualification gates for the PVE storage decision.
 - [observability-bakeoff](observability-bakeoff.md) — VictoriaMetrics/Logs vs. Prometheus/Loki evaluation.
