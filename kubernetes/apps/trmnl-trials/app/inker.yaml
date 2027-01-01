@@ -19,9 +19,10 @@ spec:
           app:
             image:
               repository: docker.io/wojooo/inker
-              tag: latest@sha256:773783344a53db5b670e706253f263a877dc9cb70d904fb6093d9999b6d0bc8e
+              tag: latest@sha256:ff6b75ad12bda3236cb7db672b5e3400ed0f53a28f528b0b61c466b1ef4027f2
             env:
               TZ: America/New_York
+              ALLOWED_HOSTS: inker.home.kelch.io
               CORS_ORIGINS: https://inker.home.kelch.io
               DEFAULT_TIMEZONE: America/New_York
             envFrom:
