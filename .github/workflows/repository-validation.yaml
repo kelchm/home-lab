@@ -365,6 +365,10 @@ jobs:
         if: needs.pre-job.outputs.kubernetes_changed == 'true'
         run: python3 scripts/grafana/render-ntp.py --check
 
+      - name: Validate the shared compute dashboard against its generator
+        if: needs.pre-job.outputs.kubernetes_changed == 'true'
+        run: python3 scripts/grafana/render-compute.py --check
+
       - name: Validate MCP gateway probe
         if: needs.pre-job.outputs.kubernetes_changed == 'true'
         run: PYTHONDONTWRITEBYTECODE=1 python3 scripts/monitoring/test-mcp-probe.py
