@@ -27,6 +27,7 @@ jobs:
       # changed-files only runs for PRs. Its absent outputs intentionally
       # default to true on main so the latest commit is validated as a whole.
       bootstrap_changed: ${{ steps.changed-files.outputs.bootstrap_any_changed || 'true' }}
+      agentgateway_regression_changed: ${{ steps.changed-files.outputs.agentgateway_regression_any_changed || 'true' }}
       docs_changed: ${{ steps.changed-files.outputs.docs_any_changed || 'true' }}
       hosts_changed: ${{ steps.changed-files.outputs.hosts_any_changed || 'true' }}
       kanidm_compatibility_changed: ${{ steps.changed-files.outputs.kanidm_compatibility_any_changed || 'true' }}
@@ -58,6 +59,14 @@ jobs:
               - 'Taskfile.yaml'
               - 'bootstrap/**'
               - 'scripts/ci/fetch-kubeconform-schemas.sh'
+            agentgateway_regression:
+              - '.github/workflows/repository-validation.yaml'
+              - '.mise.toml'
+              - 'kubernetes/apps/inference/agentgateway/app/configmap.yaml'
+              - 'kubernetes/apps/inference/agentgateway/app/helmrelease.yaml'
+              - 'kubernetes/apps/inference/ingress/app/httproute.yaml'
+              - 'scripts/ci/check-agentgateway.py'
+              - 'scripts/ci/test-check-agentgateway.py'
             docs:
               - '.github/workflows/repository-validation.yaml'
               - '.mise.toml'
@@ -138,6 +147,11 @@ jobs:
               - 'devices/glkvm/*.py'
               - 'scripts/ci/test-netbird-enrollment.py'
               - 'scripts/ci/test-netbird-router-prep.py'
+              - 'scripts/ci/check-agentgateway.py'
+              - 'scripts/ci/test-check-agentgateway.py'
+              - 'kubernetes/apps/inference/agentgateway/app/configmap.yaml'
+              - 'kubernetes/apps/inference/agentgateway/app/helmrelease.yaml'
+              - 'kubernetes/apps/inference/ingress/app/httproute.yaml'
               - 'scripts/ci/fixtures/netbird-unifi.json'
               - 'proxmox/guests/netbird-router-2/**'
               - 'proxmox/guests/netbird-router/**'
@@ -648,13 +662,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        if: needs.pre-job.outputs.scripts_changed == 'true'
+        if: needs.pre-job.outputs.scripts_changed == 'true' || needs.pre-job.outputs.agentgateway_regression_changed == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install ShellCheck, Task, yq and age
-        if: needs.pre-job.outputs.scripts_changed == 'true'
+        if: needs.pre-job.outputs.scripts_changed == 'true' || needs.pre-job.outputs.agentgateway_regression_changed == 'true'
         uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           install_args: "aqua:koalaman/shellcheck aqua:go-task/task aqua:mikefarah/yq aqua:FiloSottile/age"
@@ -713,8 +727,19 @@ jobs:
         if: needs.pre-job.outputs.scripts_changed == 'true'
         run: scripts/ci/test-pve-capture.sh
 
+      - name: Test agentgateway handoff check offline
+        if: needs.pre-job.outputs.scripts_changed == 'true' || needs.pre-job.outputs.agentgateway_regression_changed == 'true'
+        run: |
+          python3 scripts/ci/test-check-agentgateway.py
+          python3 scripts/ci/check-agentgateway.py --config-only
+
+      - name: Exercise pinned agentgateway against mock engines on an isolated Docker network
+        if: needs.pre-job.outputs.agentgateway_regression_changed == 'true'
+        timeout-minutes: 4
+        run: python3 scripts/ci/check-agentgateway.py
+
       - name: No shell changes
-        if: needs.pre-job.outputs.scripts_changed != 'true'
+        if: needs.pre-job.outputs.scripts_changed != 'true' && needs.pre-job.outputs.agentgateway_regression_changed != 'true'
         run: echo "Shell validation is not required."
 
   skills:
