@@ -34,6 +34,7 @@ worker:
     - patches/worker/machine-memory-thp.yaml
     - patches/worker/machine-sysctls-build.yaml
     - patches/worker/machine-sysctls-fabric.yaml
+    - patches/worker/oom-config.yaml
     - patches/worker/volume-ephemeral.yaml
     - patches/worker/user-volume-spark-data.yaml
     - patches/worker/watchdog.yaml
