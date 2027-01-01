@@ -1,6 +1,40 @@
 # Run controller
 
-**Opt-in, outside Flux.** `LabRun` is the provisional Kubernetes kind. The [original Job interface](../README.md) stays readable and usable. The controller reconciles separate build and check Jobs on the same worker through the existing heavy queue. The hardware renderer emits **zero replicas**, with no human role bindings.
+**Opt-in, outside Flux.** `LabRun` is the provisional Kubernetes kind. The client uses `--managed` to select this API. The previous single-Job interface stays readable and usable. The local rehearsal is the supported way to exercise this controller. The hardware renderer emits **zero replicas**, with no human role bindings.
+
+## Using the client
+
+Use the [existing request format](../README.md#run-contract). Choose the ID before submission. The example requests have expired on purpose. The following example expects a disposable worker, installed controller and active pilot queue. The [end-to-end drill](../controller_drill.py) provisions those itself.
+
+```sh
+jq --arg end "$(python3 -c 'from datetime import UTC, datetime, timedelta
+print((datetime.now(UTC) + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ"))')" \
+  '.id="sample" | .expiresAt=$end' tools/compute/examples/fixture.json > "$RUN_DIR/sample.json"
+
+run_client() {
+    tools/compute/lab --managed --kubeconfig "$LAB_CONFIG" --context "$LAB_CONTEXT" "$@"
+}
+run_client submit "$RUN_DIR/sample.json" --hold
+run_client priority sample interactive
+run_client resume sample
+run_client status sample
+run_client wait sample --seconds 180
+run_client collect sample --out "$RUN_DIR/result"
+```
+
+| Operation | Behavior |
+| --- | --- |
+| `render REQUEST --actor USERNAME` | Print a run offline. The Kubernetes actor policy checks the username on submission. Online commands use `kubectl auth whoami`. |
+| `submit REQUEST [--hold] [--build-only] [--after ID]…` | Create or recover one run for the same authenticated submitter, immutable request, goal and named prerequisites. Up to eight dependencies are resolved to UIDs. A changed request under the same ID is rejected. Retry the same command after a lost response. A retry leaves current controls alone. |
+| `status ID`, `list` | Read the parent record, including stage, reason, observed generation, attempts, receipts and recent history. The controller can be down. Inventory and the HTML board omit the request reason and evidence. |
+| `hold ID`, `resume ID` | A hold before authorization withdraws the queued child. An authorized stage can finish. The next stage waits. Resume preserves the input, cutoff and any accepted plan. |
+| `priority ID background\|normal\|interactive` | Change pending priority. Active attempts cannot be reprioritized. The original request priority stays immutable. |
+| `cancel ID` | Irreversible. Wait for `canceled` and verify actual exit and capacity before reusing a worker. |
+| `wait ID --seconds N` | Wait for success, a terminal error or an operator hold. A client timeout does not cancel anything. |
+| `collect ID --out NEW_DIR` | Independently verify the original worker and owner IDs, then download the three build files and, for a checked run, the smoke log. Requires separate permission to start, exec into and remove the temporary read-only reader. |
+| `queue show\|hold\|resume` | The existing LocalQueue controls remain separate. Holding the queue stops new admissions, while holding a run pauses its next unstarted stage. |
+
+`--managed` always uses Kueue. The default goal is `Check`, which includes the build. `--build-only` publishes and verifies the build without requesting a device. `--after` is an ordering dependency on successful completion. It does not import another run's bytes. Avoid switching submission paths or deleting a parent to retry an uncertain operation.
 
 ## Who owns each transition
 
@@ -9,7 +43,7 @@
 3. **Admission.** The controller creates a suspended Job. Kueue orders it in `heavy`. The build uses rootless BuildKit on the selected worker with no device resource or NVIDIA runtime. Its publisher verifies the manifest and writes a receipt into the termination message. Only a complete Job with one matching, successful, authorized attempt can publish.
 4. **Launch.** Once Kueue has admitted the Job and a pod is bound, the controller records that pod UID with a conditional status write against the parent UID and resource version. An init gate reads the run before setup. Its read-only API token is projected solely into that container. A stale decision cannot overwrite an earlier cancel. A cancellation that follows a committed grant is an in-flight stop. A replacement pod cannot reuse the grant.
 5. **Handoff.** The parent records the build Job UID, pod UID, request fingerprint and artifact digests before a separate check Job can exist. That Job alone requests a device. It mounts the selected producer attempt read-only, copies regular files into its own fresh directory and verifies the private copy against the parent's receipt before invoking it. It has no compiler cache mount. This is a consistency check on a trusted worker. It is not remote attestation.
-6. **Completion.** The checked result must name the check attempt, match the build hashes and add the smoke log. The controller commits one authoritative result before retiring successful children. The build-only goal uses the publisher's receipt directly. Collectors must verify the recorded chain and every downloaded digest before publishing a local bundle.
+6. **Completion.** The checked result must name the check attempt, match the build hashes and add the smoke log. The controller commits one authoritative result before retiring successful children. The build-only goal uses the publisher's receipt directly. The CLI verifies the recorded chain and every downloaded digest before publishing the local bundle.
 
 The controller uses a single Deployment with a two-second reconciliation interval. It snapshots namespace state, reads the selected worker and makes conditional updates. The event history can omit fast intermediate phases. The run UID stays stable across stage Jobs. The submitted request fingerprint includes the owner and cutoff and is unsuitable as a reusable compiler cache key.
 
@@ -43,9 +77,10 @@ The [renderer](../controller_manifest.py) creates two service accounts, a single
 
 Run control is namespace-wide. No role is bound to a human or external service by default. Keep ordinary users away from Job, pod, ConfigMap and status mutation. Workloads use host storage and a rootless builder that requires relaxed isolation. Restrict submitters to trusted operators and reviewed source. The CLI and board intentionally contain no embedded credentials. The static board is read-only.
 
-To review the hardware objects offline, generate a controller bundle with zero replicas. This command never contacts Kubernetes.
+To review the hardware objects offline, run the following commands. The first prints the submission shape. The second produces a separate controller bundle with zero replicas. Neither contacts Kubernetes.
 
 ```sh
+tools/compute/lab --managed render tools/compute/examples/tensorfold.json --actor "$KUBE_USER"
 python3 tools/compute/controller_manifest.py --hardware-revision "$REVIEWED_TENSORFOLD_SHA"
 ```
 

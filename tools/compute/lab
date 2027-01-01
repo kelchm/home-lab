@@ -18,11 +18,19 @@ def main():
     parser.add_argument("--kubeconfig", help="explicit file, never taken from the environment")
     parser.add_argument("--context", help="explicit target context")
     parser.add_argument("--hardware", action="store_true", help="select the hardware pilot instead of local kind")
+    parser.add_argument("--managed", action="store_true", help="use the run controller instead of the single-Job pilot")
     commands = parser.add_subparsers(dest="action", required=True)
     for action in ("render", "submit"):
         cmd = commands.add_parser(action, help="emit a Job offline" if action == "render" else "start or find a run")
         cmd.add_argument("request", type=Path, help="versioned request JSON")
         cmd.add_argument("--queued", action="store_true", help="start suspended for Kueue")
+        cmd.add_argument("--build-only", dest="goal", action="store_const", const="Build", default="Check",
+                         help="stop after publishing the build (managed)")
+        cmd.add_argument("--hold", action="store_true", help="submit on hold (managed)")
+        if action == "submit":
+            cmd.add_argument("--after", action="append", default=[], metavar="ID", help="require a successful run")
+        else:
+            cmd.add_argument("--actor", help="authenticated username for a rendered managed request")
     commands.add_parser("list", help="list retained runs")
     inv = commands.add_parser("inventory", help="read workers, workloads and existing telemetry")
     inv.add_argument("--html", type=Path, help="also write a private snapshot to a new file")
@@ -38,6 +46,8 @@ def main():
     priority.add_argument("id")
     priority.add_argument("priority", choices=("background", "normal", "interactive"))
     for action, description in {
+        "hold": "pause before the next unstarted stage (managed)",
+        "resume": "release a run hold (managed)",
         "status": "inspect a run and its evidence",
         "wait": "wait for a verified outcome or a terminal condition",
         "cancel": "request suspension and preserve the run identity",
@@ -50,10 +60,22 @@ def main():
         elif action == "collect":
             cmd.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    req = None
+    if not args.managed and args.action in ("hold", "resume"):
+        parser.error("per-run holds require --managed")
     if args.action in ("render", "submit"):
+        if not args.managed and (args.hold or args.goal == "Build" or getattr(args, "after", []) or getattr(args, "actor", None)):
+            parser.error("stage options require --managed")
         req = Request.parse(json.loads(args.request.read_text()))
         if args.action == "render":
-            print(json.dumps(render(req, args.queued), indent=2))
+            if args.managed:
+                from labrun.workflow import manifest
+                if not args.actor:
+                    parser.error("managed rendering needs --actor USERNAME")
+                obj = manifest(req, args.actor, goal=args.goal, hold=args.hold)
+            else:
+                obj = render(req, args.queued)
+            print(json.dumps(obj, indent=2))
             return 0
     cluster = Cluster(args.kubeconfig, args.context, args.hardware)
     if args.action == "residency":
@@ -71,13 +93,16 @@ def main():
             raise Error("use both --from UTC and --to UTC with the hardware inventory")
         since = timestamp(args.since) if args.since else None
         until = timestamp(args.until) if args.until else None
-        out = inventory(cluster, since, until)
+        out = inventory(cluster, since, until, managed=args.managed)
         if args.html:
             save(out, args.html)
-    elif args.action == "list":
-        out = cluster.runs()
     elif args.action == "queue":
         out = cluster.queue(args.operation)
+    elif args.managed:
+        from labrun.client import Runs
+        out = Runs(cluster).command(args, req)
+    elif args.action == "list":
+        out = cluster.runs()
     elif args.action == "priority":
         out = cluster.status(cluster.priority(cluster.job(args.id), args.priority))
     elif args.action == "submit":

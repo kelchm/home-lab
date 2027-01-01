@@ -154,7 +154,20 @@ class Cluster:
             raise Error("unexpected ClusterQueue")
         if action != "show":
             policy = "Hold" if action == "hold" else "None"
-            obj = self.patch(resource, obj, [{"op": "add", "path": "/spec/stopPolicy", "value": policy}])
+            for _ in range(4):
+                try:
+                    obj = self.patch(resource, obj, [{"op": "add", "path": "/spec/stopPolicy", "value": policy}])
+                    break
+                except Error:
+                    # Kueue updates counts concurrently. Only retry across status
+                    # changes, never across a competing hold or queue replacement.
+                    new = self.get(resource, "heavy")
+                    if (new["metadata"]["uid"] != obj["metadata"]["uid"] or new["spec"] != obj["spec"]
+                            or new["metadata"]["resourceVersion"] == obj["metadata"]["resourceVersion"]):
+                        raise
+                    obj = new
+            else:
+                raise Error("queue changed during update, re-read queue state")
         return {"queue": "heavy", "namespace": self.namespace, "stopPolicy": obj["spec"].get("stopPolicy", "None"),
                 "pending": obj.get("status", {}).get("pendingWorkloads", 0),
                 "admitted": obj.get("status", {}).get("admittedWorkloads", 0)}

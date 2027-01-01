@@ -11,6 +11,7 @@ from pathlib import Path
 from . import PREFIX, VERSION, Error
 from .jobs import POOL, SLOT
 from .state import condition
+from .workflow import PARENT, public_status
 
 GPU = "nvidia.com/gpu"
 GIB = 1024**3
@@ -73,6 +74,8 @@ def public_run(run):
     fields = ("uid", "node", "phase", "queue", "priority", "submittedAt", "startedAt", "completedAt")
     out = {key: run.get(key) for key in fields}
     out.update({key: req[key] for key in ("id", "project", "owner", "recipe", "expiresAt")})
+    if "intent" in run:
+        out.update({k: run[k] for k in ("jobUID", "stage", "goal", "intent", "profile", "generation", "observedGeneration")})
     reason = run.get("reason", "")
     out["blocker"] = reason if re.fullmatch(r"[\w .;:-]{0,90}", reason) else "see run status"
     return out
@@ -87,7 +90,7 @@ def resident(pod, by_uid, slot):
     model = labels.get("inference.model") if meta["namespace"] == "inference" else None
     if run:
         role = "run"
-    elif is_job and by_uid is None:
+    elif is_job and (by_uid is None or PARENT in labels):
         role = "unknown"
     elif model:
         role = "inference"
@@ -119,7 +122,7 @@ def worker(node, pods, runs, profile, hardware):
     name, labels = meta["name"], meta["labels"]
     alloc = status["allocatable"]
     slot = GPU if hardware else SLOT
-    by_uid = {r["uid"]: r for r in runs} if runs is not None else None
+    by_uid = {r.get("jobUID", r["uid"]): r for r in runs if r.get("jobUID", r["uid"])} if runs is not None else None
     residents = [resident(p, by_uid, slot) for p in pods if p["spec"].get("nodeName") == name
                  and p["status"].get("phase") not in ("Succeeded", "Failed")]
     residents.sort(key=lambda p: (p["role"] == "system", -p["slots"], p["namespace"], p["pod"]))
@@ -162,7 +165,7 @@ def topology(nodes, pods, runs, fleet, hardware=True):
     return {"apiVersion": VERSION, "workers": workers, "services": services, "runs": runs or [], "gaps": gaps}
 
 
-def inventory(cluster, since=None, until=None):
+def inventory(cluster, since=None, until=None, *, managed=False):
     from .telemetry import Metrics, enrich, inspect_window
     started = int(time.time())
     if since is not None and not (60 <= until-since <= 7200 and until <= started):
@@ -181,11 +184,27 @@ def inventory(cluster, since=None, until=None):
         runs = [public_run(r) for r in cluster.runs()]
     except (Error, subprocess.TimeoutExpired):
         runs = None
+    jobs_available = runs is not None
+    try:
+        path = f"/apis/{VERSION}/namespaces/{cluster.namespace}/labruns"
+        response = cluster.call("get", "--raw", path, check=False)
+        if response.returncode:
+            if managed or "NotFound" not in response.stderr:
+                raise Error("run API unavailable")
+        else:
+            parents = json.loads(response.stdout)["items"]
+            runs = (runs or []) + [public_run(public_status(r)) for r in parents]
+            runs.sort(key=lambda r: r["submittedAt"], reverse=True)
+        controller_gap = False
+    except (Error, subprocess.TimeoutExpired, ValueError, KeyError):
+        controller_gap = True
     fleet = FLEET if cluster.hardware else {"apiVersion": VERSION, "workers": {}, "services": {}}
     data = topology(nodes.values(), pods, runs, fleet, cluster.hardware)
-    data.update(observedAt=utc(started), runsAvailable=runs is not None, queue=None)
-    if runs is None:
-        data["gaps"].append("Managed run status unavailable")
+    data.update(observedAt=utc(started), runsAvailable=jobs_available and not controller_gap, queue=None)
+    if not jobs_available:
+        data["gaps"].append("Pilot Job status unavailable")
+    if controller_gap:
+        data["gaps"].append("Run controller status unavailable")
     try:
         data["queue"] = cluster.queue("show")
     except (Error, subprocess.TimeoutExpired):

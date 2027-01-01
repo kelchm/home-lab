@@ -1,8 +1,8 @@
-# Detached compute pilot
+# Detached compute runs
 
-A run starts with a named Kubernetes Job and ends with a verified bundle. The submitting machine may disconnect. The CLI and its local drill are outside Flux. Installing these files neither starts a workload nor changes inference.
+The submitting machine may disconnect. By default `lab` addresses the original single-Job pilot. Use `lab --managed` for the [run controller](controller/README.md), which records an independent build, a verified handoff and an optional GPU check under one run ID. Both paths stay outside Flux. Merging this tooling does not install a controller or start a workload.
 
-The local fixture exercises the real rootless BuildKit worker with a small input and a simulated device slot. It does **not** test CUDA, TensorFold compilation, the NVIDIA runtime or the safety of sharing memory with inference. [The first hardware check](https://github.com/kelchm/home-lab/issues/2140) needs a separately agreed window.
+The [original hardware pilot](https://github.com/kelchm/home-lab/issues/2140) exercised one cold build and model-free CUDA check. The controller rehearsal uses real rootless BuildKit, a small input and a simulated device slot. Split execution on hardware, warm comparisons and workload overlap require separate qualification.
 
 ## Test locally
 
@@ -17,9 +17,10 @@ For the full drill, use a local Docker daemon. The drill owns a new kind cluster
 
 ```sh
 mise x aqua:kubernetes-sigs/kind@0.33.0 -- python3 -u tools/compute/drill.py
+mise x aqua:kubernetes-sigs/kind@0.33.0 -- python3 -u tools/compute/controller_drill.py
 ```
 
-The drill uses separate CLI processes for submission and collection. It retries a lost acknowledgement, rejects a conflicting ID, removes the first completed pod before collecting, tries a different input and a warm repeat, damages an artifact and tests a failed build and cancellation. The fixture uses a tiny Dockerfile that exports a script containing its input revision. A successful check must match that revision exactly.
+The first drill uses separate CLI processes for submission and collection. It retries a lost acknowledgement, rejects a conflicting ID, removes the first completed pod before collecting, tries a different input and a warm repeat, damages an artifact and tests a failed build and cancellation. The fixture uses a tiny Dockerfile that exports a script containing its input revision. A successful check must match that revision exactly. The second drill installs the controller and Kueue in a fresh kind cluster, exercises interruption, expiry, permissions, an upgrade and collection after child cleanup, then removes the cluster.
 
 ## Run contract
 
@@ -36,6 +37,8 @@ The [request examples](examples/) are deliberately expired. Choose an ID before 
 
 Commands that contact Kubernetes require both `--kubeconfig FILE` and `--context NAME` before the subcommand. Local mode accepts a loopback kind API with a `kind-lab-*` context and the `compute-test` namespace. Only explicit `--hardware` mode selects `build` and the TensorFold recipe. The drill is the easiest way to exercise the local target.
 
+Use the same mode throughout a run. The two paths have separate ID spaces. The table describes the default pilot. [Managed operations](controller/README.md#using-the-client) also support `--build-only`, prerequisites, per-run holds, priority changes and cancellation without granting the caller Job administration.
+
 | Operation | Effect |
 | --- | --- |
 | `render REQUEST.json` | Emit the Job without contacting a cluster. |
@@ -47,7 +50,7 @@ Commands that contact Kubernetes require both `--kubeconfig FILE` and `--context
 | `cancel ID` | Suspend a plain Job or deactivate its Kueue Workload. Check for the final state before reusing capacity. |
 | `collect ID --out NEW_DIR` | Start a short-lived reader on the same worker, check every file against the receipt and publish the bundle by local directory rename. The reader mounts only this run's output, read-only. |
 
-A Job owns scheduling and the execution deadline. An init container builds before the main container starts. A single pod holds the device reservation during compilation. This keeps handoff local and costs an otherwise usable slot. Measure that cost before deciding whether to split the phases. A job-level deadline can reset across suspension. The worker checks the absolute cutoff again at startup and before each phase. Neither elapsed time nor a canceled client proves physical release.
+In the original pilot, an init container builds before the main container starts. The pod holds the device reservation during compilation. In managed mode only the check Job requests a slot. A job-level deadline can reset across suspension. The worker checks the absolute cutoff again at startup and before each phase. Neither elapsed time nor a canceled client proves physical release.
 
 ## Read-only workload board
 
@@ -61,7 +64,7 @@ tools/compute/lab --hardware --kubeconfig "$LAB_CONFIG" --context "$LAB_CONTEXT"
   --from "$START_UTC" --to "$END_UTC" --html "$REPORT_DIR/compute.html" > "$REPORT_DIR/compute.json"
 ```
 
-This command only reads Kubernetes resources and existing metrics via the VictoriaMetrics service proxy. It never runs a command on a worker or contacts a model. It requires access to list worker nodes and their pods across namespaces, list pilot Jobs and pods, read queued Workloads and the LocalQueue when applicable, and GET the metrics service proxy. The CLI's HTML output has no network dependencies, auto-refresh or actions. It includes operational names and owner metadata. Keep snapshots private and check the timestamp before relying on them.
+This command only reads Kubernetes resources and existing metrics via the VictoriaMetrics service proxy. It never runs a command on a worker or contacts a model. It requires access to list worker nodes and their pods across namespaces, pilot Jobs and pods, controller runs where installed, queued Workloads and the LocalQueue when applicable, and GET the metrics service proxy. Inventory combines both paths. Passing `--managed` also flags a missing run API as a gap. HTML has no network dependencies, auto-refresh or actions. It includes operational names and owner metadata. Keep snapshots private and check the timestamp before relying on them.
 
 - Workers are discovered by `nvidia.com/gpu.present=true` or the pilot pool label. The [fleet declaration](labrun/fleet.json) adds the physical memory topology and intended model placements, including both ranks. New hardware with no profile stays unknown. Regenerate the Grafana projection with `python3 scripts/grafana/render-compute.py` after changing the declaration.
 - Check the observed workers, pod readiness, reported park state and active calls separately. [TensorFold can report zero during unload](https://github.com/kelchm/TensorFold/blob/7e6f0c1ab509b2be32f2c524eb4eafb2e46f9096/docs/api.md#L1697-L1703), before a request can trigger a reload. The startup guard is the [existing Glimmer launch check](../../sparks/inference/k8s/README.md). It is **not** a measured wake budget. Never add device memory to physical RAM usage on a unified-memory node.

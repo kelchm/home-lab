@@ -95,6 +95,17 @@ def occupant_row(w, p):
             str(p["slots"]), cpu, f'{gib(p["memoryBytes"])}<small>{limit}</small>']
 
 
+def run_row(run):
+    details = "single Job"
+    if "intent" in run:
+        details = f'{run["stage"] or "pending"} · {run["intent"]}'
+        if run["observedGeneration"] != run["generation"]:
+            details += " · awaiting controller"
+    return [f'<b>{text(run["id"])}</b><small>{text(run["project"])} · {text(run["priority"])}</small>',
+            text(run["owner"]), badge(run["phase"]) + f'<small>{text(details)}</small><small>{text(run["blocker"])}</small>',
+            text(run["node"]), stamp(run["expiresAt"])]
+
+
 def evidence(window):
     verdict = window["verdict"]
     tag = badge(verdict.capitalize(), "ok" if verdict == "clean" else "warn")
@@ -126,11 +137,9 @@ def render(data):
                      f'{text(q["pending"])} pending · {text(q["admitted"])} admitted</p>')
     if data["runs"]:
         pages.append(table(("Run / project", "Owner", "Phase / blocker", "Worker", "Expires"),
-                           ([f'<b>{text(r["id"])}</b><small>{text(r["project"])} · {text(r["priority"])}</small>',
-                             text(r["owner"]), badge(r["phase"]) + f'<small>{text(r["blocker"])}</small>',
-                             text(r["node"]), stamp(r["expiresAt"])] for r in data["runs"])))
+                           (run_row(r) for r in data["runs"])))
     else:
-        pages.append("<p>No retained pilot Jobs.</p>" if data["runsAvailable"] else "<p>Run status unavailable.</p>")
+        pages.append("<p>No retained runs.</p>" if data["runsAvailable"] else "<p>Run status unavailable.</p>")
     pages.append("<h2>Occupants</h2>")
     columns = ("Pod / worker", "Owner / state", "Slots", "CPU cores", "RAM request / limit")
     main, system = [], []

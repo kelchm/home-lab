@@ -65,13 +65,19 @@ def fetch(cluster, job, dest):
     state = cluster.status(job)
     if state["phase"] != "succeeded" and not state.get("recoverable"):
         raise Error(f"no verified result for {req.id} ({state['phase']})")
+    return download(cluster, req, state, dest, files=FILES, directory_uid=state["uid"], job=job)
+
+
+def download(cluster, req, state, dest, *, files, directory_uid, job=None):
+    """Directories are keyed by the producing Job, even when the run outlives that Job."""
     dest = Path(dest).absolute()
     if dest.exists() or dest.is_symlink():
         raise Error("choose a new output directory")
     rec = state["result"]
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         root = Path(temp)
-        created = json.loads(cluster.call("create", "-f", "-", "-o", "json", data=reader(req, state)).stdout)
+        pod = reader(req, {**state, "uid": directory_uid})
+        created = json.loads(cluster.call("create", "-f", "-", "-o", "json", data=pod).stdout)
         name = created["metadata"]["name"]
         try:
             cluster.call("wait", "--for=condition=Ready", f"pod/{name}", "--timeout=90s", timeout=100)
@@ -82,7 +88,7 @@ def fetch(cluster, job, dest):
                 state.pop("recoverable")
                 state.update(node=cluster.get("pod", name)["spec"]["nodeName"], result=rec,
                              phase="succeeded", reason="")
-            for file in FILES:
+            for file in files:
                 with (root / file).open("x+b") as buf:
                     cluster.call("exec", name, "--", "python3", "-I", "-c", SEND, f"/out/{rec['attempt']}/{file}",
                                  stdout=buf, timeout=240)
@@ -99,7 +105,7 @@ def fetch(cluster, job, dest):
             raise Error("downloaded build revision mismatch")
         (root / "result.json").write_text(json.dumps(state, indent=2) + "\n")
         # Seal the small receipt on the completed Job before the Pod can be retired.
-        if RESULT not in job["metadata"]["annotations"]:
+        if job is not None and RESULT not in job["metadata"]["annotations"]:
             cluster.annotate(job, RESULT, canonical({"node": state["node"], "receipt": rec}))
         root.rename(dest)
     return state

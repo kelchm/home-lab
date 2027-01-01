@@ -28,6 +28,7 @@ jobs:
       # default to true on main so the latest commit is validated as a whole.
       bootstrap_changed: ${{ steps.changed-files.outputs.bootstrap_any_changed || 'true' }}
       compute_queue_changed: ${{ steps.changed-files.outputs.compute_queue_any_changed || 'true' }}
+      compute_controller_changed: ${{ steps.changed-files.outputs.compute_controller_any_changed || 'true' }}
       inference_drill_changed: ${{ steps.changed-files.outputs.inference_drill_any_changed || 'true' }}
       docs_changed: ${{ steps.changed-files.outputs.docs_any_changed || 'true' }}
       hosts_changed: ${{ steps.changed-files.outputs.hosts_any_changed || 'true' }}
@@ -68,6 +69,22 @@ jobs:
               - 'kubernetes/apps/build/compute-queue/**'
               - 'tools/compute/queue_policy.py'
               - 'tools/compute/labrun/**'
+            compute_controller:
+              - '.github/workflows/repository-validation.yaml'
+              - '.mise.toml'
+              - 'kubernetes/apps/kube-system/kueue/**'
+              - 'kubernetes/apps/cert-manager/cert-manager/app/ocirepository.yaml'
+              - 'kubernetes/apps/build/compute-queue/**'
+              - 'kubernetes/apps/build/spark-builder/app/statefulset.yaml'
+              - 'sparks/inference/k8s/glm53-native-tp2.yaml'
+              - 'tools/compute/controller/**'
+              - 'tools/compute/controller_*.py'
+              - 'tools/compute/drill.py'
+              - 'tools/compute/examples/**'
+              - 'tools/compute/lab'
+              - 'tools/compute/labrun/**'
+              - 'tools/compute/queue_*.py'
+              - 'tools/compute/worker/**'
             inference_drill:
               - '.github/workflows/repository-validation.yaml'
               - '.mise.toml'
@@ -666,6 +683,32 @@ jobs:
         if: needs.pre-job.outputs.hosts_changed != 'true'
         run: echo "Host monitoring validation is not required."
 
+  compute-controller:
+    name: Compute Controller Rehearsal
+    needs: pre-job
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - name: Checkout
+        if: needs.pre-job.outputs.compute_controller_changed == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install local cluster tools
+        if: needs.pre-job.outputs.compute_controller_changed == 'true'
+        uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          install_args: "aqua:helm/helm aqua:mikefarah/yq aqua:kubernetes-sigs/kustomize aqua:kubernetes/kubernetes/kubectl aqua:kubernetes-sigs/kind@0.33.0"
+
+      - name: Rehearse recovery with Kueue and a synthetic GPU slot in kind
+        if: needs.pre-job.outputs.compute_controller_changed == 'true'
+        run: mise x aqua:kubernetes-sigs/kind@0.33.0 -- python3 -u tools/compute/controller_drill.py
+
+      - name: No controller changes
+        if: needs.pre-job.outputs.compute_controller_changed != 'true'
+        run: echo "Controller rehearsal is not required."
+
   scripts:
     name: Shell Validation
     needs: pre-job
@@ -947,6 +990,7 @@ jobs:
       - sops
       - synology
       - hosts
+      - compute-controller
       - scripts
       - skills
       - network
