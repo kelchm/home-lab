@@ -34,17 +34,17 @@ def condition(obj, name, status="True"):
                  if c["type"] == name and c["status"] == status), None)
 
 
-def receipt(raw, req, job_uid, attempt=None):
+def receipt(raw, req, job_uid, attempt=None, *, expected_files=FILES):
     """Validate the exact file allowlist before using a receipt to locate host files."""
     try:
         rec = json.loads(raw)
         uid = rec["attempt"]
         files = rec["files"]
         valid = (isinstance(files, dict) and set(rec) == {"job", "attempt", "request", "files"}
-                 and rec["job"] == job_uid
+                 and rec["job"] == job_uid and str(uuid.UUID(job_uid)) == job_uid
                  and str(uuid.UUID(uid)) == uid and (attempt is None or attempt == uid)
                  and rec["request"] == req.fingerprint
-                 and set(files) == set(FILES) and all(SHA.fullmatch(files[f]) for f in FILES))
+                 and set(files) == set(expected_files) and all(SHA.fullmatch(files[f]) for f in expected_files))
     except (ValueError, KeyError, TypeError, AttributeError):
         valid = False
     if not valid:

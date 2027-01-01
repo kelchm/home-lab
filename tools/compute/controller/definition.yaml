@@ -1,0 +1,178 @@
+---
+# Alpha, namespaced, and deliberately outside the Flux tree.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: labruns.compute.home.kelch.io
+spec:
+  group: compute.home.kelch.io
+  scope: Namespaced
+  names:
+    kind: LabRun
+    plural: labruns
+    singular: labrun
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - {name: Project, type: string, jsonPath: .spec.request.project}
+        - {name: Owner, type: string, jsonPath: .spec.request.owner}
+        - {name: Intent, type: string, jsonPath: .spec.intent}
+        - {name: Stage, type: string, jsonPath: .status.stage}
+        - {name: Phase, type: string, jsonPath: .status.phase}
+        - {name: Worker, type: string, jsonPath: .status.node}
+        - {name: Deadline, type: string, jsonPath: .spec.request.expiresAt}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: self.metadata.name == self.spec.request.id
+              message: The run name must match the client ID
+            - rule: "!has(oldSelf.status) || !has(oldSelf.status.completedAt) || self.spec == oldSelf.spec"
+              message: A terminal run cannot be changed
+            - rule: "!has(oldSelf.status) || !has(oldSelf.status.podUID) || self.spec.priority == oldSelf.spec.priority"
+              message: Only a waiting stage can change priority
+          properties:
+            spec:
+              type: object
+              required: [request, profile, goal, dependsOn, submittedBy, actor, intent, priority]
+              x-kubernetes-validations:
+                - rule: self.request == oldSelf.request && self.profile == oldSelf.profile && self.goal == oldSelf.goal && self.dependsOn == oldSelf.dependsOn && self.submittedBy == oldSelf.submittedBy
+                  message: Submit a new ID to change the request, profile, goal or dependencies
+                - rule: oldSelf.intent != 'Cancel' || self.intent == 'Cancel'
+                  message: Cancellation is irreversible
+                - rule: "(self.request.recipe == 'fixture') == (self.profile == 'fixture-v1')"
+                  message: Recipe and resource profile do not match
+                - rule: self.dependsOn.all(d, d.name != self.request.id)
+                  message: A run cannot depend on itself
+              properties:
+                request:
+                  type: object
+                  required: [apiVersion, id, owner, project, reason, recipe, revision, expiresAt, priority]
+                  properties:
+                    apiVersion: {type: string, enum: [compute.home.kelch.io/v1alpha1]}
+                    id: &name
+                      type: string
+                      maxLength: 40
+                      pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+                    owner: *name
+                    project: *name
+                    reason:
+                      type: string
+                      minLength: 1
+                      maxLength: 120
+                      # Match printable letters, marks, numbers, punctuation,
+                      # symbols and the ordinary space accepted by the CLI.
+                      pattern: '^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$'
+                      x-kubernetes-validations:
+                        - rule: self.trim().size() > 0
+                          message: Provide a nonblank reason
+                    recipe: {type: string, enum: [fixture, tensorfold-smoke]}
+                    revision: {type: string, pattern: '^[0-9a-f]{40}$', maxLength: 40}
+                    expiresAt: &instant
+                      type: string
+                      format: date-time
+                      pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+                    priority: &priority
+                      type: string
+                      enum: [background, normal, interactive]
+                goal: {type: string, enum: [Build, Check]}
+                profile: {type: string, enum: [fixture-v1, spark1-v1]}
+                dependsOn:
+                  type: array
+                  maxItems: 8
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [name]
+                  items:
+                    type: object
+                    required: [name, uid]
+                    properties:
+                      name: *name
+                      uid: &uid
+                        type: string
+                        maxLength: 36
+                        pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
+                submittedBy: &actor
+                  type: string
+                  minLength: 1
+                  maxLength: 253
+                actor: *actor
+                intent: {type: string, enum: [Run, Hold, Cancel]}
+                priority: *priority
+            status:
+              type: object
+              properties:
+                phase: &phase
+                  type: string
+                  enum: [pending, waiting, queued, starting, building, testing, holding, held, canceling, stopping, canceled, expired, failed, unverified, succeeded]
+                stopAs: {type: string, enum: [held, canceled, expired, failed, unverified]}
+                stage: &stage
+                  type: string
+                  enum: [build, check]
+                reason: {type: string, maxLength: 180}
+                observedGeneration: {type: integer, format: int64}
+                node: {type: string}
+                nodeUID: *uid
+                jobUID: *uid
+                podUID: *uid
+                startedAt: *instant
+                completedAt: *instant
+                plan: &digest
+                  type: string
+                  pattern: '^[0-9a-f]{64}$'
+                artifact: &receipt
+                  type: object
+                  required: [job, attempt, request, files]
+                  properties:
+                    job: *uid
+                    attempt: *uid
+                    request: *digest
+                    files:
+                      type: object
+                      maxProperties: 4
+                      additionalProperties: *digest
+                result: *receipt
+                history:
+                  type: array
+                  maxItems: 32
+                  items:
+                    type: object
+                    properties:
+                      at: *instant
+                      generation: {type: integer, format: int64}
+                      actor: *actor
+                      priority: *priority
+                      intent: {type: string}
+                      stage: *stage
+                      phase: *phase
+                      reason: {type: string}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: labrun-actor.compute.home.kelch.io
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [compute.home.kelch.io]
+        apiVersions: [v1alpha1]
+        operations: [CREATE, UPDATE]
+        resources: [labruns]
+  validations:
+    - expression: (oldObject != null && object.spec == oldObject.spec) || object.spec.actor == request.userInfo.username
+      message: Set actor to the authenticated Kubernetes username
+    - expression: oldObject != null || (object.spec.submittedBy == request.userInfo.username && object.spec.priority == object.spec.request.priority)
+      message: Initial submitter and priority must match
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: labrun-actor.compute.home.kelch.io
+spec:
+  policyName: labrun-actor.compute.home.kelch.io
+  validationActions: [Deny]

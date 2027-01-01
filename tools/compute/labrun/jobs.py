@@ -52,12 +52,17 @@ def output_root(req):
     return OUTPUT if req.recipe == CUDA else LOCAL_OUTPUT
 
 
-def render(req, queued=False):
+def images(hardware):
+    builder = pinned_image(BUILDER, '.spec.template.spec.containers[] | select(.name == "buildkit") | .image')
+    runtime = pinned_image(RUNTIME, 'select(.kind == "LeaderWorkerSet") | .spec.leaderWorkerTemplate.leaderTemplate.spec.containers[0].image') if hardware else PYTHON
+    return builder, runtime
+
+
+def render(req, queued=False, *, pins=None):
     gpu = req.recipe == CUDA
     if not queued and req.priority != "normal":
         raise Error("priority requires the queue")
-    builder = pinned_image(BUILDER, '.spec.template.spec.containers[] | select(.name == "buildkit") | .image')
-    runtime = pinned_image(RUNTIME, 'select(.kind == "LeaderWorkerSet") | .spec.leaderWorkerTemplate.leaderTemplate.spec.containers[0].image') if gpu else PYTHON
+    builder, runtime = pins or images(gpu)
     build_env, flags = tensorfold(req.revision) if gpu else ({}, [])
     path = output_root(req)
     labels = {ID: req.id, PREFIX + "recipe": req.recipe}

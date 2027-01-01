@@ -13,7 +13,8 @@ REQUEST = PREFIX + "request"
 RESULT = PREFIX + "result"
 FIXTURE = "fixture"
 CUDA = "tensorfold-smoke"
-FILES = ("BUILD-INFO", "tf-cuda-test", "build.log", "smoke.log")
+BUILD_FILES = ("BUILD-INFO", "tf-cuda-test", "build.log")
+FILES = (*BUILD_FILES, "smoke.log")
 SHA = re.compile(r"[0-9a-f]{64}")
 
 
