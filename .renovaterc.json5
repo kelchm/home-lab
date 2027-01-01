@@ -156,6 +156,19 @@
       enabled: false,
     },
     {
+      // Inker 0.8.0 added ImageAccessGuard on /api/plugins/instances/:id/render,
+      // which broke Visionect's (pnp13-display-3) unauthenticated e-paper fetch,
+      // and re-encrypted stored secrets on first boot. Keep the trial locked to
+      // 0.7.0 until the Visionect home-eink renderer moves off Inker or the
+      // trial retires (#1219). Full lock record: docs/runbooks/trmnl-trials.md.
+      description: "Inker: freeze at 0.7.0 while Visionect fetches unauthenticated renders",
+      matchManagers: ["flux"],
+      matchDatasources: ["docker"],
+      matchFileNames: ["kubernetes/apps/trmnl-trials/app/inker.yaml"],
+      matchPackageNames: ["docker.io/wojooo/inker"],
+      enabled: false,
+    },
+    {
       // VSS 7.6.5 is a frozen vendor binary; its Redis client is not
       // inspectable. Valkey 7.2 reports redis_version 7.2.4, which that client
       // already supports. Patches still flow; 8.x and 9.x do not.
