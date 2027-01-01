@@ -22,6 +22,7 @@ spec:
               tag: latest@sha256:ff6b75ad12bda3236cb7db672b5e3400ed0f53a28f528b0b61c466b1ef4027f2
             env:
               TZ: America/New_York
+              ALLOWED_HOSTS: inker.home.kelch.io
               CORS_ORIGINS: https://inker.home.kelch.io
               DEFAULT_TIMEZONE: America/New_York
             envFrom:
