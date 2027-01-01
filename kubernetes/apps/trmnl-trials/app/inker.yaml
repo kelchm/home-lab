@@ -17,12 +17,15 @@ spec:
           secret.reloader.stakater.com/reload: inker-trial
         containers:
           app:
+            # Pinned to Inker 0.7.0 (locked in .renovaterc.json5): 0.8.0 added
+            # ImageAccessGuard on /api/plugins/instances/:id/render, breaking
+            # Visionect's unauthenticated e-paper dashboard fetch. See
+            # docs/runbooks/trmnl-trials.md#e-paper-overview.
             image:
               repository: docker.io/wojooo/inker
-              tag: latest@sha256:ff6b75ad12bda3236cb7db672b5e3400ed0f53a28f528b0b61c466b1ef4027f2
+              tag: latest@sha256:773783344a53db5b670e706253f263a877dc9cb70d904fb6093d9999b6d0bc8e
             env:
               TZ: America/New_York
-              ALLOWED_HOSTS: inker.home.kelch.io
               CORS_ORIGINS: https://inker.home.kelch.io
               DEFAULT_TIMEZONE: America/New_York
             envFrom:
