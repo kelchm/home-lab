@@ -60,6 +60,10 @@ class AgentGatewayCheckTests(unittest.TestCase):
         self.assertEqual(scenario.dispatch(MOD.CHAT, "m", 8001, False)[0], "healthy")
         self.assertEqual(len(scenario.calls), 2)
 
+    def test_has_key_detects_nested_retry_policies(self):
+        self.assertFalse(MOD.has_key({"llm": {"policies": {"apiKey": {}}, "models": [{"name": "a"}]}}, "retry"))
+        self.assertTrue(MOD.has_key({"llm": {"models": [{"name": "a", "policies": {"retry": {"attempts": 1}}}]}}, "retry"))
+
 
 if __name__ == "__main__":
     unittest.main()
