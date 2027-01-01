@@ -25,7 +25,7 @@
   "title": "Sparks / GPU and host health",
   "description": "GPU, heat, memory and interconnect health for the Spark machines, so a slow or failing model can be traced to its cause. Shared CPU/GPU memory usage is host memory usage, not GPU allocation.",
   "editable": false,
-  "version": 3,
+  "version": 4,
   "refresh": "30s",
   "time": {
     "from": "now-1h",
@@ -36,6 +36,14 @@
     "hardware"
   ],
   "links": [
+    {
+      "title": "Sparks / Shared compute",
+      "type": "link",
+      "url": "/d/compute-workers",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false
+    },
     {
       "title": "AI / Inference serving",
       "type": "link",
