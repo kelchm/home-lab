@@ -43,3 +43,23 @@ footer {margin-top: 16px; padding: 10px 0; border-top: 1px solid var(--line)}
   td:not(:first-child)::before {display: block; content: attr(data-label); color: var(--subtle); font-size: 11px; margin-bottom: 2px}
   td small {margin: 0}
 }
+.runhead, .run summary {display: grid; grid-template-columns: 1.1fr .75fr 1.25fr 1.2fr 1fr; gap: 10px; padding: 10px 0 10px 18px}
+.runhead {font-size: 12px; color: var(--subtle); border-bottom: 1px solid var(--line)}
+.run {border-bottom: 1px solid var(--line); font-size: 13px}
+.run summary {position: relative; color: var(--ink); list-style: none}
+.run summary::-webkit-details-marker {display: none}
+.run summary::before {content: "›"; position: absolute; top: 6px; left: 3px; font-size: 18px; color: var(--subtle)}
+.run[open] summary::before {transform: rotate(90deg)}
+.run[open] {padding-bottom: 12px}
+.run > small, .run ol {margin: 2px 0 0 18px}
+.run ol {padding: 8px 0 0; list-style: none}
+.run li {display: grid; grid-template-columns: minmax(110px, 172px) 1fr; padding: 5px 0; gap: 10px}
+.run time {color: var(--subtle); font-size: 12px}
+@media (max-width: 600px) {
+  .runhead {display: none}
+  .run summary {grid-template-columns: 1fr 1fr}
+  .run summary span:nth-child(2)::before {content: "Owner · "; color: var(--subtle)}
+  .run summary span:nth-child(5) {grid-column: 1 / -1; color: var(--subtle); font-size: 12px}
+  .run summary span:nth-child(5)::before {content: "Expires · "}
+  .run li {grid-template-columns: 110px 1fr}
+}

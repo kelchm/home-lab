@@ -96,14 +96,24 @@ def occupant_row(w, p):
 
 
 def run_row(run):
-    details = "single Job"
+    details = "Single Job"
     if "intent" in run:
-        details = f'{run["stage"] or "pending"} · {run["intent"]}'
+        details = {"build": "Build", "check": "Device check"}.get(run["stage"], "Waiting for controller")
         if run["observedGeneration"] != run["generation"]:
-            details += " · awaiting controller"
-    return [f'<b>{text(run["id"])}</b><small>{text(run["project"])} · {text(run["priority"])}</small>',
-            text(run["owner"]), badge(run["phase"]) + f'<small>{text(details)}</small><small>{text(run["blocker"])}</small>',
-            text(run["node"]), stamp(run["expiresAt"])]
+            details = {"Hold": "Hold requested", "Cancel": "Cancel requested"}.get(run["intent"], "Awaiting controller")
+    phase = run["phase"]
+    tone = "ok" if phase == "succeeded" else "warn" if phase in ("unverified", "expired", "failed") else "plain"
+    cells = (f'<b>{text(run["id"])}</b><small>{text(run["project"])} · {text(run["priority"])}</small>',
+             text(run["owner"]), badge(phase, tone) + f'<small>{details}</small><small>{text(run["blocker"])}</small>',
+             text(run["node"]) if run["node"] else "Unassigned", stamp(run["expiresAt"]))
+    summary = "".join(f"<span>{v}</span>" for v in cells)
+    timeline = "".join(
+        f'<li><time>{stamp(h["at"])}</time><span>{text(h["stage"])} · <b>{text(h["phase"])}</b> '
+        f'· {text(h["priority"])}<small>{text(h["blocker"])}</small></span></li>'
+        for h in run.get("history", []))
+    return (f'<details class="run"><summary>{summary}</summary><small>UID · {text(run["uid"])}</small>'
+            f'<small>Submitted · {stamp(run["submittedAt"])}</small>'
+            + (f'<ol>{timeline}</ol>' if timeline else "") + "</details>")
 
 
 def evidence(window):
@@ -133,11 +143,13 @@ def render(data):
         pages.append(evidence(data["window"]))
     pages.append("<h2>Managed runs</h2>")
     if q := data.get("queue"):
-        pages.append(f'<p>Queue {text(q["queue"])} · Stop policy {text(q["stopPolicy"])} · '
+        policy = "Open" if q["stopPolicy"] == "None" else text(q["stopPolicy"])
+        pages.append(f'<p>Queue {text(q["queue"])} · {policy} · '
                      f'{text(q["pending"])} pending · {text(q["admitted"])} admitted</p>')
     if data["runs"]:
-        pages.append(table(("Run / project", "Owner", "Phase / blocker", "Worker", "Expires"),
-                           (run_row(r) for r in data["runs"])))
+        pages.append('<div class="runhead"><span>Run / project</span><span>Owner</span><span>Phase / blocker</span>'
+                     '<span>Worker</span><span>Expires</span></div>')
+        pages.extend(run_row(r) for r in data["runs"])
     else:
         pages.append("<p>No retained runs.</p>" if data["runsAvailable"] else "<p>Run status unavailable.</p>")
     pages.append("<h2>Occupants</h2>")

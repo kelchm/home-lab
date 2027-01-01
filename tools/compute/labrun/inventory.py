@@ -68,6 +68,10 @@ def resources(spec, key, field="requests"):
     return None if None in app else max(peak, sidecars + sum(app)) + overhead
 
 
+def blocker(reason):
+    return reason if re.fullmatch(r"[\w .;:-]{0,90}", reason) else "see run status"
+
+
 def public_run(run):
     # Exclude free-form request text and all artifacts. Status reasons are controlled by the pilot.
     req = run["request"]
@@ -76,8 +80,10 @@ def public_run(run):
     out.update({key: req[key] for key in ("id", "project", "owner", "recipe", "expiresAt")})
     if "intent" in run:
         out.update({k: run[k] for k in ("jobUID", "stage", "goal", "intent", "profile", "generation", "observedGeneration")})
-    reason = run.get("reason", "")
-    out["blocker"] = reason if re.fullmatch(r"[\w .;:-]{0,90}", reason) else "see run status"
+        fields = ("at", "stage", "phase", "generation", "priority", "intent")
+        out["history"] = [{**{k: h.get(k) for k in fields}, "blocker": blocker(h.get("reason", ""))}
+                          for h in run.get("history", [])]
+    out["blocker"] = blocker(run.get("reason", ""))
     return out
 
 

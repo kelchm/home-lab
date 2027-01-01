@@ -26,7 +26,8 @@ run_client collect sample --out "$RUN_DIR/result"
 | --- | --- |
 | `render REQUEST --actor USERNAME` | Print a run offline. The Kubernetes actor policy checks the username on submission. Online commands use `kubectl auth whoami`. |
 | `submit REQUEST [--hold] [--build-only] [--after ID]…` | Create or recover one run for the same authenticated submitter, immutable request, goal and named prerequisites. Up to eight dependencies are resolved to UIDs. A changed request under the same ID is rejected. Retry the same command after a lost response. A retry leaves current controls alone. |
-| `status ID`, `list` | Read the parent record, including stage, reason, observed generation, attempts, receipts and recent history. The controller can be down. Inventory and the HTML board omit the request reason and evidence. |
+| `status ID`, `list` | Read the parent record, including stage, reason, observed generation, attempts, receipts and recent history. The controller can be down. |
+| `inventory --html NEW_FILE` | Expand a row to inspect the UID, submission time, observed transitions and blockers. The snapshot omits free-form request reasons, authenticated identities, logs and receipts. |
 | `hold ID`, `resume ID` | A hold before authorization withdraws the queued child. An authorized stage can finish. The next stage waits. Resume preserves the input, cutoff and any accepted plan. |
 | `priority ID background\|normal\|interactive` | Change pending priority. Active attempts cannot be reprioritized. The original request priority stays immutable. |
 | `cancel ID` | Irreversible. Wait for `canceled` and verify actual exit and capacity before reusing a worker. |

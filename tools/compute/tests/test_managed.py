@@ -9,13 +9,46 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from labrun import BUILD_FILES, Error, Request
+from labrun.board import run_row
 from labrun.client import Runs
 from labrun.inventory import public_run
 from labrun.kube import Cluster
+from labrun.workflow import public_status
 from test_controller import make_run, uid
 
 
 class ClientTests(unittest.TestCase):
+    def test_history_projection_matches_status_without_free_text_or_credentials(self):
+        run = make_run()
+        run["spec"]["intent"] = "Hold"
+        run["status"] = {
+            "stage": "check",
+            "phase": "queued",
+            "observedGeneration": 0,
+            "history": [
+                {
+                    "actor": "private-identity",
+                    "generation": 1,
+                    "at": "2027-01-01T00:01:00Z",
+                    "stage": "build",
+                    "phase": "building",
+                    "priority": "normal",
+                    "intent": "Run",
+                    "reason": "<script>do not expose</script>",
+                }
+            ],
+        }
+
+        public = public_run(public_status(run))
+        markup = run_row(public)
+        self.assertIn("Hold requested", markup)
+        self.assertIn(run["metadata"]["uid"], markup)
+        self.assertIn("building", markup)
+        self.assertIn("2027-01-01 00:01:00 UTC", markup)
+        for private in ("private-identity", "do not expose", "omit this private note"):
+            self.assertNotIn(private, markup)
+            self.assertNotIn(private, str(public))
+
     def test_collection_before_first_observation_is_rejected(self):
         client = Runs(Mock())
         client.get = Mock(return_value=make_run())
