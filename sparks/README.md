@@ -40,21 +40,21 @@ Add `--build-host spark-nix` to the usual `nixos-rebuild` command; the SSH host 
 
 ### Limits
 
-Both containers share 24 GiB of memory and 14 CPUs' worth of time. A kernel build plus an ordinary Nix build fits. A kernel build plus a CUDA image build can go over, so run one heavy build at a time.
+Both containers share 24 GiB of memory and 14 CPUs' worth of time. A kernel build plus an ordinary Nix build fits. A kernel build plus a CUDA image build—or a CUDA image build near its peak alongside a Nix build—can go over, so run one heavy build at a time.
 
 Linking the TensorFold engine needs more memory mappings than the kernel's default limit of 65,530, so both Sparks set `vm.max_map_count` to 1,048,576 in [a shared Talos patch](../talos/patches/worker/machine-sysctls-build.yaml).
 
 | Build | Peak memory, not counting file cache |
 |---|---|
 | Talos kernel | 17–18 GiB for about a minute near the end, under 5 GiB otherwise |
-| CUDA image (`glm53-mia`, `TOOLS=1`) | Up to ~23 GiB during Zig linking (measured 23.1 GiB against the 24 GiB pod cap; lower `ZIG_JOBS` when headroom is tight) |
+| CUDA image (`glm53-mia`, `TOOLS=1`) | Up to ~23 GiB during Zig linking (measured 23.1 GiB against the 24 GiB pod cap; lower `ZIG_JOBS` in the `spark-inference` build when headroom is tight) |
 | One NixOS system | about 2 GiB |
 
 Going over the limit kills one whole container, not just the offending step. It restarts by itself with its cache intact, but the build has to be run again. `NodeOOMKillDetected` also fires, because it counts every OOM kill on a Spark.
 
 ### Caches
 
-Both caches are on spark-1's data disk and survive restarts. BuildKit keeps cache mounts and layers up to 60 days within its 150 GiB cap (overriding BuildKit's default 48-hour / 512 MB cache-mount prune rule), and a daily pass trims the Nix store to about 100 GB. To clear them by hand while nothing is building:
+Both caches are on spark-1's data disk and survive restarts. Nothing is pruned from BuildKit below 150 GiB; above it, entries unused for 60 days go first, then ordinary cache, then internal/shared records by age and use (replacing BuildKit's default 48-hour cache-mount prune rule). A daily pass trims the Nix store to about 100 GB. To clear them by hand while nothing is building:
 
 ```sh
 export KUBECONFIG=~/Development/Personal/home-lab/kubeconfig
