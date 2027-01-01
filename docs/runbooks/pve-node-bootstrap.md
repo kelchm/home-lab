@@ -182,4 +182,4 @@ A rebuilt node returning under an existing name must first be removed from the c
 - **PXE downloads but PVE is the wrong version:** stop. The pinned menu's stock PVE entry is `9.1-1`; repair or stage the reviewed local `9.2-1` entry before proceeding.
 - **No video after a hard failure:** verify the KVM channel and HDMI path, then use physical power. GLKVM cannot assert the host power button.
 
-For appliance deployment and recovery, use [devices/glkvm/README.md](../../devices/glkvm/README.md). For netboot.xyz deployment, assets, verification, and rollback, use [synology/netbootxyz/README.md](../../synology/netbootxyz/README.md).
+For appliance deployment and recovery, use the [compute rack console runbook](../../devices/kvm-compute-rack/README.md). For netboot.xyz deployment, assets, verification, and rollback, use [synology/netbootxyz/README.md](../../synology/netbootxyz/README.md).
