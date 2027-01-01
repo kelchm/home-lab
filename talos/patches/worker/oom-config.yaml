@@ -1,0 +1,20 @@
+# Talos userspace OOM ranking for DGX Spark GPU workers only (x86 control-plane
+# nodes keep the default).
+# - Default Talos OOMConfig exempts any pod with memory.max set, which causes
+#   node-exporter, Cilium, or an uncapped GLM pod to be killed ahead of a
+#   bounded builder or experiment.
+# - Any pod with memory.max >= 64 GiB (reserved for the resident large model
+#   once GLM carries a memory limit) is never selected (score 0.0).
+# - Pods using under 512 MiB (node-exporter, Cilium, device plugins) are skipped
+#   because killing them reclaims negligible memory while destabilizing the node.
+# - Remaining pods remain killable even when memory.max is set, weighted by QoS
+#   class (BestEffort 4x, Burstable 1x, Guaranteed 0.5x) and current usage.
+apiVersion: v1alpha1
+kind: OOMConfig
+cgroupRankingExpression: |-
+  memory_max.orValue(0u) >= 68719476736u ? 0.0 :
+  memory_current.orValue(0u) < 536870912u ? 0.0 :
+  {Besteffort: 4.0, Burstable: 1.0, Guaranteed: 0.5, Podruntime: 0.0, System: 0.0}[class] *
+    double(memory_current.orValue(0u))
+strictCgroupClassOrdering: false
+sampleInterval: 250ms
