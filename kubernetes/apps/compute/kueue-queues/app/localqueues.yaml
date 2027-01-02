@@ -1,0 +1,24 @@
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: default
+  namespace: compute
+spec:
+  clusterQueue: core-general
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: spark
+  namespace: compute
+spec:
+  clusterQueue: spark-residual
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: spark-exclusive
+  namespace: compute
+spec:
+  clusterQueue: spark-exclusive

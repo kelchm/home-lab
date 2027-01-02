@@ -1,0 +1,135 @@
+---
+# General x86_64 batch and CI dispatch across k8s-prod-1..3.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: core-general
+spec:
+  namespaceSelector:
+    matchLabels:
+      kueue.x-k8s.io/managed: "true"
+  queueingStrategy: BestEffortFIFO
+  preemption:
+    withinClusterQueue: LowerPriority
+  resourceGroups:
+    - coveredResources: ["cpu", "memory", "ephemeral-storage"]
+      flavors:
+        - name: core-x86
+          resources:
+            - name: cpu
+              nominalQuota: "10"
+            - name: memory
+              nominalQuota: "48Gi"
+            - name: ephemeral-storage
+              nominalQuota: "100Gi"
+---
+# Conservative residual Spark headroom beside always-on 2-Spark GLM (~78-84 GiB
+# per 112 GiB allocatable Spark). Sizing each Spark flavor to 28 GiB strictly
+# serializes heavy jobs (e.g. a 28 GiB Atlas run vs a 24 GiB BuildKit job) so
+# they cannot co-schedule onto one Spark and trip spark-memguard or NVIDIA #1358.
+# borrowingLimit: "0" prevents spark-residual from borrowing spark-exclusive's
+# 96 GiB nominal quota within the sparks cohort while GLM is live.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: spark-residual
+spec:
+  namespaceSelector:
+    matchLabels:
+      kueue.x-k8s.io/managed: "true"
+  cohortName: sparks
+  queueingStrategy: BestEffortFIFO
+  preemption:
+    withinClusterQueue: LowerPriority
+    reclaimWithinCohort: Any
+  resourceGroups:
+    - coveredResources: ["cpu", "memory", "nvidia.com/gpu", "ephemeral-storage"]
+      flavors:
+        - name: spark-1
+          resources:
+            - name: cpu
+              nominalQuota: "16"
+              borrowingLimit: "0"
+            - name: memory
+              nominalQuota: "28Gi"
+              borrowingLimit: "0"
+            - name: nvidia.com/gpu
+              nominalQuota: "1"
+              borrowingLimit: "0"
+            - name: ephemeral-storage
+              nominalQuota: "120Gi"
+              borrowingLimit: "0"
+        - name: spark-2
+          resources:
+            - name: cpu
+              nominalQuota: "16"
+              borrowingLimit: "0"
+            - name: memory
+              nominalQuota: "28Gi"
+              borrowingLimit: "0"
+            - name: nvidia.com/gpu
+              nominalQuota: "1"
+              borrowingLimit: "0"
+            - name: ephemeral-storage
+              nominalQuota: "120Gi"
+              borrowingLimit: "0"
+---
+# Exclusive Spark capacity (up to 96 GiB / 18 CPU / 1 GPU / 200 GiB per Spark,
+# 2 GPUs aggregate across spark-1 + spark-2). Held via stopPolicy: Hold until
+# Phase 3 attaches the ComputeReservation AdmissionCheck to park/fence 2-Spark
+# GLM before admitting exclusive workloads. lendingLimit: "0" and
+# borrowingLimit: "0" prevent double-counting the same physical Spark RAM
+# between spark-residual and spark-exclusive.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: spark-exclusive
+spec:
+  namespaceSelector:
+    matchLabels:
+      kueue.x-k8s.io/managed: "true"
+  cohortName: sparks
+  stopPolicy: Hold
+  queueingStrategy: BestEffortFIFO
+  preemption:
+    withinClusterQueue: LowerPriority
+    reclaimWithinCohort: Any
+  resourceGroups:
+    - coveredResources: ["cpu", "memory", "nvidia.com/gpu", "ephemeral-storage"]
+      flavors:
+        - name: spark-1
+          resources:
+            - name: cpu
+              nominalQuota: "18"
+              borrowingLimit: "0"
+              lendingLimit: "0"
+            - name: memory
+              nominalQuota: "96Gi"
+              borrowingLimit: "0"
+              lendingLimit: "0"
+            - name: nvidia.com/gpu
+              nominalQuota: "1"
+              borrowingLimit: "0"
+              lendingLimit: "0"
+            - name: ephemeral-storage
+              nominalQuota: "200Gi"
+              borrowingLimit: "0"
+              lendingLimit: "0"
+        - name: spark-2
+          resources:
+            - name: cpu
+              nominalQuota: "18"
+              borrowingLimit: "0"
+              lendingLimit: "0"
+            - name: memory
+              nominalQuota: "96Gi"
+              borrowingLimit: "0"
+              lendingLimit: "0"
+            - name: nvidia.com/gpu
+              nominalQuota: "1"
+              borrowingLimit: "0"
+              lendingLimit: "0"
+            - name: ephemeral-storage
+              nominalQuota: "200Gi"
+              borrowingLimit: "0"
+              lendingLimit: "0"

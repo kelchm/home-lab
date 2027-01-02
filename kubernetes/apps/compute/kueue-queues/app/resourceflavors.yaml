@@ -1,0 +1,39 @@
+---
+# General x86_64 homelab pool (k8s-prod-1..3).
+# Prerequisite: apply PR #2189 Talos node-labels-core.yaml so k8s-prod-1..3
+# carry lab.kelch.io/pool=core before unsuspending compute-kueue-queues.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: core-x86
+spec:
+  nodeLabels:
+    lab.kelch.io/pool: core
+---
+# Separate per-Spark ResourceFlavors eliminate 2-node aggregate memory
+# fragmentation (preventing a single pod larger than one Spark's free RAM from
+# admitting against combined 2-node quota). Setting tolerations here lets Kueue
+# auto-inject the nvidia.com/gpu:NoSchedule toleration onto admitted Spark jobs.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: spark-1
+spec:
+  nodeLabels:
+    kubernetes.io/hostname: k8s-prod-spark-1
+  tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: spark-2
+spec:
+  nodeLabels:
+    kubernetes.io/hostname: k8s-prod-spark-2
+  tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule

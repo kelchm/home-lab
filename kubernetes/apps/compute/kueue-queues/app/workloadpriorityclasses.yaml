@@ -1,0 +1,24 @@
+---
+# Kueue WorkloadPriorityClasses aligned 1:1 with the cluster pod PriorityClass
+# ladder in kubernetes/apps/kube-system/priority-classes/app/priorityclasses.yaml
+# (#2188) so queue ordering and preemption match pod scheduling tiers.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata:
+  name: compute-interactive
+value: 50000
+description: Interactive builds, compiles (Atlas), dev shells, and short GPU experiments.
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata:
+  name: workload-default
+value: 0
+description: Default Kueue workload priority aligned with the cluster-wide workload-default PriorityClass.
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata:
+  name: compute-batch
+value: -100
+description: Opportunistic CI runners and background batch backfill preemptible by interactive workloads.
