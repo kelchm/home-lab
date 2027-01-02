@@ -1,0 +1,12 @@
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: home-lab-private
+spec:
+  interval: 1h
+  ref:
+    branch: main
+  secretRef:
+    name: home-lab-private-deploy-key
+  url: ssh://git@github.com/kelchm/home-lab-private.git
