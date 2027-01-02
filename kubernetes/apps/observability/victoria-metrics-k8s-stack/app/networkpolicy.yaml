@@ -50,6 +50,9 @@ spec:
             # reloader (PodMonitor)
             - port: "9090"
               protocol: TCP
+            # spark-memguard (PodMonitor)
+            - port: "9464"
+              protocol: TCP
             # snapshot-controller
             - port: "8080"
               protocol: TCP

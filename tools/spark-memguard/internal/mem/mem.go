@@ -182,7 +182,8 @@ func ParseZoneinfoParkedBytes(r io.Reader, pageSize uint64) (uint64, error) {
 
 	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
-		trimmed := strings.TrimSpace(scanner.Text())
+		rawLine := scanner.Text()
+		trimmed := strings.TrimSpace(rawLine)
 		if trimmed == "" {
 			continue
 		}
@@ -207,11 +208,24 @@ func ParseZoneinfoParkedBytes(r io.Reader, pageSize uint64) (uint64, error) {
 		case strings.HasPrefix(trimmed, "cpu:"),
 			strings.HasPrefix(trimmed, "high:"),
 			strings.HasPrefix(trimmed, "batch:"),
+			strings.HasPrefix(trimmed, "high_min:"),
+			strings.HasPrefix(trimmed, "high_max:"),
+			strings.HasPrefix(trimmed, "vm stats threshold:"),
 			strings.HasPrefix(trimmed, "vm stats"):
-			// Stay within pagesets block.
-		default:
-			// Next zone section or next Node header.
+			// Stay within pagesets block across Linux 6.x per-CPU fields.
+		case strings.HasPrefix(trimmed, "Node "),
+			strings.HasPrefix(trimmed, "node_unreclaimable"),
+			strings.HasPrefix(trimmed, "node_unmapped"),
+			strings.HasPrefix(trimmed, "all_unreclaimable"),
+			strings.HasPrefix(trimmed, "start_pfn"):
+			// Explicit end of pagesets block or start of next zone/node.
 			inPagesets = false
+		default:
+			// Stay inside pagesets for deeply indented (4+ spaces) per-CPU keys
+			// introduced by newer kernels, and exit on any top-level zone header.
+			if !strings.HasPrefix(rawLine, "    ") {
+				inPagesets = false
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {

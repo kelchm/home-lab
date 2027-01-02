@@ -12,6 +12,7 @@ type PodInfo struct {
 	UID                string
 	Name               string
 	Namespace          string
+	Labels             map[string]string
 	PriorityClassName  string
 	Priority           int32
 	CreationTimestamp  time.Time

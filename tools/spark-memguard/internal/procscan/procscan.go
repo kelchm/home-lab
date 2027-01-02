@@ -3,12 +3,29 @@ package procscan
 import (
 	"bufio"
 	"bytes"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
+)
+
+const (
+	// MaxPauseRSSBytes is the maximum resident set size for a genuine pause
+	// sandbox or containerd shim process (32 MiB). A workload that renames its
+	// argv[0]/comm to "pause" while holding real RAM cannot spoof exemption.
+	MaxPauseRSSBytes uint64 = 32 << 20
+)
+
+var (
+	// ErrPIDCgroupMismatch indicates the PID no longer belongs to the expected pod UID.
+	ErrPIDCgroupMismatch = errors.New("pid cgroup pod UID mismatch")
+	// ErrPIDIsPauseSandbox indicates the PID is a pause sandbox or containerd shim.
+	ErrPIDIsPauseSandbox = errors.New("pid is a pause sandbox or shim")
 )
 
 // PodProcessState aggregates process, GPU-holder, and cgroup WorkingSet data
@@ -55,8 +72,18 @@ func NewScanner(procRoot, cgroupRoot string, selfPID int) *Scanner {
 	}
 }
 
+// ReadKubepodsWorkingSet reads only the top-level kubepods cgroup WorkingSet
+// (2 files, no /proc walk) so idle ticks keep the rolling baseline cheap.
+func (s *Scanner) ReadKubepodsWorkingSet() (uint64, error) {
+	if s.CgroupRoot == "" {
+		return 0, os.ErrNotExist
+	}
+	ws, _, _, err := ReadCgroupWorkingSet(s.CgroupRoot)
+	return ws, err
+}
+
 // Scan reads /proc/<pid>/cgroup, /proc/<pid>/cmdline, /proc/<pid>/comm,
-// /proc/<pid>/fd, and pod cgroup memory.current + memory.stat files.
+// /proc/<pid>/status, /proc/<pid>/fd, and pod cgroup memory.current + memory.stat files.
 func (s *Scanner) Scan() ScanResult {
 	res := ScanResult{
 		Pods: make(map[string]*PodProcessState),
@@ -153,21 +180,121 @@ func (s *Scanner) scanProc(res *ScanResult) {
 			continue
 		}
 
+		// Require comm, cmdline, and status reads to succeed without error;
+		// skipping on ambiguous read errors prevents misclassifying a pause
+		// sandbox or exiting process as a killable workload container.
+		cmdline, err := os.ReadFile(filepath.Join(pidDir, "cmdline"))
+		if err != nil {
+			continue
+		}
+		commBytes, err := os.ReadFile(filepath.Join(pidDir, "comm"))
+		if err != nil {
+			continue
+		}
+		rssBytes, rssKnown, err := ReadProcessRSSBytes(filepath.Join(pidDir, "status"))
+		if err != nil {
+			continue
+		}
+
+		hasGPU := hasGPUFD(filepath.Join(pidDir, "fd"))
+		exeTarget, _ := os.Readlink(filepath.Join(pidDir, "exe"))
+
 		pod := s.ensurePod(res, uid)
-		cmdline, _ := os.ReadFile(filepath.Join(pidDir, "cmdline"))
-		commBytes, _ := os.ReadFile(filepath.Join(pidDir, "comm"))
-		if IsPauseProcess(cmdline, string(commBytes)) {
+		if IsPauseProcess(cmdline, string(commBytes), exeTarget, hasGPU, rssBytes, rssKnown) {
 			pod.PausePIDs = append(pod.PausePIDs, pid)
 			continue
 		}
 
 		pod.ContainerPIDs = append(pod.ContainerPIDs, pid)
 
-		if hasGPUFD(filepath.Join(pidDir, "fd")) {
+		if hasGPU {
 			pod.HasGPU = true
 			pod.GPUDevicePIDs = append(pod.GPUDevicePIDs, pid)
 		}
 	}
+}
+
+// VerifyPIDForSignal re-verifies that pid still belongs to expectedPodUID,
+// that its comm/cmdline/status files are readable without ambiguous errors,
+// and that it is not a pause sandbox or containerd shim. Callers on Linux
+// invoke this while holding an open pidfd to eliminate PID reuse races.
+func VerifyPIDForSignal(procRoot string, pid int, expectedPodUID string) error {
+	if procRoot == "" {
+		procRoot = "/proc"
+	}
+	pidDir := filepath.Join(procRoot, strconv.Itoa(pid))
+
+	cgroupBytes, err := os.ReadFile(filepath.Join(pidDir, "cgroup"))
+	if err != nil {
+		if isProcessGoneErr(err) {
+			return syscall.ESRCH
+		}
+		return fmt.Errorf("read cgroup for pid %d: %w", pid, err)
+	}
+	if expectedPodUID != "" {
+		uid, ok := ExtractPodUID(string(cgroupBytes))
+		if !ok || uid != expectedPodUID {
+			return fmt.Errorf("%w: pid %d has pod UID %q, want %q", ErrPIDCgroupMismatch, pid, uid, expectedPodUID)
+		}
+	}
+
+	cmdline, err := os.ReadFile(filepath.Join(pidDir, "cmdline"))
+	if err != nil {
+		if isProcessGoneErr(err) {
+			return syscall.ESRCH
+		}
+		return fmt.Errorf("read cmdline for pid %d: %w", pid, err)
+	}
+	commBytes, err := os.ReadFile(filepath.Join(pidDir, "comm"))
+	if err != nil {
+		if isProcessGoneErr(err) {
+			return syscall.ESRCH
+		}
+		return fmt.Errorf("read comm for pid %d: %w", pid, err)
+	}
+	rssBytes, rssKnown, err := ReadProcessRSSBytes(filepath.Join(pidDir, "status"))
+	if err != nil {
+		if isProcessGoneErr(err) {
+			return syscall.ESRCH
+		}
+		return fmt.Errorf("read status for pid %d: %w", pid, err)
+	}
+
+	hasGPU := hasGPUFD(filepath.Join(pidDir, "fd"))
+	exeTarget, _ := os.Readlink(filepath.Join(pidDir, "exe"))
+	if IsPauseProcess(cmdline, string(commBytes), exeTarget, hasGPU, rssBytes, rssKnown) {
+		return fmt.Errorf("%w: pid %d", ErrPIDIsPauseSandbox, pid)
+	}
+	return nil
+}
+
+func isProcessGoneErr(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+}
+
+// ReadProcessRSSBytes parses VmRSS from a /proc/<pid>/status file into bytes.
+func ReadProcessRSSBytes(statusPath string) (rssBytes uint64, known bool, err error) {
+	raw, err := os.ReadFile(statusPath)
+	if err != nil {
+		return 0, false, err
+	}
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "VmRSS:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			return 0, false, nil
+		}
+		kib, parseErr := strconv.ParseUint(fields[1], 10, 64)
+		if parseErr != nil {
+			return 0, false, nil
+		}
+		return kib * 1024, true, nil
+	}
+	return 0, false, nil
 }
 
 // ExtractPodUID parses /proc/<pid>/cgroup content and returns the normalized
@@ -224,22 +351,58 @@ func extractPodUIDFromSegment(seg string) (string, bool) {
 	return "", false
 }
 
-// IsPauseProcess identifies Kubernetes pod sandbox pause containers and
-// containerd shims so spark-memguard never signals them (avoiding orphaned shims).
-func IsPauseProcess(cmdline []byte, comm string) bool {
+// IsPauseProcess identifies genuine Kubernetes pod sandbox pause containers
+// and containerd shims while preventing rogue GPU/RAM workloads from exempting
+// themselves by spoofing argv[0] or comm.
+func IsPauseProcess(cmdline []byte, comm string, exeTarget string, hasGPU bool, rssBytes uint64, rssKnown bool) bool {
+	if hasGPU || !rssKnown || rssBytes >= MaxPauseRSSBytes {
+		return false
+	}
+
 	c := strings.TrimSpace(comm)
-	if c == "pause" || strings.HasPrefix(c, "containerd-shim") {
+	argv0 := extractArgv0(cmdline)
+	if argv0 == "" {
+		return false
+	}
+
+	exeBase := ""
+	if exeTarget != "" {
+		cleanExe := strings.TrimSuffix(strings.TrimSpace(exeTarget), " (deleted)")
+		exeBase = filepath.Base(cleanExe)
+	}
+
+	if c == "pause" {
+		if argv0 != "/pause" && !(strings.HasPrefix(argv0, "/") && filepath.Base(argv0) == "pause") {
+			return false
+		}
+		if exeBase != "" && exeBase != "pause" {
+			return false
+		}
 		return true
 	}
+
+	if strings.HasPrefix(c, "containerd-shim") {
+		if !strings.HasPrefix(filepath.Base(argv0), "containerd-shim") {
+			return false
+		}
+		if exeBase != "" && !strings.HasPrefix(exeBase, "containerd-shim") {
+			return false
+		}
+		return true
+	}
+
+	return false
+}
+
+func extractArgv0(cmdline []byte) string {
 	if len(cmdline) == 0 {
-		return false
+		return ""
 	}
 	argv0 := cmdline
 	if idx := bytes.IndexByte(cmdline, 0); idx >= 0 {
 		argv0 = cmdline[:idx]
 	}
-	base := filepath.Base(strings.TrimSpace(string(argv0)))
-	return base == "pause" || strings.HasPrefix(base, "containerd-shim")
+	return strings.TrimSpace(string(argv0))
 }
 
 // IsGPUDeviceTarget returns true if a /proc/<pid>/fd symlink target points to

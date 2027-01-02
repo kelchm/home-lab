@@ -31,6 +31,7 @@ type WatcherConfig struct {
 	CAFile       string
 	HTTPClient   *http.Client
 	WatchTimeout time.Duration
+	WatchGrace   time.Duration
 	Logger       *slog.Logger
 }
 
@@ -77,7 +78,8 @@ func NewInClusterWatcher(nodeName string, cache *Cache, logger *slog.Logger) (*W
 		TokenFile:    defaultTokenFile,
 		CAFile:       defaultCAFile,
 		HTTPClient:   &http.Client{Transport: transport},
-		WatchTimeout: 5 * time.Minute,
+		WatchTimeout: 300 * time.Second,
+		WatchGrace:   30 * time.Second,
 		Logger:       logger,
 	}, cache), nil
 }
@@ -89,7 +91,17 @@ func NewWatcher(cfg WatcherConfig, cache *Cache) *Watcher {
 		cfg.HTTPClient = &http.Client{}
 	}
 	if cfg.WatchTimeout <= 0 {
-		cfg.WatchTimeout = 5 * time.Minute
+		cfg.WatchTimeout = 300 * time.Second
+	}
+	if cfg.WatchGrace <= 0 {
+		grace := cfg.WatchTimeout / 4
+		if grace < 50*time.Millisecond {
+			grace = 50 * time.Millisecond
+		}
+		if grace > 30*time.Second {
+			grace = 30 * time.Second
+		}
+		cfg.WatchGrace = grace
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -175,8 +187,14 @@ func (w *Watcher) list(ctx context.Context) (string, error) {
 }
 
 func (w *Watcher) watch(ctx context.Context, resourceVersion string) error {
+	// Bound the entire watch stream (headers + response body reads) with a
+	// client-side deadline slightly beyond the server-side timeoutSeconds so
+	// silently blackholed or half-open TCP watches recycle cleanly.
+	watchCtx, cancel := context.WithTimeout(ctx, w.cfg.WatchTimeout+w.cfg.WatchGrace)
+	defer cancel()
+
 	endpoint := w.podsURL(true, resourceVersion)
-	req, err := w.newRequest(ctx, endpoint)
+	req, err := w.newRequest(watchCtx, endpoint)
 	if err != nil {
 		return err
 	}
@@ -186,6 +204,12 @@ func (w *Watcher) watch(ctx context.Context, resourceVersion string) error {
 		return err
 	}
 	defer resp.Body.Close()
+
+	// Ensure response body reads unblock promptly if watchCtx expires.
+	stopClose := context.AfterFunc(watchCtx, func() {
+		_ = resp.Body.Close()
+	})
+	defer stopClose()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
@@ -223,7 +247,16 @@ func (w *Watcher) watch(ctx context.Context, resourceVersion string) error {
 			return fmt.Errorf("watch error event received")
 		}
 	}
-	return scanner.Err()
+	if err := scanner.Err(); err != nil {
+		if watchCtx.Err() != nil && ctx.Err() == nil {
+			return fmt.Errorf("watch response body deadline exceeded: %w", watchCtx.Err())
+		}
+		return err
+	}
+	if watchCtx.Err() != nil && ctx.Err() == nil {
+		return fmt.Errorf("watch response body deadline exceeded: %w", watchCtx.Err())
+	}
+	return nil
 }
 
 func (w *Watcher) podsURL(watch bool, resourceVersion string) string {
@@ -238,7 +271,11 @@ func (w *Watcher) podsURL(watch bool, resourceVersion string) string {
 			q.Set("resourceVersion", resourceVersion)
 		}
 		q.Set("allowWatchBookmarks", "true")
-		q.Set("timeoutSeconds", fmt.Sprintf("%d", int(w.cfg.WatchTimeout.Seconds())))
+		timeoutSec := int(w.cfg.WatchTimeout.Seconds())
+		if timeoutSec < 1 {
+			timeoutSec = 1
+		}
+		q.Set("timeoutSeconds", fmt.Sprintf("%d", timeoutSec))
 	}
 	return base + "/api/v1/pods?" + q.Encode()
 }
@@ -287,10 +324,11 @@ type apiWatchEvent struct {
 
 type apiPod struct {
 	Metadata struct {
-		UID               string    `json:"uid"`
-		Name              string    `json:"name"`
-		Namespace         string    `json:"namespace"`
-		CreationTimestamp time.Time `json:"creationTimestamp"`
+		UID               string            `json:"uid"`
+		Name              string            `json:"name"`
+		Namespace         string            `json:"namespace"`
+		Labels            map[string]string `json:"labels"`
+		CreationTimestamp time.Time         `json:"creationTimestamp"`
 	} `json:"metadata"`
 	Spec struct {
 		PriorityClassName string `json:"priorityClassName"`
@@ -319,10 +357,18 @@ func (p apiPod) toPodInfo() PodInfo {
 			}
 		}
 	}
+	var labels map[string]string
+	if len(p.Metadata.Labels) > 0 {
+		labels = make(map[string]string, len(p.Metadata.Labels))
+		for k, v := range p.Metadata.Labels {
+			labels[k] = v
+		}
+	}
 	return PodInfo{
 		UID:                p.Metadata.UID,
 		Name:               p.Metadata.Name,
 		Namespace:          p.Metadata.Namespace,
+		Labels:             labels,
 		PriorityClassName:  p.Spec.PriorityClassName,
 		Priority:           prio,
 		CreationTimestamp:  p.Metadata.CreationTimestamp,
