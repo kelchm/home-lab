@@ -1,14 +1,20 @@
-# Disable transparent hugepages (512 MiB on 64K-page arm64 kernels) and restore
-# Linux's default vm.min_free_kbytes on the unified-memory DGX Spark workers.
-# With THP enabled (madvise), khugepaged holds vm.min_free_kbytes at 1441792
-# (1.38 GiB) and raises zone high/lowmem watermarks (~3.45 GiB/Spark out of
-# MemAvailable) even when zero AnonHugePages are allocated, shrinking
-# TensorFold's KV page pool and triggering futile 512 MiB kcompactd scans.
-# Both sysfs and sysctls are required: khugepaged re-raises min_free_kbytes
-# immediately whenever THP is enabled.
+# Disable transparent hugepages (512 MiB on 64K-page arm64 kernels), restore
+# Linux's default vm.min_free_kbytes, and disable proactive memory compaction
+# on the unified-memory DGX Spark workers.
+# - With THP enabled (madvise), khugepaged holds vm.min_free_kbytes at 1441792
+#   (1.38 GiB) and raises zone high/lowmem watermarks (~3.45 GiB/Spark out of
+#   MemAvailable) even when zero AnonHugePages are allocated, shrinking
+#   TensorFold's KV page pool and triggering futile 512 MiB kcompactd scans.
+#   Both sysfs and sysctls are required: khugepaged re-raises min_free_kbytes
+#   immediately whenever THP is enabled.
+# - Default vm.compaction_proactiveness=20 stalls GB10 unified-memory prefill
+#   up to 2x every ~35 s around the ~112 GiB UMA threshold (vllm#79460 /
+#   #79577); setting it to 0 eliminates those background compaction stalls
+#   while THP remains disabled.
 machine:
   sysfs:
     kernel.mm.transparent_hugepage.enabled: never
     kernel.mm.transparent_hugepage.defrag: never
   sysctls:
     vm.min_free_kbytes: "45381"
+    vm.compaction_proactiveness: "0"
