@@ -4,20 +4,12 @@ kind: Kustomization
 metadata:
   name: kueue
 spec:
-  # Staged suspended for safe rollout. Before flipping suspend to false:
-  # 1. Confirm cert-manager is Ready in cert-manager (required for webhook,
-  #    visibility, and metrics TLS certificates).
-  # 2. Confirm CI webhook isolation validation (scripts/ci/validate-kueue.sh)
-  #    passes so every non-kueue.x-k8s.io webhook carries
-  #    namespaceSelector.matchLabels["kueue.x-k8s.io/managed"] == "true".
-  #    Note: zero blast radius applies to admission webhooks; the chart also
-  #    registers the aggregated visibility.kueue.x-k8s.io APIService, which
-  #    should be watched (API discovery / namespace deletion latency) if Kueue
-  #    is ever scaled to 0 while unsuspended.
-  # 3. Flip suspend: false here first, wait for kueue-controller-manager and
-  #    the kueue.x-k8s.io/v1beta2 CRDs to report Ready, then unsuspend
-  #    compute/compute-kueue-queues and build-jobs/build-jobs-kueue-queues.
-  suspend: true
+  # Active with strict opt-in namespace isolation: every non-kueue.x-k8s.io
+  # admission webhook carries namespaceSelector.matchLabels["kueue.x-k8s.io/managed"] == "true"
+  # (validated by scripts/ci/validate-kueue.sh). Note: zero blast radius applies
+  # to admission webhooks; the chart also registers the aggregated
+  # visibility.kueue.x-k8s.io APIService, which should be watched (API discovery
+  # / namespace deletion latency) if Kueue is ever scaled to 0 while active.
   dependsOn:
     - name: cert-manager
       namespace: cert-manager

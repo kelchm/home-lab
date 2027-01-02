@@ -1,7 +1,6 @@
 ---
 # Unified-memory and PriorityClass-aware node guard for NVIDIA DGX Spark (GB10)
-# workers. Staged with --dry-run=true and ks.yaml suspend: true until the GHCR
-# image publishes, is digest-pinned, and completes its dry-run soak.
+# workers. Digest-pinned to 0.1.0 and active in --dry-run=true soak on Sparks.
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -38,8 +37,7 @@ spec:
           effect: NoSchedule
       containers:
         - name: spark-memguard
-          # Pin by digest after .github/workflows/spark-memguard-image.yaml publishes 0.1.0 from main.
-          image: ghcr.io/kelchm/home-lab/spark-memguard:0.1.0
+          image: ghcr.io/kelchm/home-lab/spark-memguard:0.1.0@sha256:3e4e23fdb550732970a2bce1bf5aaf73d7be37f0153b589af8a9a7a7142a30e2
           args:
             - --dry-run=true
             - --interval=250ms

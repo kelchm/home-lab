@@ -1,7 +1,7 @@
 ---
 # Phase 3 ComputeReservation controller + embedded pre-dispatch Transition Holder
-# / Refusal Responder. Staged with --dry-run=true and ks.yaml suspend: true until
-# the GHCR image publishes, is digest-pinned, and completes its dry-run soak.
+# / Refusal Responder. Digest-pinned to 0.1.0 and staged with --dry-run=true
+# and ks.yaml suspend: true until approved for Phase 3 dry-run soak.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -39,8 +39,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: compute-controller
-          # Pin by digest after .github/workflows/compute-controller-image.yaml publishes 0.1.0 from main.
-          image: ghcr.io/kelchm/home-lab/compute-controller:0.1.0
+          image: ghcr.io/kelchm/home-lab/compute-controller:0.1.0@sha256:5d2eb5cc46632ddc196b3b7df33130646dc1e39db0a0f9716ec48344a5d27fac
           args:
             - --dry-run=true
             - --namespace=compute

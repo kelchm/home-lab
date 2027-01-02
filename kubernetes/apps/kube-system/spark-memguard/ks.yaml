@@ -4,9 +4,8 @@ kind: Kustomization
 metadata:
   name: spark-memguard
 spec:
-  # Suspended until ghcr.io/kelchm/home-lab/spark-memguard:0.1.0 is published
-  # from main, pinned by digest in app/daemonset.yaml, and approved for dry-run soak.
-  suspend: true
+  # Active in --dry-run=true soak on DGX Spark workers with digest-pinned
+  # ghcr.io/kelchm/home-lab/spark-memguard:0.1.0.
   dependsOn:
     - name: prometheus-operator-crds
       namespace: observability

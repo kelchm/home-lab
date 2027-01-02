@@ -4,20 +4,11 @@ kind: Kustomization
 metadata:
   name: compute-kueue-queues
 spec:
-  # Staged suspended for safe rollout. Before flipping suspend to false:
-  # 1. Unsuspend kube-system/kueue and confirm its controller and
-  #    kueue.x-k8s.io/v1beta2 CRDs + webhooks are Ready.
-  # 2. Apply #2189 Talos capability labels (lab.kelch.io/pool: core) on
-  #    k8s-prod-1..3 via task talos:apply-node so the core-x86 ResourceFlavor
-  #    matches the x86 control-plane nodes.
-  # 3. Keep ClusterQueue/spark-exclusive at stopPolicy: Hold until Phase 3
-  #    attaches the ComputeReservation AdmissionCheck to park/fence GLM and
-  #    holds/drains spark-residual simultaneously before admitting 96 GiB
-  #    exclusive Spark workloads.
-  # 4. Once compute-kueue-queues is Ready, unsuspend
-  #    build-jobs/build-jobs-kueue-queues to expose LocalQueue/spark for
-  #    scale-to-zero BuildKit and spark-nix jobs.
-  suspend: true
+  # Active once kube-system/kueue reports Ready (enforced via dependsOn).
+  # Keep ClusterQueue/spark-exclusive at stopPolicy: Hold until Phase 3 attaches
+  # the ComputeReservation AdmissionCheck to park/fence GLM and holds/drains
+  # spark-residual simultaneously before admitting 96 GiB exclusive Spark
+  # workloads.
   dependsOn:
     - name: kueue
       namespace: kube-system

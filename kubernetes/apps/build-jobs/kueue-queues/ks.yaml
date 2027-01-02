@@ -4,10 +4,9 @@ kind: Kustomization
 metadata:
   name: build-jobs-kueue-queues
 spec:
-  # Staged suspended for safe rollout. Before flipping suspend to false:
-  # 1. Unsuspend kube-system/kueue and compute/compute-kueue-queues and confirm
-  #    ClusterQueue/spark-residual is Ready.
-  suspend: true
+  # Active once kube-system/kueue and compute/compute-kueue-queues report Ready
+  # (enforced via dependsOn), exposing LocalQueue/spark -> ClusterQueue/spark-residual
+  # for scale-to-zero BuildKit and spark-nix jobs.
   dependsOn:
     - name: kueue
       namespace: kube-system
