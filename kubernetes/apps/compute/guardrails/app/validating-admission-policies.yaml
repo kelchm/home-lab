@@ -27,6 +27,12 @@ spec:
         has(object.metadata.labels) &&
         "app.kubernetes.io/name" in object.metadata.labels &&
         object.metadata.labels["app.kubernetes.io/name"] == "spark-builder"
+    - name: isBuildJobsSparkNix
+      expression: >-
+        request.namespace == "build-jobs" &&
+        has(object.metadata.labels) &&
+        "app.kubernetes.io/name" in object.metadata.labels &&
+        object.metadata.labels["app.kubernetes.io/name"] == "spark-nix"
     - name: targetsSpark
       expression: >-
         object.spec.?nodeName.orValue("").startsWith("k8s-prod-spark-") ||
@@ -218,23 +224,36 @@ spec:
         (has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds > 0)
       message: "Unowned bare pods in managed compute namespaces must set spec.activeDeadlineSeconds."
     # 5b. Block unauthorized privileged containers (including initContainers
-    #     and ephemeralContainers).
+    #     and ephemeralContainers). In build-jobs, permit privileged only on
+    #     the separated spark-nix session container `nix` (BuildKit runs
+    #     rootless with privileged: false). Keep compute strictly unprivileged.
     - expression: >-
         variables.isSparkBuilder || (
           object.spec.containers.all(c,
-            !(has(c.securityContext) && c.securityContext.?privileged.orValue(false))) &&
+            !(has(c.securityContext) && c.securityContext.?privileged.orValue(false)) ||
+            (variables.isBuildJobsSparkNix && c.name == "nix")) &&
           (!has(object.spec.initContainers) || object.spec.initContainers.all(c,
             !(has(c.securityContext) && c.securityContext.?privileged.orValue(false)))) &&
           (!has(object.spec.ephemeralContainers) || object.spec.ephemeralContainers.all(c,
             !(has(c.securityContext) && c.securityContext.?privileged.orValue(false))))
         )
-      message: "Unauthorized privileged containers are blocked outside approved system namespaces and spark-builder."
-    # 5c. Block unauthorized hostPath volumes.
+      message: "Unauthorized privileged containers are blocked outside approved system namespaces, build/spark-builder, and build-jobs spark-nix."
+    # 5c. Block unauthorized hostPath volumes. In build-jobs, allow only the
+    #     two persisted Spark build cache/store paths so arbitrary hostPaths
+    #     (such as / or /etc) remain rejected, and keep compute strictly free
+    #     of hostPath volumes.
     - expression: >-
         request.namespace in ["inference", "media"] || variables.isSparkBuilder ||
         !has(object.spec.volumes) ||
-        object.spec.volumes.all(v, !has(v.hostPath))
-      message: "Unauthorized hostPath volumes are blocked outside approved platform namespaces."
+        object.spec.volumes.all(v,
+          !has(v.hostPath) ||
+          (request.namespace == "build-jobs" &&
+            v.hostPath.?path.orValue("") in [
+              "/var/mnt/spark-data/buildkit",
+              "/var/mnt/spark-data/nix"
+            ])
+        )
+      message: "Unauthorized hostPath volumes are blocked outside approved platform namespaces and build-jobs Spark cache paths."
     # 5d. Restrict ConnectX-7 InfiniBand devices to inference and reservation control.
     - expression: >-
         request.namespace in ["inference", "compute-system", "kube-system"] || (
