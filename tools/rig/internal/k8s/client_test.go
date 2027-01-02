@@ -45,22 +45,24 @@ func (m *mockRunner) Interactive(context.Context, io.Reader, io.Writer, io.Write
 
 func TestWaitJob_ReconnectsOnWatchEOFAnd410Gone(t *testing.T) {
 	attempts := 0
+	var streamArgs [][]string
 	mr := &mockRunner{
 		runFn: func(_ context.Context, _ io.Reader, args []string) ([]byte, []byte, error) {
 			return []byte(`{"items":[{"metadata":{"name":"long-job-1"},"spec":{"nodeName":"k8s-prod-spark-1"},"status":{"phase":"Succeeded"}}]}`), nil, nil
 		},
 		streamFn: func(_ context.Context, stdout, _ io.Writer, args []string) error {
 			attempts++
+			streamArgs = append(streamArgs, append([]string(nil), args...))
 			switch attempts {
 			case 1:
-				// Normal API server watch closure (EOF) after non-terminal event.
-				fmt.Fprintln(stdout, `{"metadata":{"name":"long-job","namespace":"compute"},"status":{"active":1}}`)
+				// Normal API server watch closure (EOF) after non-terminal watch event.
+				fmt.Fprintln(stdout, `{"type":"ADDED","object":{"metadata":{"name":"long-job","namespace":"compute"},"status":{"active":1}}}`)
 				return nil
 			case 2:
 				// 410 Gone / expired resourceVersion error.
 				return errors.New("Error from server (Expired): too old resource version: 12345 (410 Gone)")
 			default:
-				fmt.Fprintln(stdout, `{"metadata":{"name":"long-job","namespace":"compute"},"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}}`)
+				fmt.Fprintln(stdout, `{"type":"MODIFIED","object":{"metadata":{"name":"long-job","namespace":"compute"},"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}}}`)
 				return nil
 			}
 		},
@@ -75,6 +77,13 @@ func TestWaitJob_ReconnectsOnWatchEOFAnd410Gone(t *testing.T) {
 	}
 	if attempts != 3 {
 		t.Errorf("expected 3 watch stream attempts, got %d", attempts)
+	}
+	for i, args := range streamArgs {
+		got := strings.Join(args, " ")
+		want := "get job -n compute --watch --output-watch-events -o json -- long-job"
+		if got != want {
+			t.Errorf("attempt %d kubectl args = %q, want %q", i+1, got, want)
+		}
 	}
 	if !res.OK || res.Phase != "Succeeded" || res.Node != "k8s-prod-spark-1" {
 		t.Errorf("unexpected WaitResult: %+v", res)
@@ -291,4 +300,65 @@ func TestWaitJob_EnrichmentBoundedByWaitDeadline(t *testing.T) {
 	if !enrichHadDeadline || remaining <= 0 || remaining > 2*time.Second {
 		t.Errorf("expected enrichment ctx bounded by 2s wait deadline, got hasDeadline=%v remaining=%s", enrichHadDeadline, remaining)
 	}
+}
+
+func TestWaitJob_ForbiddenFailsImmediatelyEvenWith410InName(t *testing.T) {
+	attempts := 0
+	mr := &mockRunner{
+		streamFn: func(_ context.Context, _, _ io.Writer, _ []string) error {
+			attempts++
+			return errors.New(`Error from server (Forbidden): jobs.batch "train-410" is forbidden`)
+		},
+	}
+	c := NewClient(mr)
+	c.WatchRetryDelay = 5 * time.Millisecond
+	_, err := c.WaitJob(context.Background(), "compute", "train-410", 5*time.Second)
+	if err == nil {
+		t.Fatal("expected immediate Forbidden error, got nil")
+	}
+	if attempts != 1 {
+		t.Errorf("expected 1 attempt on Forbidden error, got %d", attempts)
+	}
+}
+
+func TestWaitPodRunning_UsesOutputWatchEventsAndHandlesDeleted(t *testing.T) {
+	t.Run("watch events reach Running", func(t *testing.T) {
+		var gotArgs []string
+		mr := &mockRunner{
+			streamFn: func(_ context.Context, stdout, _ io.Writer, args []string) error {
+				gotArgs = append([]string(nil), args...)
+				fmt.Fprintln(stdout, `{"type":"ADDED","object":{"metadata":{"name":"shell-1","namespace":"compute"},"status":{"phase":"Pending"}}}`)
+				fmt.Fprintln(stdout, `{"type":"MODIFIED","object":{"metadata":{"name":"shell-1","namespace":"compute"},"status":{"phase":"Running"}}}`)
+				return nil
+			},
+		}
+		c := NewClient(mr)
+		pod, err := c.WaitPodRunning(context.Background(), "compute", "shell-1", 5*time.Second)
+		if err != nil {
+			t.Fatalf("WaitPodRunning failed: %v", err)
+		}
+		if pod.Status.Phase != "Running" {
+			t.Errorf("phase = %q, want Running", pod.Status.Phase)
+		}
+		got := strings.Join(gotArgs, " ")
+		want := "get pod -n compute --watch --output-watch-events -o json -- shell-1"
+		if got != want {
+			t.Errorf("kubectl args = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("DELETED watch event fails immediately", func(t *testing.T) {
+		mr := &mockRunner{
+			streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+				fmt.Fprintln(stdout, `{"type":"DELETED","object":{"metadata":{"name":"shell-del","namespace":"compute"}}}`)
+				return nil
+			},
+		}
+		c := NewClient(mr)
+		c.WatchRetryDelay = 5 * time.Millisecond
+		_, err := c.WaitPodRunning(context.Background(), "compute", "shell-del", 5*time.Second)
+		if err == nil || !strings.Contains(err.Error(), "deleted") {
+			t.Fatalf("expected deleted error, got %v", err)
+		}
+	})
 }

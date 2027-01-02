@@ -40,7 +40,6 @@ func TestRenderedYAMLPassesKubeconformStrict(t *testing.T) {
 				Image:    "ghcr.io/kelchm/cuda-dev:12.8",
 				GPU:      1,
 				Mem:      "24Gi",
-				MemLimit: "32Gi",
 				For:      "2h",
 				Priority: "interactive",
 			}),
@@ -50,6 +49,8 @@ func TestRenderedYAMLPassesKubeconformStrict(t *testing.T) {
 			obj: mustCompileJob(t, RunSpec{
 				Name:     "x86-batch",
 				Image:    "alpine:3.21",
+				Mem:      "4Gi",
+				MemLimit: "8Gi",
 				Priority: "batch",
 				Pool:     "core",
 				Command:  []string{"sh", "-c", "echo done"},

@@ -65,3 +65,98 @@ func TestErrorClassifiers_IgnoreCommandArguments(t *testing.T) {
 		t.Errorf("expected connection reset to be transient: %v", transientErr)
 	}
 }
+
+func TestIsWatchExpired_StrictDiagnosticsAndForbiddenPrecedence(t *testing.T) {
+	shouldExpire := []error{
+		&ExecError{
+			Args:   []string{"get", "job", "--watch", "--", "demo"},
+			Stderr: `Error from server (Expired): too old resource version: 123 (456)`,
+			Err:    errors.New("exit status 1"),
+		},
+		&ExecError{
+			Args:   []string{"get", "job", "--watch", "--", "demo"},
+			Stderr: `the resourceVersion for the provided watch is too old`,
+			Err:    errors.New("exit status 1"),
+		},
+		&ExecError{
+			Args:   []string{"get", "job", "--watch", "--", "demo"},
+			Stderr: `Error from server (Gone): watch closed (410 Gone)`,
+			Err:    errors.New("exit status 1"),
+		},
+		&ExecError{
+			Args:   []string{"get", "job", "--watch", "--", "demo"},
+			Stderr: `server returned HTTP 410`,
+			Err:    errors.New("exit status 1"),
+		},
+	}
+	for _, err := range shouldExpire {
+		if !IsWatchExpired(err) {
+			t.Errorf("expected IsWatchExpired=true for %v", err)
+		}
+		if IsForbidden(err) {
+			t.Errorf("expected IsForbidden=false for %v", err)
+		}
+	}
+
+	mustNotExpire := []struct {
+		name          string
+		err           error
+		wantForbidden bool
+	}{
+		{
+			name: "forbidden job named train-410",
+			err: &ExecError{
+				Args:   []string{"get", "job", "--watch", "--", "train-410"},
+				Stderr: `Error from server (Forbidden): jobs.batch "train-410" is forbidden: User "alice" cannot watch resource "jobs"`,
+				Err:    errors.New("exit status 1"),
+			},
+			wantForbidden: true,
+		},
+		{
+			name: "bad request mentioning job named train-410",
+			err: &ExecError{
+				Args:   []string{"get", "job", "--watch", "--", "train-410"},
+				Stderr: `Error from server (BadRequest): jobs.batch "train-410" is invalid`,
+				Err:    errors.New("exit status 1"),
+			},
+		},
+		{
+			name: "bad request mentioning job named gone-job",
+			err: &ExecError{
+				Args:   []string{"get", "job", "--watch", "--", "gone-job"},
+				Stderr: `Error from server (BadRequest): jobs.batch "gone-job" is invalid`,
+				Err:    errors.New("exit status 1"),
+			},
+		},
+		{
+			name: "expired TLS certificate",
+			err: &ExecError{
+				Args:   []string{"get", "job", "--watch", "--", "demo"},
+				Stderr: `Unable to connect to the server: tls: failed to verify certificate: x509: certificate has expired or is not yet valid`,
+				Err:    errors.New("exit status 1"),
+			},
+		},
+		{
+			name: "unauthorized expired token",
+			err: &ExecError{
+				Args:   []string{"get", "job", "--watch", "--", "demo"},
+				Stderr: `Error from server (Unauthorized): bearer token has expired`,
+				Err:    errors.New("exit status 1"),
+			},
+			wantForbidden: true,
+		},
+	}
+	for _, tc := range mustNotExpire {
+		t.Run(tc.name, func(t *testing.T) {
+			if IsForbidden(tc.err) != tc.wantForbidden {
+				t.Errorf("IsForbidden(%v) = %v, want %v", tc.err, IsForbidden(tc.err), tc.wantForbidden)
+			}
+			if IsWatchExpired(tc.err) {
+				t.Errorf("IsWatchExpired must be false for %v", tc.err)
+			}
+			if IsTransient(tc.err) {
+				t.Errorf("IsTransient must be false for %v", tc.err)
+			}
+		})
+	}
+}

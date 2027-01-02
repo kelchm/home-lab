@@ -817,7 +817,10 @@ func stripYAMLComment(line string) string {
 	inSingle := false
 	inDouble := false
 	escaped := false
-	atTokenStart := true
+	atLineStart := true
+	canStartQuote := true
+	seenBlockColon := false
+	flowDepth := 0
 	for i := 0; i < len(line); i++ {
 		c := line[i]
 		if escaped {
@@ -842,24 +845,66 @@ func stripYAMLComment(line string) string {
 			}
 			continue
 		}
-		if atTokenStart && c == '\'' {
+		if canStartQuote && c == '\'' {
 			inSingle = true
-			atTokenStart = false
+			atLineStart = false
+			canStartQuote = false
 			continue
 		}
-		if atTokenStart && c == '"' {
+		if canStartQuote && c == '"' {
 			inDouble = true
-			atTokenStart = false
+			atLineStart = false
+			canStartQuote = false
 			continue
 		}
 		if c == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
 			return strings.TrimRight(line[:i], " \t")
 		}
 		switch c {
-		case ' ', '\t', '[', '{', ',', ':':
-			atTokenStart = true
+		case ' ', '\t':
+			// Preserve atLineStart and canStartQuote across leading/separator whitespace.
+		case '-':
+			if atLineStart && (i+1 == len(line) || line[i+1] == ' ' || line[i+1] == '\t') {
+				atLineStart = false
+				canStartQuote = true
+			} else {
+				atLineStart = false
+				canStartQuote = false
+			}
+		case '[', '{':
+			atLineStart = false
+			if canStartQuote || flowDepth > 0 {
+				flowDepth++
+				canStartQuote = true
+			} else {
+				canStartQuote = false
+			}
+		case ']', '}':
+			atLineStart = false
+			if flowDepth > 0 {
+				flowDepth--
+			}
+			canStartQuote = false
+		case ',':
+			atLineStart = false
+			if flowDepth > 0 {
+				canStartQuote = true
+			} else {
+				canStartQuote = false
+			}
+		case ':':
+			atLineStart = false
+			if flowDepth > 0 {
+				canStartQuote = true
+			} else if !seenBlockColon && (i+1 == len(line) || line[i+1] == ' ' || line[i+1] == '\t') {
+				seenBlockColon = true
+				canStartQuote = true
+			} else {
+				canStartQuote = false
+			}
 		default:
-			atTokenStart = false
+			atLineStart = false
+			canStartQuote = false
 		}
 	}
 	return line
