@@ -21,6 +21,7 @@ resources:
   - ./priority-classes/ks.yaml
   - ./reloader/ks.yaml
   - ./snapshot-controller/ks.yaml
+  - ./spark-memguard/ks.yaml
   - ./spegel/ks.yaml
   - ./whereabouts/ks.yaml
 

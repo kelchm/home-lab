@@ -1,0 +1,21 @@
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: spark-memguard
+spec:
+  # Suspended until ghcr.io/kelchm/home-lab/spark-memguard:0.1.0 is published
+  # from main, pinned by digest in app/daemonset.yaml, and approved for dry-run soak.
+  suspend: true
+  dependsOn:
+    - name: prometheus-operator-crds
+      namespace: observability
+  interval: 1h
+  path: ./kubernetes/apps/kube-system/spark-memguard/app
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+    namespace: flux-system
+  targetNamespace: kube-system
+  wait: false

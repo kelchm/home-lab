@@ -1,0 +1,21 @@
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: spark-memguard
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: spark-memguard
+  podMetricsEndpoints:
+    - port: metrics
+      interval: 15s
+      scrapeTimeout: 5s
+      relabelings:
+        - targetLabel: job
+          replacement: spark-memguard
+        - sourceLabels:
+            - __meta_kubernetes_pod_node_name
+          targetLabel: instance
+        - targetLabel: platform
+          replacement: k8s
