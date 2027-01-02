@@ -29,7 +29,7 @@ func TestCLIOfflineJSONAndText(t *testing.T) {
 	}
 }
 
-func TestCLILiveRequiresAPIKeyEnvAndNeverLogsSecret(t *testing.T) {
+func TestCLILiveRequiresAPIKeyEnvValidatesBaseURLAndNeverLogsSecret(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(
 		[]string{"--mode", "live", "--base-url", "https://ai.home.kelch.io/v1", "--api-key-env", "TEST_INFERENCE_KEY"},
@@ -42,6 +42,23 @@ func TestCLILiveRequiresAPIKeyEnvAndNeverLogsSecret(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "TEST_INFERENCE_KEY") {
 		t.Fatalf("expected error naming missing env var, got %q", stderr.String())
+	}
+
+	// Reject embedded credentials in --base-url without echoing the password.
+	stdout.Reset()
+	stderr.Reset()
+	const urlPass = "embedded-url-password-999"
+	code = run(
+		[]string{"--mode", "live", "--base-url", "https://user:" + urlPass + "@ai.home.kelch.io/v1"},
+		&stdout,
+		&stderr,
+		func(string) (string, bool) { return "sk-unused", true },
+	)
+	if code != 2 {
+		t.Fatalf("expected exit 2 for embedded URL credentials, got %d", code)
+	}
+	if strings.Contains(stderr.String(), urlPass) || strings.Contains(stdout.String(), urlPass) {
+		t.Fatalf("embedded URL password leaked into CLI output: %q", stderr.String())
 	}
 
 	const sentinel = "sk-cli-secret-never-appear-xyz"
@@ -59,7 +76,7 @@ func TestCLILiveRequiresAPIKeyEnvAndNeverLogsSecret(t *testing.T) {
 			"--mode", "live",
 			"--base-url", srv.BaseURL(),
 			"--model", "GLM-5.3-Flash",
-			"--scenario", "healthy-stream-openai,healthy-stream-anthropic",
+			"--scenario", "all",
 			"--api-key-env", "INFERENCE_API_KEY",
 			"--json",
 		},
@@ -77,6 +94,9 @@ func TestCLILiveRequiresAPIKeyEnvAndNeverLogsSecret(t *testing.T) {
 	}
 	if strings.Contains(stdout.String(), sentinel) || strings.Contains(stderr.String(), sentinel) {
 		t.Fatalf("API key leaked into CLI output!")
+	}
+	if !strings.Contains(stdout.String(), `"engine_acceptances": null`) {
+		t.Fatalf("expected live JSON to serialize unobserved engine_acceptances as null:\n%s", stdout.String())
 	}
 }
 

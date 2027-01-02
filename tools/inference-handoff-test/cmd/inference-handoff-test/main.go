@@ -23,17 +23,21 @@ func run(args []string, stdout, stderr io.Writer, lookupEnv func(string) (string
 	fs.SetOutput(stderr)
 
 	var (
-		modeFlag      = fs.String("mode", string(harness.ModeOffline), "Execution mode: offline or live")
-		scenarioFlag  = fs.String("scenario", "all", "Scenario name, comma-separated list, or 'all'")
-		jsonFlag      = fs.Bool("json", false, "Emit machine-readable JSON report to stdout")
-		baseURLFlag   = fs.String("base-url", "https://ai.home.kelch.io/v1", "Gateway /v1 base URL (used in --mode live)")
-		modelFlag     = fs.String("model", "GLM-5.3-Flash", "Target model ID")
-		timeoutFlag   = fs.Duration("timeout", 30*time.Second, "Per-scenario timeout")
-		apiKeyEnvFlag = fs.String("api-key-env", "INFERENCE_API_KEY", "Environment variable holding the API key for --mode live (never logged)")
-		clientFlag    = fs.String("client", "", "Optional client profile override: pi, claude-code, codex, or hermes")
-		wakeHoldFlag  = fs.Duration("wake-hold", 150*time.Millisecond, "Simulated Glimmer 0->1 wake hold duration in --mode offline")
-		shrinkHold    = fs.Duration("shrink-hold", 250*time.Millisecond, "Simulated GLM TP2<->1-Spark shrink hold duration in --mode offline")
-		listFlag      = fs.Bool("list-scenarios", false, "Print available scenario names and exit")
+		modeFlag                 = fs.String("mode", string(harness.ModeOffline), "Execution mode: offline or live")
+		scenarioFlag             = fs.String("scenario", "all", "Scenario name, comma-separated list, or 'all'")
+		jsonFlag                 = fs.Bool("json", false, "Emit machine-readable JSON report to stdout")
+		baseURLFlag              = fs.String("base-url", "https://ai.home.kelch.io/v1", "Gateway /v1 base URL (used in --mode live)")
+		modelFlag                = fs.String("model", "GLM-5.3-Flash", "Target model ID")
+		timeoutFlag              = fs.Duration("timeout", 30*time.Second, "Per-scenario timeout")
+		apiKeyEnvFlag            = fs.String("api-key-env", "INFERENCE_API_KEY", "Environment variable holding the API key for --mode live (never logged)")
+		clientFlag               = fs.String("client", "", "Optional client profile override: pi, claude-code, codex, or hermes")
+		wakeHoldFlag             = fs.Duration("wake-hold", 150*time.Millisecond, "Simulated Glimmer 0->1 wake hold duration in --mode offline")
+		shrinkHold               = fs.Duration("shrink-hold", 250*time.Millisecond, "Simulated GLM TP2<->1-Spark shrink hold duration in --mode offline")
+		fastFailOnReservedFlag   = fs.Bool("fast-fail-on-reserved", false, "Enable synthetic fast-fail on 503 model_reserved instead of measured client retry counts")
+		liveExpectRefusalFlag    = fs.Bool("live-expect-refusal", false, "In --mode live, run extended-refusal-503 and require an actual 503 + Retry-After + model_reserved response")
+		liveExpectTransitionFlag = fs.Bool("live-expect-transition", false, "In --mode live, run transition/cancel scenarios and require observed hold latency, 503 retry, or pre-completion cancel")
+		liveMinHoldFlag          = fs.Duration("live-min-hold", time.Second, "Minimum observed TTFT hold duration required by --live-expect-transition when no 503 retry occurs")
+		listFlag                 = fs.Bool("list-scenarios", false, "Print available scenario names and exit")
 	)
 
 	if err := fs.Parse(args); err != nil {
@@ -66,13 +70,19 @@ func run(args []string, stdout, stderr io.Writer, lookupEnv func(string) (string
 	cfg.ClientOverride = *clientFlag
 	cfg.WakeHoldDuration = *wakeHoldFlag
 	cfg.ShrinkHoldDuration = *shrinkHold
+	cfg.FastFailOnReserved = *fastFailOnReservedFlag
+	cfg.LiveExpectRefusal = *liveExpectRefusalFlag
+	cfg.LiveExpectTransition = *liveExpectTransitionFlag
+	cfg.LiveMinHold = *liveMinHoldFlag
 
 	if mode == harness.ModeLive {
-		cfg.BaseURL = strings.TrimSpace(*baseURLFlag)
-		if cfg.BaseURL == "" {
-			_, _ = fmt.Fprintln(stderr, "error: --base-url is required in --mode live")
+		validatedURL, err := harness.ValidateBaseURL(*baseURLFlag)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 			return 2
 		}
+		cfg.BaseURL = validatedURL
+
 		envName := strings.TrimSpace(*apiKeyEnvFlag)
 		if envName == "" {
 			_, _ = fmt.Fprintln(stderr, "error: --api-key-env must not be empty in --mode live")
