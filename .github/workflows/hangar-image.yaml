@@ -29,7 +29,7 @@ jobs:
       contents: read
       packages: write # used only on main
     env:
-      VERSION: 1.4.2-kelchm.6
+      VERSION: 1.4.4-kelchm.1
       DIRECTORY: kubernetes/apps/personal/hangar/image
       IMAGE: ghcr.io/kelchm/home-lab/hangar
     steps:
