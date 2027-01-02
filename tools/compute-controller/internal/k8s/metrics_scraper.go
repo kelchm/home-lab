@@ -16,6 +16,8 @@ import (
 	"github.com/kelchm/home-lab/tools/compute-controller/internal/types"
 )
 
+const DefaultMemguardMaxStaleness = 15 * time.Second
+
 // MemguardDiscoverer resolves the spark-memguard pod IP on a Kubernetes node.
 type MemguardDiscoverer interface {
 	DiscoverMemguardPodIP(ctx context.Context, nodeName string) (string, error)
@@ -31,14 +33,20 @@ type ScraperConfig struct {
 	// /metrics URLs. When absent for a target, Discoverer is used.
 	MemguardURLs map[string]string
 	MemguardPort int
-	Discoverer   MemguardDiscoverer
-	HTTPClient   *http.Client
+	// MemguardMaxStaleness rejects spark-memguard samples whose
+	// spark_memguard_last_tick_timestamp_seconds is older than this threshold.
+	// Defaults to DefaultMemguardMaxStaleness (15s).
+	MemguardMaxStaleness time.Duration
+	Discoverer           MemguardDiscoverer
+	HTTPClient           *http.Client
+	NowFunc              func() time.Time
 }
 
 // PrometheusScraper implements reconciler.MetricsClient using stdlib HTTP.
 type PrometheusScraper struct {
 	cfg    ScraperConfig
 	client *http.Client
+	nowFn  func() time.Time
 }
 
 // NewPrometheusScraper creates a PrometheusScraper.
@@ -46,11 +54,18 @@ func NewPrometheusScraper(cfg ScraperConfig) *PrometheusScraper {
 	if cfg.MemguardPort <= 0 {
 		cfg.MemguardPort = 9464
 	}
+	if cfg.MemguardMaxStaleness <= 0 {
+		cfg.MemguardMaxStaleness = DefaultMemguardMaxStaleness
+	}
 	hc := cfg.HTTPClient
 	if hc == nil {
 		hc = &http.Client{Timeout: 5 * time.Second}
 	}
-	return &PrometheusScraper{cfg: cfg, client: hc}
+	nowFn := cfg.NowFunc
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	return &PrometheusScraper{cfg: cfg, client: hc, nowFn: nowFn}
 }
 
 // GetInferenceRequestsRunning scrapes TensorFold /metrics for requests_running.
@@ -105,6 +120,20 @@ func (s *PrometheusScraper) GetEffectiveAvailableBytes(ctx context.Context, targ
 	}
 	if !found {
 		return 0, fmt.Errorf("metric spark_memguard_effective_available_bytes missing on %s", target)
+	}
+	lastTick, tickFound, err := ParsePrometheusMetric(body, "spark_memguard_last_tick_timestamp_seconds")
+	if err != nil {
+		return 0, fmt.Errorf("parse spark_memguard_last_tick_timestamp_seconds on %s: %w", target, err)
+	}
+	if !tickFound || lastTick <= 0 {
+		return 0, fmt.Errorf("metric spark_memguard_last_tick_timestamp_seconds missing or uninitialized on %s", target)
+	}
+	sec, frac := math.Modf(lastTick)
+	sampleTime := time.Unix(int64(sec), int64(frac*1e9))
+	age := s.nowFn().Sub(sampleTime)
+	if age > s.cfg.MemguardMaxStaleness {
+		return 0, fmt.Errorf("spark-memguard metrics on %s are stale (age=%s > max=%s)",
+			target, age.Round(time.Millisecond), s.cfg.MemguardMaxStaleness)
 	}
 	return int64(val), nil
 }

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,11 +17,18 @@ import (
 )
 
 const (
-	StopPolicyHold = "Hold"
-	StopPolicyNone = "None"
+	StopPolicyHold         = "Hold"
+	StopPolicyHoldAndDrain = "HoldAndDrain"
+	StopPolicyNone         = "None"
 
 	ControllerAppLabelKey   = "app.kubernetes.io/name"
 	ControllerAppLabelValue = "compute-controller"
+
+	KueueQueueNameLabel = "kueue.x-k8s.io/queue-name"
+	ReservationLabelKey = "compute.home.kelch.io/reservation"
+	LocalQueueSpark     = "spark"
+
+	DefaultReleaseTimeout = 5 * time.Minute
 )
 
 // Clock supplies timestamps to make the state machine deterministic in tests.
@@ -34,15 +42,17 @@ type RealClock struct{}
 // Now returns the current UTC time.
 func (RealClock) Now() time.Time { return time.Now().UTC() }
 
-// PodSummary is the minimal pod metadata required for release verification and
-// expired borrower eviction.
+// PodSummary is the minimal pod metadata required for release verification,
+// residual drain verification, and exclusive borrower checks.
 type PodSummary struct {
-	Namespace         string
-	Name              string
-	NodeName          string
-	Phase             string
-	Labels            map[string]string
-	DeletionTimestamp *time.Time
+	Namespace          string
+	Name               string
+	NodeName           string
+	NodeSelector       map[string]string
+	Phase              string
+	Labels             map[string]string
+	DeletionTimestamp  *time.Time
+	HasSchedulingGates bool
 }
 
 // ClusterClient abstracts Kubernetes API interactions for testability.
@@ -91,8 +101,8 @@ type Config struct {
 	ResidualQueue      string
 	ExclusiveQueue     string
 	DryRun             bool
-	AllowGLMShrink     bool
 	GlimmerHoldTTL     time.Duration
+	ReleaseTimeout     time.Duration
 }
 
 // DefaultConfig returns production defaults aligned with k8s-prod manifests.
@@ -106,8 +116,8 @@ func DefaultConfig() Config {
 		ResidualQueue:      "spark-residual",
 		ExclusiveQueue:     "spark-exclusive",
 		DryRun:             true,
-		AllowGLMShrink:     false,
 		GlimmerHoldTTL:     45 * time.Second,
+		ReleaseTimeout:     DefaultReleaseTimeout,
 	}
 }
 
@@ -122,9 +132,8 @@ type Reconciler struct {
 	clock   Clock
 	logger  *slog.Logger
 
-	mu                     sync.RWMutex
-	restorationBlocked     bool
-	restorationBlockReason string
+	mu            sync.RWMutex
+	blockedModels map[string]string
 }
 
 // New constructs a Reconciler.
@@ -162,6 +171,9 @@ func New(
 	if cfg.GlimmerHoldTTL <= 0 {
 		cfg.GlimmerHoldTTL = 45 * time.Second
 	}
+	if cfg.ReleaseTimeout <= 0 {
+		cfg.ReleaseTimeout = DefaultReleaseTimeout
+	}
 	if clock == nil {
 		clock = RealClock{}
 	}
@@ -169,28 +181,71 @@ func New(
 		logger = slog.Default()
 	}
 	return &Reconciler{
-		cfg:     cfg,
-		cluster: cluster,
-		metrics: metricsClient,
-		probe:   probe,
-		handoff: handoffCtrl,
-		reg:     reg,
-		clock:   clock,
-		logger:  logger,
+		cfg:           cfg,
+		cluster:       cluster,
+		metrics:       metricsClient,
+		probe:         probe,
+		handoff:       handoffCtrl,
+		reg:           reg,
+		clock:         clock,
+		logger:        logger,
+		blockedModels: make(map[string]string),
 	}
 }
 
-// RestorationBlocked reports whether new admissions are fail-closed blocked.
+// RestorationBlocked reports whether new admissions are fail-closed blocked due
+// to one or more models failing post-restoration verification.
 func (r *Reconciler) RestorationBlocked() (bool, string) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.restorationBlocked, r.restorationBlockReason
+	if len(r.blockedModels) == 0 {
+		return false, ""
+	}
+	models := make([]string, 0, len(r.blockedModels))
+	for m := range r.blockedModels {
+		models = append(models, m)
+	}
+	sort.Strings(models)
+	parts := make([]string, 0, len(models))
+	for _, m := range models {
+		if reason := r.blockedModels[m]; reason != "" {
+			parts = append(parts, m+": "+reason)
+		} else {
+			parts = append(parts, m)
+		}
+	}
+	return true, strings.Join(parts, "; ")
 }
 
-func (r *Reconciler) setRestorationBlocked(blocked bool, reason string) {
+// BlockedModels returns the sorted canonical IDs of all models currently
+// holding the fail-closed RestorationBlocked lock.
+func (r *Reconciler) BlockedModels() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]string, 0, len(r.blockedModels))
+	for m := range r.blockedModels {
+		out = append(out, m)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (r *Reconciler) blockModel(model, reason string) {
+	canon := types.NormalizeModel(model)
 	r.mu.Lock()
-	r.restorationBlocked = blocked
-	r.restorationBlockReason = reason
+	r.blockedModels[canon] = reason
+	blocked := len(r.blockedModels) > 0
+	r.mu.Unlock()
+	if r.reg != nil {
+		r.reg.SetRestorationBlocked(blocked)
+	}
+}
+
+func (r *Reconciler) unblockModel(model string) {
+	canon := types.NormalizeModel(model)
+	r.mu.Lock()
+	delete(r.blockedModels, canon)
+	blocked := len(r.blockedModels) > 0
 	r.mu.Unlock()
 	if r.reg != nil {
 		r.reg.SetRestorationBlocked(blocked)
@@ -240,18 +295,29 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) error {
 		return items[i].Metadata.Name < items[j].Metadata.Name
 	})
 
-	// Detect persisted Restored=False lock across controller restarts.
+	// Detect persisted Restored=False locks across ALL reservations (surviving restarts).
 	r.syncPersistedRestorationLock(items)
 
-	// If locked and no reservation is currently in PhaseRestoring (for example
-	// after a manual cleanup or a failed reservation), check whether GLM health +
-	// real-token smoke check now passes so the lock can clear safely.
-	if blocked, _ := r.RestorationBlocked(); blocked && !hasPhase(items, types.PhaseRestoring) {
-		if err := r.verifyGLMHealthy(ctx); err == nil {
-			r.logger.Info("GLM-5.3-Flash health and smoke test passed; clearing RestorationBlocked lock")
-			r.setRestorationBlocked(false, "")
-		} else {
-			r.logger.Warn("RestorationBlocked lock remains active", "error", err.Error())
+	// In dry-run mode, run read-only preflight checks (memguard discovery &
+	// freshness, inference /metrics reachability, Kueue ClusterQueue reads)
+	// and NEVER send /v1/chat/completions POST probes.
+	if r.cfg.DryRun {
+		r.runDryRunPreflight(ctx)
+	} else {
+		// For any blocked model that has NO active PhaseRestoring reservation
+		// currently managing its recovery (e.g. after manual object cleanup),
+		// verify THAT specific model's health + real-token smoke probe before
+		// clearing its lock.
+		for _, model := range r.BlockedModels() {
+			if r.hasRestoringForModel(items, model) {
+				continue
+			}
+			if err := r.verifyModelHealthy(ctx, model); err == nil {
+				r.logger.Info("model health and smoke test passed; clearing per-model restoration lock", "model", model)
+				r.unblockModel(model)
+			} else {
+				r.logger.Warn("per-model RestorationBlocked lock remains active", "model", model, "error", err.Error())
+			}
 		}
 	}
 
@@ -316,29 +382,100 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) error {
 	blocked, _ := r.RestorationBlocked()
 	if r.reg != nil {
 		if firstErr != nil {
-			r.reg.RecordReconcileError(now, firstErr)
+			r.reg.RecordReconcileError(r.clock.Now().UTC(), firstErr)
 		} else {
-			r.reg.RecordReconcile(now, activeCount, phases, blocked)
+			r.reg.RecordReconcile(r.clock.Now().UTC(), activeCount, phases, blocked)
 		}
 	}
 
 	return firstErr
 }
 
+func (r *Reconciler) runDryRunPreflight(ctx context.Context) {
+	record := func(check string, err error) {
+		ok := err == nil
+		if r.reg != nil {
+			r.reg.SetPreflightStatus(check, ok)
+		}
+		if err != nil {
+			r.logger.Warn("dry-run preflight check failed", "dry_run", true, "check", check, "error", err.Error())
+		}
+	}
+
+	if r.metrics != nil {
+		for _, target := range []string{types.TargetSpark1, types.TargetSpark2} {
+			_, err := r.metrics.GetEffectiveAvailableBytes(ctx, target)
+			record("memguard_"+target, err)
+		}
+		_, err := r.metrics.GetInferenceRequestsRunning(ctx, types.ModelGLM)
+		record("inference_metrics_glm", err)
+		_, err = r.metrics.GetInferenceRequestsRunning(ctx, types.ModelGlimmer)
+		record("inference_metrics_glimmer", err)
+	}
+	if r.cluster != nil {
+		_, err := r.cluster.GetClusterQueueStopPolicy(ctx, r.cfg.ResidualQueue)
+		record("clusterqueue_"+r.cfg.ResidualQueue, err)
+		_, err = r.cluster.GetClusterQueueStopPolicy(ctx, r.cfg.ExclusiveQueue)
+		record("clusterqueue_"+r.cfg.ExclusiveQueue, err)
+	}
+}
+
 func (r *Reconciler) syncPersistedRestorationLock(items []types.ComputeReservation) {
 	for i := range items {
 		cond := items[i].Status.FindCondition(types.ConditionRestored)
-		if cond != nil && cond.Status == types.ConditionFalse {
-			r.setRestorationBlocked(true, fmt.Sprintf("reservation %s restoration failed: %s", items[i].Metadata.Name, cond.Message))
-			return
+		if cond == nil || cond.Status != types.ConditionFalse {
+			continue
+		}
+		reason := fmt.Sprintf("reservation %s restoration failed: %s", items[i].Metadata.Name, cond.Message)
+		for _, model := range r.failedModelsForReservation(&items[i], cond) {
+			r.blockModel(model, reason)
 		}
 	}
 }
 
-func hasPhase(items []types.ComputeReservation, phase string) bool {
+func (r *Reconciler) failedModelsForReservation(cr *types.ComputeReservation, cond *types.Condition) []string {
+	var models []string
+	if cond != nil {
+		if strings.Contains(cond.Message, types.ModelGLM) {
+			models = append(models, types.ModelGLM)
+		}
+		if strings.Contains(cond.Message, types.ModelGlimmer) {
+			models = append(models, types.ModelGlimmer)
+		}
+	}
+	if len(models) > 0 {
+		return models
+	}
+	switch cr.Spec.Mode {
+	case types.ModeGlimmerOff:
+		return []string{types.ModelGlimmer}
+	case types.ModeGLMOff:
+		out := []string{types.ModelGLM}
+		if r.restoreGlimmerTarget(cr) > 0 {
+			out = append(out, types.ModelGlimmer)
+		}
+		return out
+	default:
+		return []string{types.ModelGLM}
+	}
+}
+
+func (r *Reconciler) hasRestoringForModel(items []types.ComputeReservation, model string) bool {
+	canon := types.NormalizeModel(model)
 	for i := range items {
-		if items[i].EffectivePhase() == phase {
-			return true
+		if items[i].EffectivePhase() != types.PhaseRestoring {
+			continue
+		}
+		switch items[i].Spec.Mode {
+		case types.ModeGlimmerOff:
+			if canon == types.ModelGlimmer && r.restoreGlimmerTarget(&items[i]) > 0 {
+				return true
+			}
+		case types.ModeGLMOff:
+			if (canon == types.ModelGLM && r.restoreGLMTarget(&items[i]) > 0) ||
+				(canon == types.ModelGlimmer && r.restoreGlimmerTarget(&items[i]) > 0) {
+				return true
+			}
 		}
 	}
 	return false
@@ -375,8 +512,8 @@ func (r *Reconciler) reconcileOne(ctx context.Context, now time.Time, cr *types.
 	}
 }
 
-// Gate 1: Validation, glm-shrink gate, fail-closed restoration lock, mutual exclusion,
-// finalizer stamping, and expiresAt calculation.
+// Gate 1: Validation, unconditional glm-shrink rejection, fail-closed
+// restoration lock, mutual exclusion, finalizer stamping, and expiresAt.
 func (r *Reconciler) reconcilePending(ctx context.Context, now time.Time, cr *types.ComputeReservation, all []*types.ComputeReservation) error {
 	// If deleted or canceled before admission, never touch cluster resources.
 	if cr.Metadata.DeletionTimestamp != nil || cr.Spec.Canceled {
@@ -392,11 +529,10 @@ func (r *Reconciler) reconcilePending(ctx context.Context, now time.Time, cr *ty
 		return nil
 	}
 
-	// Explicit glm-shrink qualification gate.
-	if cr.Spec.Mode == types.ModeGLMShrink && !r.cfg.AllowGLMShrink {
-		msg := "1-Spark standby GLM is not yet hardware-qualified; use mode=glm-off or qualify standby per docs/compute/inference-elasticity.md"
-		return r.transitionStatus(ctx, now, cr, types.PhaseFailed, msg,
-			types.Condition{Type: types.ConditionReady, Status: types.ConditionFalse, Reason: "GLMShrinkNotQualified", Message: msg})
+	// Unconditionally reject mode=glm-shrink until 1-Spark standby GLM transition
+	// is implemented and hardware-qualified.
+	if cr.Spec.Mode == types.ModeGLMShrink {
+		return r.failUnsupportedGLMShrink(ctx, now, cr)
 	}
 
 	// Defense-in-depth spec validation.
@@ -418,9 +554,10 @@ func (r *Reconciler) reconcilePending(ctx context.Context, now time.Time, cr *ty
 			types.Condition{Type: types.ConditionReady, Status: types.ConditionFalse, Reason: "ExpiredWhilePending", Message: msg})
 	}
 
-	// Fail-closed restoration lock: refuse all new admissions until GLM smoke test passes.
+	// Fail-closed restoration lock: refuse all new admissions until every blocked
+	// model passes its own health + real-token smoke test.
 	if blocked, reason := r.RestorationBlocked(); blocked {
-		msg := "admission refused: fail-closed RestorationBlocked active pending GLM-5.3-Flash health and real-token smoke test"
+		msg := "admission refused: fail-closed RestorationBlocked active pending model health and real-token smoke test"
 		if reason != "" {
 			msg += " (" + reason + ")"
 		}
@@ -466,8 +603,24 @@ func (r *Reconciler) reconcilePending(ctx context.Context, now time.Time, cr *ty
 	return nil
 }
 
+func (r *Reconciler) failUnsupportedGLMShrink(ctx context.Context, now time.Time, cr *types.ComputeReservation) error {
+	msg := "mode=glm-shrink (1-Spark standby GLM transition) is not yet implemented or hardware-qualified; use mode=glm-off or mode=glimmer-off per docs/compute/inference-elasticity.md"
+	if err := r.transitionStatus(ctx, now, cr, types.PhaseFailed, msg,
+		types.Condition{Type: types.ConditionReady, Status: types.ConditionFalse, Reason: "GLMShrinkNotSupported", Message: msg},
+	); err != nil {
+		return err
+	}
+	if cr.HasFinalizer(types.FinalizerName) {
+		return r.removeFinalizer(ctx, cr)
+	}
+	return nil
+}
+
 // Gate 2 (Gateway Notice) + Gate 3 (Drain & Teardown).
 func (r *Reconciler) reconcileDraining(ctx context.Context, now time.Time, cr *types.ComputeReservation, all []*types.ComputeReservation) error {
+	if cr.Spec.Mode == types.ModeGLMShrink {
+		return r.failUnsupportedGLMShrink(ctx, now, cr)
+	}
 	if r.shouldRestore(now, cr) {
 		return r.enterRestoring(ctx, now, cr, all)
 	}
@@ -490,11 +643,10 @@ func (r *Reconciler) reconcileDraining(ctx context.Context, now time.Time, cr *t
 		)
 	}
 
-	// For inference-disrupting modes that target spark-1 (glm-off, glm-shrink, or
-	// glimmer-off spanning spark-1), hold spark-residual immediately so no new
-	// residual jobs admit during drain.
+	// Hold (or HoldAndDrain for glm-off) spark-residual immediately so no new
+	// residual jobs admit during drain and existing residual jobs start draining.
 	if r.requiresResidualHold(cr) {
-		if err := r.setClusterQueueStopPolicy(ctx, r.cfg.ResidualQueue, StopPolicyHold); err != nil {
+		if err := r.setClusterQueueStopPolicy(ctx, r.cfg.ResidualQueue, r.desiredResidualStopPolicy(cr)); err != nil {
 			return err
 		}
 	}
@@ -512,8 +664,7 @@ func (r *Reconciler) reconcileDraining(ctx context.Context, now time.Time, cr *t
 		drainStart = now
 	}
 
-	// Inspect current desired replicas so we save pre-reservation replica counts
-	// before scaling down and skip scraping models already at 0 replicas.
+	// Inspect current desired replicas for target inference workloads.
 	glimmerDesired, glimmerReady, err := r.inspectGlimmer(ctx, cr)
 	if err != nil {
 		return err
@@ -522,9 +673,15 @@ func (r *Reconciler) reconcileDraining(ctx context.Context, now time.Time, cr *t
 	if err != nil {
 		return err
 	}
-	// Record pre-reservation replica counts immediately so restoration knows the
-	// exact baseline even if canceled or deleted while draining.
-	r.recordSavedReplicas(cr, glimmerDesired, glmDesired)
+
+	// Blocker B1: Capture AND persist original desired replica counts to CRD
+	// /status in a dedicated verified status update BEFORE any scale-down API
+	// call is issued.
+	if err := r.persistSavedReplicas(ctx, now, cr, glimmerDesired, glmDesired); err != nil {
+		return err
+	}
+
+	alreadyScaled := r.hasScaledDown(cr, glimmerDesired, glmDesired)
 
 	// Gate 3a: check TensorFold /metrics requests_running == 0 for every live target model.
 	modelsToCheck := r.modelsToDrain(cr, glimmerDesired, glimmerReady, glmDesired, glmReady)
@@ -539,7 +696,13 @@ func (r *Reconciler) reconcileDraining(ctx context.Context, now time.Time, cr *t
 			}
 
 			if now.Sub(drainStart) >= drainTimeout {
-				// Drain timeout: fail cleanly, revert gateway notice, NEVER force-kill active streams!
+				if alreadyScaled {
+					// Workloads were already partially scaled down; route through
+					// Restoring so inference is never stranded at 0.
+					return r.enterAbortRestoring(ctx, now, cr, all, "DrainTimeout",
+						fmt.Sprintf("drain timed out after partial scale-down (%s); routing through Restoring to recover inference", reasonDetail))
+				}
+				// Drain timeout before any scale-down: fail cleanly, revert gateway notice, NEVER force-kill active streams!
 				return r.abortDrainTimeout(ctx, now, cr, all, reasonDetail)
 			}
 
@@ -548,19 +711,49 @@ func (r *Reconciler) reconcileDraining(ctx context.Context, now time.Time, cr *t
 		}
 	}
 
+	// High H4 pre-check: verify spark-memguard is reachable, Ready, and fresh
+	// on ALL target Sparks BEFORE scaling down any inference workload.
+	if !alreadyScaled {
+		for _, target := range cr.Spec.Targets {
+			if _, mgErr := r.metrics.GetEffectiveAvailableBytes(ctx, target); mgErr != nil {
+				detail := fmt.Sprintf("spark-memguard pre-check failed on %s: %v", target, mgErr)
+				if now.Sub(drainStart) >= drainTimeout {
+					return r.abortDrainTimeout(ctx, now, cr, all, detail)
+				}
+				return r.updateStatusOnly(ctx, now, cr, "waiting for healthy spark-memguard before teardown: "+detail,
+					types.Condition{Type: types.ConditionDrained, Status: types.ConditionFalse, Reason: "MemguardUnavailable", Message: detail})
+			}
+		}
+	}
+
 	// Gate 3b: scale down target inference workloads cleanly (1 -> 0).
+	if !r.cfg.DryRun && !r.savedReplicasComplete(cr) {
+		return fmt.Errorf("refusing to scale down inference for %s: savedReplicas not persisted", cr.Metadata.Name)
+	}
+
+	scaledAny := alreadyScaled
 	if cr.Spec.Mode == types.ModeGlimmerOff || cr.Spec.Mode == types.ModeGLMOff {
 		if glimmerDesired > 0 {
 			if err := r.scaleDeployment(ctx, r.cfg.InferenceNamespace, r.cfg.GlimmerDeployment, 0); err != nil {
+				if scaledAny {
+					return r.enterAbortRestoring(ctx, now, cr, all, "ScaleDownFailed",
+						fmt.Sprintf("scale-down failed partway (%v); routing through Restoring", err))
+				}
 				return err
 			}
+			scaledAny = true
 		}
 	}
 	if cr.Spec.Mode == types.ModeGLMOff {
 		if glmDesired > 0 {
 			if err := r.scaleLeaderWorkerSet(ctx, r.cfg.InferenceNamespace, r.cfg.GLMLWS, 0); err != nil {
+				if scaledAny {
+					return r.enterAbortRestoring(ctx, now, cr, all, "ScaleDownFailed",
+						fmt.Sprintf("scale-down failed partway after Glimmer scaled down (%v); routing through Restoring", err))
+				}
 				return err
 			}
+			scaledAny = true
 		}
 	}
 
@@ -571,16 +764,43 @@ func (r *Reconciler) reconcileDraining(ctx context.Context, now time.Time, cr *t
 	)
 }
 
-// Gate 4: Verify 0 target inference pods AND spark-memguard effective available
-// bytes >= target threshold BEFORE unholding spark-exclusive (while holding spark-residual).
+// Gate 4: Verify 0 target inference pods, 0 active spark-residual pods (when
+// opening spark-exclusive), AND spark-memguard effective available bytes >=
+// target threshold BEFORE unholding spark-exclusive. Enforces a bounded release
+// timeout that automatically routes through Restoring if memory fails to recover.
 func (r *Reconciler) reconcileVerifyingRelease(ctx context.Context, now time.Time, cr *types.ComputeReservation, all []*types.ComputeReservation) error {
+	if cr.Spec.Mode == types.ModeGLMShrink {
+		return r.failUnsupportedGLMShrink(ctx, now, cr)
+	}
 	if r.shouldRestore(now, cr) {
 		return r.enterRestoring(ctx, now, cr, all)
 	}
 
 	r.applyGatewayNotice(cr, types.PhaseVerifyingRelease)
 
-	// Verify target inference pods are 0.
+	releaseStart := cr.Metadata.CreationTimestamp
+	if cond := cr.Status.FindCondition(types.ConditionReleased); cond != nil && !cond.LastTransitionTime.IsZero() {
+		releaseStart = cond.LastTransitionTime
+	}
+	if releaseStart.IsZero() {
+		releaseStart = now
+	}
+	checkReleaseTimeout := func(detail string) (bool, error) {
+		if r.cfg.ReleaseTimeout > 0 && now.Sub(releaseStart) >= r.cfg.ReleaseTimeout {
+			return true, r.enterAbortRestoring(ctx, now, cr, all, "ReleaseTimeout",
+				fmt.Sprintf("physical memory release timed out after %s (%s); routing through Restoring to recover inference", r.cfg.ReleaseTimeout, detail))
+		}
+		return false, nil
+	}
+
+	// Ensure spark-residual stays held/draining throughout release verification.
+	if r.requiresResidualHold(cr) {
+		if err := r.setClusterQueueStopPolicy(ctx, r.cfg.ResidualQueue, r.desiredResidualStopPolicy(cr)); err != nil {
+			return err
+		}
+	}
+
+	// 1. Verify target inference pods are 0.
 	targetNodes := targetNodeNames(cr.Spec.Targets)
 	infPods, err := r.cluster.ListPodsOnNodes(ctx, []string{r.cfg.InferenceNamespace}, targetNodes)
 	if err != nil {
@@ -589,17 +809,43 @@ func (r *Reconciler) reconcileVerifyingRelease(ctx context.Context, now time.Tim
 	remaining := countTargetInferencePods(cr.Spec.Mode, infPods)
 	if remaining > 0 {
 		msg := fmt.Sprintf("waiting for %d target inference pod(s) to terminate before checking memory release", remaining)
+		if timedOut, tErr := checkReleaseTimeout(msg); timedOut {
+			return tErr
+		}
 		return r.updateStatusOnly(ctx, now, cr, msg,
 			types.Condition{Type: types.ConditionReleased, Status: types.ConditionFalse, Reason: "WaitingForPodTermination", Message: msg})
 	}
 
-	// Query spark-memguard effective_available_bytes on every target Spark.
+	// 2. Blocker B2 / High H2: Before opening spark-exclusive, verify ZERO
+	// active/non-terminal spark-residual borrower pods exist on target Sparks,
+	// including Pending unassigned pods (NodeName == "") queued on spark.
+	if cr.Spec.Mode == types.ModeGLMOff {
+		allBorrowerPods, err := r.cluster.ListPodsOnNodes(ctx, r.cfg.BorrowerNamespaces, nil)
+		if err != nil {
+			return fmt.Errorf("list borrower pods for residual drain check: %w", err)
+		}
+		activeResidual := filterActiveResidualPods(allBorrowerPods, r.cfg.ResidualQueue, r.cfg.ExclusiveQueue, targetNodes)
+		if len(activeResidual) > 0 {
+			msg := fmt.Sprintf("waiting for %d active spark-residual pod(s) to drain before opening %s",
+				len(activeResidual), r.cfg.ExclusiveQueue)
+			if timedOut, tErr := checkReleaseTimeout(msg); timedOut {
+				return tErr
+			}
+			return r.updateStatusOnly(ctx, now, cr, msg,
+				types.Condition{Type: types.ConditionReleased, Status: types.ConditionFalse, Reason: "WaitingForResidualDrain", Message: msg})
+		}
+	}
+
+	// 3. Query spark-memguard effective_available_bytes on every target Spark.
 	threshold := cr.Spec.EffectiveMinAvailableBytes()
 	var minObserved int64 = -1
 	for _, target := range cr.Spec.Targets {
 		avail, err := r.metrics.GetEffectiveAvailableBytes(ctx, target)
 		if err != nil {
 			msg := fmt.Sprintf("waiting for spark-memguard effective_available_bytes on %s: %v", target, err)
+			if timedOut, tErr := checkReleaseTimeout(msg); timedOut {
+				return tErr
+			}
 			return r.updateStatusOnly(ctx, now, cr, msg,
 				types.Condition{Type: types.ConditionReleased, Status: types.ConditionFalse, Reason: "MemguardScrapeFailed", Message: msg})
 		}
@@ -609,6 +855,9 @@ func (r *Reconciler) reconcileVerifyingRelease(ctx context.Context, now time.Tim
 		if avail < threshold {
 			msg := fmt.Sprintf("waiting for physical memory release on %s: effective_available=%d bytes < threshold=%d bytes",
 				target, avail, threshold)
+			if timedOut, tErr := checkReleaseTimeout(msg); timedOut {
+				return tErr
+			}
 			return r.updateStatusOnly(ctx, now, cr, msg,
 				types.Condition{Type: types.ConditionReleased, Status: types.ConditionFalse, Reason: "WaitingForMemoryRelease", Message: msg})
 		}
@@ -617,10 +866,11 @@ func (r *Reconciler) reconcileVerifyingRelease(ctx context.Context, now time.Tim
 		minObserved = 0
 	}
 
-	// Kueue quota switch (for glm-off): ALWAYS hold spark-residual BEFORE
-	// unholding spark-exclusive so 28 GiB + 96 GiB can never double-book (#2195).
+	// 4. Kueue quota switch (for glm-off): spark-residual is HoldAndDrain with 0
+	// active residual pods AND physical memory meets threshold, so opening
+	// spark-exclusive can never double-book 28 GiB + 96 GiB (#2195).
 	if cr.Spec.Mode == types.ModeGLMOff {
-		if err := r.setClusterQueueStopPolicy(ctx, r.cfg.ResidualQueue, StopPolicyHold); err != nil {
+		if err := r.setClusterQueueStopPolicy(ctx, r.cfg.ResidualQueue, StopPolicyHoldAndDrain); err != nil {
 			return err
 		}
 		if err := r.setClusterQueueStopPolicy(ctx, r.cfg.ExclusiveQueue, StopPolicyNone); err != nil {
@@ -641,26 +891,52 @@ func (r *Reconciler) reconcileVerifyingRelease(ctx context.Context, now time.Tim
 	)
 }
 
-// Active phase: enforce gateway notice idempotently and watch TTL / deletion / cancellation.
+// Active phase: re-assert Kueue stopPolicies against external drift (e.g. Flux
+// hourly reconcile), enforce gateway notice idempotently, and watch TTL /
+// deletion / cancellation.
 func (r *Reconciler) reconcileActive(ctx context.Context, now time.Time, cr *types.ComputeReservation, all []*types.ComputeReservation) error {
+	if cr.Spec.Mode == types.ModeGLMShrink {
+		return r.failUnsupportedGLMShrink(ctx, now, cr)
+	}
 	if r.shouldRestore(now, cr) {
 		return r.enterRestoring(ctx, now, cr, all)
+	}
+	// High H1: Re-assert spark-residual BEFORE spark-exclusive on every active
+	// tick so external Flux reconciles of clusterqueues.yaml cannot silently
+	// re-hold spark-exclusive or double-book spark-residual during an active lease.
+	if r.requiresResidualHold(cr) {
+		if err := r.setClusterQueueStopPolicy(ctx, r.cfg.ResidualQueue, r.desiredResidualStopPolicy(cr)); err != nil {
+			return err
+		}
+	}
+	if cr.Spec.Mode == types.ModeGLMOff {
+		if err := r.setClusterQueueStopPolicy(ctx, r.cfg.ExclusiveQueue, StopPolicyNone); err != nil {
+			return err
+		}
 	}
 	// Keep in-memory Handoff synchronized across controller restarts.
 	r.applyGatewayNotice(cr, types.PhaseActive)
 	return nil
 }
 
-// Gate 5: Guaranteed Auto-Restoration on Expiry / Deletion / Cancellation.
+// Gate 5: Guaranteed Auto-Restoration on Expiry / Deletion / Cancellation / Abort.
 func (r *Reconciler) reconcileRestoring(ctx context.Context, now time.Time, cr *types.ComputeReservation, all []*types.ComputeReservation) error {
+	if cr.Spec.Mode == types.ModeGLMShrink {
+		return r.failUnsupportedGLMShrink(ctx, now, cr)
+	}
+
 	finalPhase := types.PhaseCompleted
-	if r.isExpired(now, cr) && cr.Metadata.DeletionTimestamp == nil && !cr.Spec.Canceled {
+	if isAbortRestore(cr) {
+		finalPhase = types.PhaseFailed
+	} else if r.isExpired(now, cr) && cr.Metadata.DeletionTimestamp == nil && !cr.Spec.Canceled {
 		finalPhase = types.PhaseExpired
 	}
 
-	// Step 1: Hold spark-exclusive immediately when restoring from glm-off.
+	// Step 1 (Blocker B3 / High H3): Patch spark-exclusive to HoldAndDrain FIRST
+	// so Kueue cleanly evicts ONLY spark-exclusive-owned workloads and keeps
+	// owning Job controllers suspended while GLM scales up.
 	if cr.Spec.Mode == types.ModeGLMOff {
-		if err := r.setClusterQueueStopPolicy(ctx, r.cfg.ExclusiveQueue, StopPolicyHold); err != nil {
+		if err := r.setClusterQueueStopPolicy(ctx, r.cfg.ExclusiveQueue, StopPolicyHoldAndDrain); err != nil {
 			return err
 		}
 	}
@@ -668,35 +944,53 @@ func (r *Reconciler) reconcileRestoring(ctx context.Context, now time.Time, cr *
 	// Keep gateway fenced while restoring (Refuse for glm-off, Hold 45s for glimmer-off).
 	r.applyGatewayNotice(cr, types.PhaseRestoring)
 
-	// Step 2: Wait for borrower pods in compute/build-jobs on target Sparks to exit.
-	// If the lease TTL has expired, evict remaining borrower pods so GLM restoration
-	// is guaranteed and never collides with a 96 GiB exclusive job.
+	// Step 2: Wait for spark-exclusive / reservation-owned borrower pods to
+	// terminate. NEVER blindly delete unrelated spark-residual pods on expiry!
 	if cr.Spec.Mode != types.ModeQuiet {
 		targetNodes := targetNodeNames(cr.Spec.Targets)
-		borrowerPods, err := r.cluster.ListPodsOnNodes(ctx, r.cfg.BorrowerNamespaces, targetNodes)
+		borrowerPods, err := r.cluster.ListPodsOnNodes(ctx, r.cfg.BorrowerNamespaces, nil)
 		if err != nil {
 			return fmt.Errorf("list borrower pods: %w", err)
 		}
-		activeBorrowers := filterActiveBorrowerPods(borrowerPods)
-		if len(activeBorrowers) > 0 {
+		activeExclusive := filterExclusiveBorrowerPods(borrowerPods, cr.Spec.Mode, r.cfg.ExclusiveQueue, cr.Metadata.Name, targetNodes)
+		if len(activeExclusive) > 0 {
 			expired := r.isExpired(now, cr)
 			if expired {
-				for _, pod := range activeBorrowers {
-					if pod.DeletionTimestamp == nil {
+				for _, pod := range activeExclusive {
+					// Kueue HoldAndDrain cleanly evicts spark-exclusive workloads
+					// without fighting Job controllers; only directly evict bare
+					// non-Kueue pods explicitly bound to this reservation label.
+					if pod.DeletionTimestamp == nil &&
+						pod.Labels[KueueQueueNameLabel] == "" &&
+						pod.Labels[ReservationLabelKey] == cr.Metadata.Name {
 						if delErr := r.deletePod(ctx, pod.Namespace, pod.Name); delErr != nil {
 							return delErr
 						}
 					}
 				}
 			}
-			msg := fmt.Sprintf("waiting for %d borrower pod(s) on target Sparks to terminate before restoring inference (evicting=%t)",
-				len(activeBorrowers), expired)
+			msg := fmt.Sprintf("waiting for %d exclusive/reservation borrower pod(s) on target Sparks to terminate before restoring inference",
+				len(activeExclusive))
 			return r.updateStatusOnly(ctx, now, cr, msg,
 				types.Condition{Type: types.ConditionRestored, Status: types.ConditionUnknown, Reason: "WaitingForBorrowers", Message: msg})
 		}
 	}
 
+	// In dry-run mode, NEVER issue /v1/chat/completions smoke-test POSTs or
+	// mutate workloads/queues/status; log the planned restoration cleanly.
+	if r.cfg.DryRun {
+		r.logger.Info("dry-run: planned Gate 5 restoration (skipping scale-up, smoke probes, and queue restore)",
+			"dry_run", true,
+			"reservation", cr.Metadata.Name,
+			"mode", cr.Spec.Mode,
+			"planned_final_phase", finalPhase,
+		)
+		return nil
+	}
+
 	// Step 3: Restore inference workloads and run real non-cached smoke tests.
+	// Track every model whose smoke probe actually executed and succeeded.
+	var probedModels []string
 	switch cr.Spec.Mode {
 	case types.ModeQuiet:
 		// Quiet mode never disrupted inference.
@@ -721,9 +1015,11 @@ func (r *Reconciler) reconcileRestoring(ctx context.Context, now time.Time, cr *
 				return r.updateStatusOnly(ctx, now, cr, msg,
 					types.Condition{Type: types.ConditionRestored, Status: types.ConditionUnknown, Reason: "WaitingForGlimmerReady", Message: msg})
 			}
-			if err := r.probe.SmokeTest(ctx, types.ModelGlimmer); err != nil {
+			if err := r.runSmokeTest(ctx, types.ModelGlimmer); err != nil {
 				return r.handleSmokeTestFailure(ctx, now, cr, types.ModelGlimmer, err)
 			}
+			r.unblockModel(types.ModelGlimmer)
+			probedModels = append(probedModels, types.ModelGlimmer)
 		}
 
 	case types.ModeGLMOff:
@@ -746,9 +1042,11 @@ func (r *Reconciler) reconcileRestoring(ctx context.Context, now time.Time, cr *
 				return r.updateStatusOnly(ctx, now, cr, msg,
 					types.Condition{Type: types.ConditionRestored, Status: types.ConditionUnknown, Reason: "WaitingForGLMReady", Message: msg})
 			}
-			if err := r.probe.SmokeTest(ctx, types.ModelGLM); err != nil {
+			if err := r.runSmokeTest(ctx, types.ModelGLM); err != nil {
 				return r.handleSmokeTestFailure(ctx, now, cr, types.ModelGLM, err)
 			}
+			r.unblockModel(types.ModelGLM)
+			probedModels = append(probedModels, types.ModelGLM)
 		}
 
 		targetGlimmer := r.restoreGlimmerTarget(cr)
@@ -770,26 +1068,18 @@ func (r *Reconciler) reconcileRestoring(ctx context.Context, now time.Time, cr *
 				return r.updateStatusOnly(ctx, now, cr, msg,
 					types.Condition{Type: types.ConditionRestored, Status: types.ConditionUnknown, Reason: "WaitingForGlimmerReady", Message: msg})
 			}
-			if err := r.probe.SmokeTest(ctx, types.ModelGlimmer); err != nil {
+			if err := r.runSmokeTest(ctx, types.ModelGlimmer); err != nil {
 				return r.handleSmokeTestFailure(ctx, now, cr, types.ModelGlimmer, err)
 			}
+			r.unblockModel(types.ModelGlimmer)
+			probedModels = append(probedModels, types.ModelGlimmer)
 		}
 	}
 
-	// If a prior restoration lock was active and this mode didn't probe GLM directly,
-	// ensure GLM health + smoke test passes before clearing the lock.
-	if blocked, _ := r.RestorationBlocked(); blocked {
-		if cr.Spec.Mode != types.ModeGLMOff {
-			if err := r.verifyGLMHealthy(ctx); err != nil {
-				return r.handleSmokeTestFailure(ctx, now, cr, types.ModelGLM, err)
-			}
-		}
-		r.setRestorationBlocked(false, "")
-	}
-
-	// Step 4: Only AFTER smoke tests pass, restore spark-residual (if no other
-	// active reservation still requires it held), restore Handoff to PassThrough,
-	// mark Completed/Expired with Restored=True, and remove finalizer.
+	// Step 4: Only AFTER smoke tests pass for all restored models, restore
+	// spark-residual (if no other active reservation still requires it held),
+	// restore Handoff to PassThrough, mark terminal phase with Restored=True,
+	// and remove finalizer.
 	if r.requiresResidualHold(cr) && !r.otherReservationHoldsResidual(cr, all) {
 		if err := r.setClusterQueueStopPolicy(ctx, r.cfg.ResidualQueue, StopPolicyNone); err != nil {
 			return err
@@ -799,10 +1089,19 @@ func (r *Reconciler) reconcileRestoring(ctx context.Context, now time.Time, cr *
 
 	restoredAt := now
 	cr.Status.RestoredAt = &restoredAt
-	msg := "inference restored and verified via real-token smoke test"
-	if cr.Spec.Mode == types.ModeQuiet {
+
+	// Never claim "verified via real-token smoke test" unless smoke probe(s)
+	// actually executed and succeeded for restored model(s).
+	var msg string
+	switch {
+	case cr.Spec.Mode == types.ModeQuiet:
 		msg = "quiet reservation released and spark-residual restored"
+	case len(probedModels) > 0:
+		msg = fmt.Sprintf("inference restored and verified via real-token smoke test (%s)", strings.Join(probedModels, ", "))
+	default:
+		msg = "reservation released; no inference workloads required restoration"
 	}
+
 	if err := r.transitionStatus(ctx, now, cr, finalPhase, msg,
 		types.Condition{Type: types.ConditionRestored, Status: types.ConditionTrue, Reason: "Restored", Message: msg},
 		types.Condition{Type: types.ConditionReady, Status: types.ConditionFalse, Reason: finalPhase, Message: msg},
@@ -812,9 +1111,24 @@ func (r *Reconciler) reconcileRestoring(ctx context.Context, now time.Time, cr *
 	return r.removeFinalizer(ctx, cr)
 }
 
+func (r *Reconciler) runSmokeTest(ctx context.Context, model string) error {
+	if r.cfg.DryRun {
+		r.logger.Info("dry-run: skipping real-token smoke test", "dry_run", true, "model", model)
+		return nil
+	}
+	if r.reg != nil {
+		r.reg.TouchHeartbeat(r.clock.Now().UTC())
+	}
+	err := r.probe.SmokeTest(ctx, model)
+	if r.reg != nil {
+		r.reg.TouchHeartbeat(r.clock.Now().UTC())
+	}
+	return err
+}
+
 func (r *Reconciler) handleSmokeTestFailure(ctx context.Context, now time.Time, cr *types.ComputeReservation, model string, smokeErr error) error {
 	msg := fmt.Sprintf("real-token smoke test failed for %s: %v", model, smokeErr)
-	r.setRestorationBlocked(true, msg)
+	r.blockModel(model, msg)
 	r.logger.Error("restoration smoke test failed; entering fail-closed RestorationBlocked state",
 		"reservation", cr.Metadata.Name,
 		"model", model,
@@ -826,16 +1140,33 @@ func (r *Reconciler) handleSmokeTestFailure(ctx context.Context, now time.Time, 
 	)
 }
 
-func (r *Reconciler) verifyGLMHealthy(ctx context.Context) error {
-	desired, ready, err := r.cluster.GetLeaderWorkerSetReplicas(ctx, r.cfg.InferenceNamespace, r.cfg.GLMLWS)
-	if err != nil {
-		return fmt.Errorf("check GLM LeaderWorkerSet health: %w", err)
+func (r *Reconciler) verifyModelHealthy(ctx context.Context, model string) error {
+	if r.cfg.DryRun {
+		return errors.New("cannot run active smoke probe in dry-run mode")
 	}
-	if desired < 1 || ready < 1 {
-		return fmt.Errorf("GLM LeaderWorkerSet %s not ready (desired=%d, ready=%d)", r.cfg.GLMLWS, desired, ready)
+	canon := types.NormalizeModel(model)
+	switch canon {
+	case types.ModelGLM:
+		desired, ready, err := r.cluster.GetLeaderWorkerSetReplicas(ctx, r.cfg.InferenceNamespace, r.cfg.GLMLWS)
+		if err != nil {
+			return fmt.Errorf("check GLM LeaderWorkerSet health: %w", err)
+		}
+		if desired < 1 || ready < 1 {
+			return fmt.Errorf("GLM LeaderWorkerSet %s not ready (desired=%d, ready=%d)", r.cfg.GLMLWS, desired, ready)
+		}
+	case types.ModelGlimmer:
+		desired, ready, err := r.cluster.GetDeploymentReplicas(ctx, r.cfg.InferenceNamespace, r.cfg.GlimmerDeployment)
+		if err != nil {
+			return fmt.Errorf("check Glimmer Deployment health: %w", err)
+		}
+		if desired < 1 || ready < 1 {
+			return fmt.Errorf("Glimmer Deployment %s not ready (desired=%d, ready=%d)", r.cfg.GlimmerDeployment, desired, ready)
+		}
+	default:
+		return fmt.Errorf("unknown model %q for health verification", canon)
 	}
-	if err := r.probe.SmokeTest(ctx, types.ModelGLM); err != nil {
-		return fmt.Errorf("GLM smoke test failed: %w", err)
+	if err := r.runSmokeTest(ctx, canon); err != nil {
+		return fmt.Errorf("%s smoke test failed: %w", canon, err)
 	}
 	return nil
 }
@@ -862,6 +1193,39 @@ func (r *Reconciler) enterRestoring(ctx context.Context, now time.Time, cr *type
 		return nil
 	}
 	return r.reconcileRestoring(ctx, now, cr, all)
+}
+
+func (r *Reconciler) enterAbortRestoring(ctx context.Context, now time.Time, cr *types.ComputeReservation, all []*types.ComputeReservation, reason, msg string) error {
+	conds := []types.Condition{
+		{Type: types.ConditionReady, Status: types.ConditionFalse, Reason: reason, Message: msg},
+	}
+	switch reason {
+	case "ReleaseTimeout":
+		conds = append(conds, types.Condition{Type: types.ConditionReleased, Status: types.ConditionFalse, Reason: reason, Message: msg})
+	default:
+		conds = append(conds, types.Condition{Type: types.ConditionDrained, Status: types.ConditionFalse, Reason: reason, Message: msg})
+	}
+	if err := r.transitionStatus(ctx, now, cr, types.PhaseRestoring, msg, conds...); err != nil {
+		return err
+	}
+	if r.cfg.DryRun {
+		return nil
+	}
+	return r.reconcileRestoring(ctx, now, cr, all)
+}
+
+func isAbortRestore(cr *types.ComputeReservation) bool {
+	if cond := cr.Status.FindCondition(types.ConditionDrained); cond != nil && cond.Status == types.ConditionFalse {
+		if cond.Reason == "DrainTimeout" || cond.Reason == "ScaleDownFailed" {
+			return true
+		}
+	}
+	if cond := cr.Status.FindCondition(types.ConditionReleased); cond != nil && cond.Status == types.ConditionFalse {
+		if cond.Reason == "ReleaseTimeout" {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Reconciler) abortDrainTimeout(ctx context.Context, now time.Time, cr *types.ComputeReservation, all []*types.ComputeReservation, detail string) error {
@@ -913,6 +1277,13 @@ func (r *Reconciler) requiresResidualHold(cr *types.ComputeReservation) bool {
 	}
 }
 
+func (r *Reconciler) desiredResidualStopPolicy(cr *types.ComputeReservation) string {
+	if cr.Spec.Mode == types.ModeGLMOff {
+		return StopPolicyHoldAndDrain
+	}
+	return StopPolicyHold
+}
+
 func (r *Reconciler) otherReservationHoldsResidual(self *types.ComputeReservation, all []*types.ComputeReservation) bool {
 	for _, other := range all {
 		if other.Metadata.Name == self.Metadata.Name {
@@ -958,6 +1329,20 @@ func (r *Reconciler) modelsToDrain(cr *types.ComputeReservation, glimmerDesired,
 	return models
 }
 
+func (r *Reconciler) savedReplicasComplete(cr *types.ComputeReservation) bool {
+	if cr.Status.SavedReplicas == nil {
+		return false
+	}
+	switch cr.Spec.Mode {
+	case types.ModeGlimmerOff:
+		return cr.Status.SavedReplicas.Glimmer != nil
+	case types.ModeGLMOff:
+		return cr.Status.SavedReplicas.Glimmer != nil && cr.Status.SavedReplicas.GLM != nil
+	default:
+		return true
+	}
+}
+
 func (r *Reconciler) recordSavedReplicas(cr *types.ComputeReservation, glimmerDesired, glmDesired int32) {
 	if cr.Status.SavedReplicas == nil {
 		cr.Status.SavedReplicas = &types.SavedReplicas{}
@@ -970,6 +1355,50 @@ func (r *Reconciler) recordSavedReplicas(cr *types.ComputeReservation, glimmerDe
 		v := glmDesired
 		cr.Status.SavedReplicas.GLM = &v
 	}
+}
+
+func (r *Reconciler) persistSavedReplicas(ctx context.Context, _ time.Time, cr *types.ComputeReservation, glimmerDesired, glmDesired int32) error {
+	if r.savedReplicasComplete(cr) {
+		return nil
+	}
+	if r.cfg.DryRun {
+		r.logger.Info("dry-run: planned savedReplicas status persistence",
+			"dry_run", true,
+			"reservation", cr.Metadata.Name,
+			"glimmer", glimmerDesired,
+			"glm", glmDesired,
+		)
+		return nil
+	}
+	next := cr.DeepCopy()
+	r.recordSavedReplicas(next, glimmerDesired, glmDesired)
+	next.Status.ObservedGeneration = next.Metadata.Generation
+	if next.Status.Phase == "" {
+		next.Status.Phase = types.PhaseDraining
+	}
+	updated, err := r.cluster.UpdateReservationStatus(ctx, next)
+	if err != nil {
+		return fmt.Errorf("persist savedReplicas on %s before scale-down: %w", cr.Metadata.Name, err)
+	}
+	if updated == nil || !r.savedReplicasComplete(updated) {
+		return fmt.Errorf("persist savedReplicas on %s did not verify persisted replica counts", cr.Metadata.Name)
+	}
+	cr.Metadata.ResourceVersion = updated.Metadata.ResourceVersion
+	cr.Status = updated.Status
+	return nil
+}
+
+func (r *Reconciler) hasScaledDown(cr *types.ComputeReservation, glimmerDesired, glmDesired int32) bool {
+	if cr.Status.SavedReplicas == nil {
+		return false
+	}
+	if cr.Status.SavedReplicas.Glimmer != nil && *cr.Status.SavedReplicas.Glimmer > 0 && glimmerDesired < *cr.Status.SavedReplicas.Glimmer {
+		return true
+	}
+	if cr.Status.SavedReplicas.GLM != nil && *cr.Status.SavedReplicas.GLM > 0 && glmDesired < *cr.Status.SavedReplicas.GLM {
+		return true
+	}
+	return false
 }
 
 func (r *Reconciler) restoreGlimmerTarget(cr *types.ComputeReservation) int32 {
@@ -1111,9 +1540,6 @@ func (r *Reconciler) transitionStatus(ctx context.Context, now time.Time, cr *ty
 			"to", nextPhase,
 			"message", msg,
 		)
-		if r.reg != nil && fromPhase != nextPhase {
-			r.reg.IncTransition(cr.Spec.Mode, fromPhase, nextPhase)
-		}
 		return nil
 	}
 
@@ -1263,7 +1689,7 @@ func (r *Reconciler) setClusterQueueStopPolicy(ctx context.Context, name, policy
 
 func (r *Reconciler) deletePod(ctx context.Context, namespace, name string) error {
 	if r.cfg.DryRun {
-		r.logger.Info("dry-run: planned expired borrower pod eviction",
+		r.logger.Info("dry-run: planned expired reservation pod eviction",
 			"dry_run", true,
 			"namespace", namespace,
 			"pod", name,
@@ -1271,9 +1697,9 @@ func (r *Reconciler) deletePod(ctx context.Context, namespace, name string) erro
 		return nil
 	}
 	if err := r.cluster.DeletePod(ctx, namespace, name); err != nil {
-		return fmt.Errorf("evict borrower pod %s/%s: %w", namespace, name, err)
+		return fmt.Errorf("evict reservation pod %s/%s: %w", namespace, name, err)
 	}
-	r.logger.Info("evicted expired borrower pod", "namespace", namespace, "pod", name)
+	r.logger.Info("evicted expired reservation pod", "namespace", namespace, "pod", name)
 	return nil
 }
 
@@ -1307,13 +1733,90 @@ func countTargetInferencePods(mode string, pods []PodSummary) int {
 	return count
 }
 
-func filterActiveBorrowerPods(pods []PodSummary) []PodSummary {
+// filterActiveResidualPods returns active/non-terminal borrower pods that could
+// consume Spark residual capacity (including Pending unassigned pods queued on
+// spark) so spark-exclusive is never opened while residual workloads remain.
+func filterActiveResidualPods(pods []PodSummary, residualQueue, exclusiveQueue string, targetNodes []string) []PodSummary {
 	var out []PodSummary
 	for _, p := range pods {
 		if p.Phase == "Succeeded" || p.Phase == "Failed" {
 			continue
 		}
 		if p.Labels[ControllerAppLabelKey] == ControllerAppLabelValue {
+			continue
+		}
+		queueName := p.Labels[KueueQueueNameLabel]
+		if queueName == LocalQueueSpark || queueName == residualQueue {
+			// Include both Spark-scheduled residual pods and Pending unassigned
+			// pods (NodeName == "") queued on spark unless scheduling-gated.
+			if p.NodeName == "" {
+				if !p.HasSchedulingGates {
+					out = append(out, p)
+				}
+				continue
+			}
+			if slices.Contains(targetNodes, p.NodeName) {
+				out = append(out, p)
+			}
+			continue
+		}
+		if queueName == exclusiveQueue {
+			// Never block opening spark-exclusive on a Pending unassigned exclusive
+			// pod waiting for spark-exclusive itself to open, but do still block if
+			// an already-scheduled pod occupies a target Spark.
+			if p.NodeName == "" {
+				continue
+			}
+			if slices.Contains(targetNodes, p.NodeName) {
+				out = append(out, p)
+			}
+			continue
+		}
+		if p.NodeName != "" {
+			if slices.Contains(targetNodes, p.NodeName) {
+				out = append(out, p)
+			}
+			continue
+		}
+		if !p.HasSchedulingGates && targetsSparkBySelector(p.NodeSelector, targetNodes) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func targetsSparkBySelector(sel map[string]string, targetNodes []string) bool {
+	if len(sel) == 0 {
+		return false
+	}
+	if host, ok := sel["kubernetes.io/hostname"]; ok && slices.Contains(targetNodes, host) {
+		return true
+	}
+	return sel["lab.kelch.io/pool"] == "spark"
+}
+
+// filterExclusiveBorrowerPods returns active/non-terminal pods owned by
+// spark-exclusive or explicitly labeled with the current reservation.
+// Unrelated spark-residual pods are never included and never evicted.
+func filterExclusiveBorrowerPods(pods []PodSummary, mode, exclusiveQueue, reservationName string, targetNodes []string) []PodSummary {
+	var out []PodSummary
+	for _, p := range pods {
+		if p.Phase == "Succeeded" || p.Phase == "Failed" {
+			continue
+		}
+		if p.Labels[ControllerAppLabelKey] == ControllerAppLabelValue {
+			continue
+		}
+		if p.HasSchedulingGates {
+			continue
+		}
+		queueName := p.Labels[KueueQueueNameLabel]
+		ownedByExclusive := mode == types.ModeGLMOff && queueName == exclusiveQueue
+		ownedByReservation := reservationName != "" && p.Labels[ReservationLabelKey] == reservationName
+		if !ownedByExclusive && !ownedByReservation {
+			continue
+		}
+		if p.NodeName != "" && !slices.Contains(targetNodes, p.NodeName) {
 			continue
 		}
 		out = append(out, p)

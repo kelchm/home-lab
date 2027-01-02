@@ -67,14 +67,36 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Refuse to replace a published version
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if answer="$(docker manifest inspect "$IMAGE:$VERSION" 2>&1)"; then
-            echo "$IMAGE:$VERSION is already published; raise VERSION to publish a change." >&2
-            exit 1
-          elif [[ "$answer" != *"manifest unknown"* ]]; then
-            echo "Cannot tell whether $IMAGE:$VERSION exists: $answer" >&2
-            exit 1
-          fi
+          set -euo pipefail
+          repo="${IMAGE#ghcr.io/}"
+          token="$(
+            curl -fsS --config - \
+              "https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull" \
+              <<< "user = \"${GITHUB_ACTOR}:${GITHUB_TOKEN}\"" | jq -er '.token'
+          )"
+          status="$(
+            curl -sS -o /dev/null -w '%{http_code}' --head --config - \
+              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+              "https://ghcr.io/v2/${repo}/manifests/${VERSION}" \
+              <<< "header = \"Authorization: Bearer ${token}\""
+          )"
+          case "${status}" in
+            200)
+              echo "${IMAGE}:${VERSION} is already published; raise VERSION to publish a change." >&2
+              exit 1
+              ;;
+            404)
+              echo "${IMAGE}:${VERSION} is absent in GHCR; proceeding to publish."
+              ;;
+            *)
+              echo "Cannot determine whether ${IMAGE}:${VERSION} exists (GHCR HTTP ${status}); failing closed." >&2
+              exit 1
+              ;;
+          esac
       # The amd64 half comes from the build cache above; arm64 cross-compiles
       # directly via Go without QEMU.
       - name: Build for both platforms, and publish from main

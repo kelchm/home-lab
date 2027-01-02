@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -220,11 +221,11 @@ func ValidateSpec(spec ComputeReservationSpec) error {
 	if len(spec.Reason) == 0 || strings.TrimSpace(spec.Reason) == "" {
 		return errors.New("spec.reason is required")
 	}
-	if len(spec.Reason) > MaxReasonLength {
-		return fmt.Errorf("spec.reason length %d exceeds maximum %d", len(spec.Reason), MaxReasonLength)
+	if reasonRunes := utf8.RuneCountInString(spec.Reason); reasonRunes > MaxReasonLength {
+		return fmt.Errorf("spec.reason length %d exceeds maximum %d", reasonRunes, MaxReasonLength)
 	}
-	if len(spec.Holder) > MaxHolderLength {
-		return fmt.Errorf("spec.holder length %d exceeds maximum %d", len(spec.Holder), MaxHolderLength)
+	if holderRunes := utf8.RuneCountInString(spec.Holder); holderRunes > MaxHolderLength {
+		return fmt.Errorf("spec.holder length %d exceeds maximum %d", holderRunes, MaxHolderLength)
 	}
 	if spec.MinAvailableBytes < 0 {
 		return fmt.Errorf("spec.minAvailableBytes must be >= 0, got %d", spec.MinAvailableBytes)

@@ -3,12 +3,14 @@ package k8s
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kelchm/home-lab/tools/compute-controller/internal/types"
 )
@@ -40,25 +42,52 @@ spark_memguard_effective_available_bytes 107374182400
 	}
 }
 
-func TestClientCRUDScalingAndClusterQueue(t *testing.T) {
+func TestClientCRUDScalingSubresourceFinalizerRVAndMemguardReadiness(t *testing.T) {
 	var seenAuth string
-	var seenPatchBody map[string]any
+	var seenDeployScalePath string
+	var seenLWSScalePath string
+	var seenFinalizerPatch map[string]any
+	var seenQueuePatch map[string]any
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenAuth = r.Header.Get("Authorization")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/apis/compute.home.kelch.io/v1alpha1/namespaces/compute/computereservations":
-			_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"res-1","namespace":"compute"},"spec":{"mode":"quiet","targets":["spark-1"],"ttl":"10m","reason":"test"}}]}`))
-		case r.Method == http.MethodPatch && r.URL.Path == "/apis/apps/v1/namespaces/inference/deployments/glimmer15-mia":
-			_ = json.NewDecoder(r.Body).Decode(&seenPatchBody)
+			_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"res-1","namespace":"compute","resourceVersion":"42"},"spec":{"mode":"quiet","targets":["spark-1"],"ttl":"10m","reason":"test"}}]}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/apis/compute.home.kelch.io/v1alpha1/namespaces/compute/computereservations/res-1":
+			_ = json.NewDecoder(r.Body).Decode(&seenFinalizerPatch)
+			meta := seenFinalizerPatch["metadata"].(map[string]any)
+			if meta["resourceVersion"] == "stale-rv" {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"message":"conflict"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"metadata":{"name":"res-1","namespace":"compute","resourceVersion":"43","finalizers":["compute.home.kelch.io/reservation-restore"]}}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/apis/apps/v1/namespaces/inference/deployments/glimmer15-mia/scale":
+			seenDeployScalePath = r.URL.Path
 			_, _ = w.Write([]byte(`{}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/apis/leaderworkerset.x-k8s.io/v1/namespaces/inference/leaderworkersets/glm53-native-tp2":
 			_, _ = w.Write([]byte(`{"spec":{"replicas":1},"status":{"readyReplicas":1}}`))
-		case r.Method == http.MethodPatch && r.URL.Path == "/apis/kueue.x-k8s.io/v1beta2/clusterqueues/spark-exclusive":
-			_ = json.NewDecoder(r.Body).Decode(&seenPatchBody)
+		case r.Method == http.MethodPatch && r.URL.Path == "/apis/leaderworkerset.x-k8s.io/v1/namespaces/inference/leaderworkersets/glm53-native-tp2/scale":
+			seenLWSScalePath = r.URL.Path
 			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/apis/kueue.x-k8s.io/v1beta2/clusterqueues/spark-exclusive":
+			_ = json.NewDecoder(r.Body).Decode(&seenQueuePatch)
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/compute/pods":
+			_, _ = w.Write([]byte(`{"items":[
+				{"metadata":{"name":"pending-residual","namespace":"compute","labels":{"kueue.x-k8s.io/queue-name":"spark"}},"spec":{"nodeName":"","nodeSelector":{"lab.kelch.io/pool":"spark"}},"status":{"phase":"Pending"}},
+				{"metadata":{"name":"gated-exclusive","namespace":"compute","labels":{"kueue.x-k8s.io/queue-name":"spark-exclusive"}},"spec":{"nodeName":"","schedulingGates":[{"name":"kueue.x-k8s.io/admission"}]},"status":{"phase":"Pending"}}
+			]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/kube-system/pods":
-			_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"spark-memguard-1","namespace":"kube-system"},"spec":{"nodeName":"k8s-prod-spark-1"},"status":{"phase":"Running","podIP":"10.42.1.5"}}]}`))
+			// First two pods on spark-1 are terminating or NotReady; only third is Running + Ready=True + non-terminating.
+			// spark-2 has only a NotReady pod and must fail discovery.
+			_, _ = w.Write([]byte(`{"items":[
+				{"metadata":{"name":"spark-memguard-terminating","namespace":"kube-system","deletionTimestamp":"2027-01-02T12:00:00Z"},"spec":{"nodeName":"k8s-prod-spark-1"},"status":{"phase":"Running","podIP":"10.42.1.1","conditions":[{"type":"Ready","status":"True"}]}},
+				{"metadata":{"name":"spark-memguard-notready","namespace":"kube-system"},"spec":{"nodeName":"k8s-prod-spark-1"},"status":{"phase":"Running","podIP":"10.42.1.2","conditions":[{"type":"Ready","status":"False"}]}},
+				{"metadata":{"name":"spark-memguard-healthy","namespace":"kube-system"},"spec":{"nodeName":"k8s-prod-spark-1"},"status":{"phase":"Running","podIP":"10.42.1.5","conditions":[{"type":"Ready","status":"True"}]}},
+				{"metadata":{"name":"spark-memguard-s2-notready","namespace":"kube-system"},"spec":{"nodeName":"k8s-prod-spark-2"},"status":{"phase":"Running","podIP":"10.42.2.2","conditions":[{"type":"Ready","status":"False"}]}}
+			]}`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/namespaces/compute/pods/gone":
 			w.WriteHeader(http.StatusNotFound)
 		default:
@@ -83,18 +112,68 @@ func TestClientCRUDScalingAndClusterQueue(t *testing.T) {
 		t.Fatalf("Authorization = %q, want Bearer test-sa-token", seenAuth)
 	}
 
+	// Optimistic concurrency on finalizer patch includes metadata.resourceVersion.
+	cr := list[0].DeepCopy()
+	cr.AddFinalizer(types.FinalizerName)
+	updated, err := c.UpdateReservation(ctx, cr)
+	if err != nil || updated.Metadata.ResourceVersion != "43" {
+		t.Fatalf("UpdateReservation = (%+v, %v)", updated, err)
+	}
+	metaPatch := seenFinalizerPatch["metadata"].(map[string]any)
+	if metaPatch["resourceVersion"] != "42" {
+		t.Fatalf("expected resourceVersion=42 in finalizer merge patch, got %+v", metaPatch)
+	}
+
+	// Stale resourceVersion returns 409 Conflict error.
+	cr.Metadata.ResourceVersion = "stale-rv"
+	if _, err := c.UpdateReservation(ctx, cr); err == nil || !strings.Contains(err.Error(), "409") {
+		t.Fatalf("expected 409 conflict on stale finalizer patch, got %v", err)
+	}
+
+	// Scaling strictly uses /scale subresources (never parent deployments/leaderworkersets).
 	if err := c.ScaleDeployment(ctx, "inference", "glimmer15-mia", 0); err != nil {
 		t.Fatalf("ScaleDeployment: %v", err)
+	}
+	if seenDeployScalePath != "/apis/apps/v1/namespaces/inference/deployments/glimmer15-mia/scale" {
+		t.Fatalf("ScaleDeployment hit %q, want /scale subresource", seenDeployScalePath)
 	}
 	if desired, ready, err := c.GetLeaderWorkerSetReplicas(ctx, "inference", "glm53-native-tp2"); err != nil || desired != 1 || ready != 1 {
 		t.Fatalf("GetLeaderWorkerSetReplicas = (%d, %d, %v)", desired, ready, err)
 	}
-	if err := c.SetClusterQueueStopPolicy(ctx, "spark-exclusive", "Hold"); err != nil {
+	if err := c.ScaleLeaderWorkerSet(ctx, "inference", "glm53-native-tp2", 0); err != nil {
+		t.Fatalf("ScaleLeaderWorkerSet: %v", err)
+	}
+	if seenLWSScalePath != "/apis/leaderworkerset.x-k8s.io/v1/namespaces/inference/leaderworkersets/glm53-native-tp2/scale" {
+		t.Fatalf("ScaleLeaderWorkerSet hit %q, want /scale subresource", seenLWSScalePath)
+	}
+
+	if err := c.SetClusterQueueStopPolicy(ctx, "spark-exclusive", "HoldAndDrain"); err != nil {
 		t.Fatalf("SetClusterQueueStopPolicy: %v", err)
 	}
-	if ip, err := c.DiscoverMemguardPodIP(ctx, types.NodeSpark1); err != nil || ip != "10.42.1.5" {
-		t.Fatalf("DiscoverMemguardPodIP = (%q, %v)", ip, err)
+	if seenQueuePatch["spec"].(map[string]any)["stopPolicy"] != "HoldAndDrain" {
+		t.Fatalf("unexpected queue patch: %+v", seenQueuePatch)
 	}
+
+	// ListPodsOnNodes with nil nodeNames includes Pending unassigned pods and SchedulingGates.
+	allPods, err := c.ListPodsOnNodes(ctx, []string{"compute"}, nil)
+	if err != nil || len(allPods) != 2 {
+		t.Fatalf("ListPodsOnNodes(nil) = (%+v, %v), want 2 pods", allPods, err)
+	}
+	if allPods[0].NodeName != "" || allPods[0].HasSchedulingGates || allPods[0].NodeSelector["lab.kelch.io/pool"] != "spark" {
+		t.Fatalf("unexpected pending-residual pod summary: %+v", allPods[0])
+	}
+	if !allPods[1].HasSchedulingGates {
+		t.Fatalf("expected gated-exclusive HasSchedulingGates=true: %+v", allPods[1])
+	}
+
+	// DiscoverMemguardPodIP skips terminating and NotReady pods, returning only the healthy Ready=True pod.
+	if ip, err := c.DiscoverMemguardPodIP(ctx, types.NodeSpark1); err != nil || ip != "10.42.1.5" {
+		t.Fatalf("DiscoverMemguardPodIP(spark-1) = (%q, %v), want (10.42.1.5, nil)", ip, err)
+	}
+	if _, err := c.DiscoverMemguardPodIP(ctx, types.NodeSpark2); err == nil {
+		t.Fatal("DiscoverMemguardPodIP(spark-2) should reject NotReady pod")
+	}
+
 	if err := c.DeletePod(ctx, "compute", "gone"); err != nil {
 		t.Fatalf("DeletePod on 404 should succeed cleanly, got %v", err)
 	}
@@ -121,26 +200,35 @@ func TestHTTPSmokeProbe(t *testing.T) {
 	probe := NewHTTPSmokeProbe(SmokeProbeConfig{
 		BaseURLs: map[string]string{types.ModelGLM: srv.URL},
 	})
+	if probe.timeout != DefaultSmokeProbeTimeout || probe.client.Timeout != 15*time.Second {
+		t.Fatalf("default probe timeout = (%s, %s), want 15s", probe.timeout, probe.client.Timeout)
+	}
 	ctx := context.Background()
 
-	// Valid standard content response.
+	// Valid standard content response with max_tokens=16.
 	replyStatus = http.StatusOK
 	replyBody = `{"choices":[{"message":{"content":"OK"}}]}`
 	if err := probe.SmokeTest(ctx, types.ModelGLM); err != nil {
 		t.Fatalf("expected smoke test pass, got %v", err)
 	}
-	if seenCacheControl != "no-cache" || seenMaxTokens != 1 || seenTemp != 0 {
+	if seenCacheControl != "no-cache" || seenMaxTokens != 16 || seenTemp != 0 {
 		t.Fatalf("unexpected request parameters: cache=%q max_tokens=%d temp=%v", seenCacheControl, seenMaxTokens, seenTemp)
 	}
 
-	// Valid reasoning_content response (for thinking models with max_tokens: 1).
+	// Whitespace/control-token choice passes when usage.completion_tokens > 0.
+	replyBody = `{"choices":[{"message":{"content":"\n"}}],"usage":{"completion_tokens":1}}`
+	if err := probe.SmokeTest(ctx, types.ModelGLM); err != nil {
+		t.Fatalf("expected whitespace choice with completion_tokens=1 to pass, got %v", err)
+	}
+
+	// Valid reasoning_content response.
 	replyBody = `{"choices":[{"message":{"content":"","reasoning_content":"O"}}]}`
 	if err := probe.SmokeTest(ctx, types.ModelGLM); err != nil {
 		t.Fatalf("expected reasoning_content pass, got %v", err)
 	}
 
-	// Empty choice fails.
-	replyBody = `{"choices":[{"message":{"content":""}}]}`
+	// Empty choice with zero completion tokens fails.
+	replyBody = `{"choices":[{"message":{"content":""}}],"usage":{"completion_tokens":0}}`
 	if err := probe.SmokeTest(ctx, types.ModelGLM); err == nil || !strings.Contains(err.Error(), "empty choice") {
 		t.Fatalf("expected empty choice failure, got %v", err)
 	}
@@ -153,7 +241,9 @@ func TestHTTPSmokeProbe(t *testing.T) {
 	}
 }
 
-func TestPrometheusScraperEndToEnd(t *testing.T) {
+func TestPrometheusScraperFreshnessAndAuth(t *testing.T) {
+	now := time.Date(2027, 1, 2, 12, 0, 30, 0, time.UTC)
+
 	tfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer read-token" {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -163,8 +253,9 @@ func TestPrometheusScraperEndToEnd(t *testing.T) {
 	}))
 	defer tfSrv.Close()
 
+	var mgBody string
 	mgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("spark_memguard_effective_available_bytes 103079215104\n"))
+		_, _ = w.Write([]byte(mgBody))
 	}))
 	defer mgSrv.Close()
 
@@ -177,14 +268,38 @@ func TestPrometheusScraperEndToEnd(t *testing.T) {
 		ModelMetricsURLs: map[string]string{types.ModelGLM: tfSrv.URL + "/metrics"},
 		ModelAPIKeyFiles: map[string]string{types.ModelGLM: keyFile},
 		MemguardURLs:     map[string]string{types.TargetSpark1: mgSrv.URL + "/metrics"},
+		NowFunc:          func() time.Time { return now },
 	})
 
 	running, err := scraper.GetInferenceRequestsRunning(context.Background(), types.ModelGLM)
 	if err != nil || running != 2 {
 		t.Fatalf("GetInferenceRequestsRunning = (%d, %v), want (2, nil)", running, err)
 	}
+
+	// Fresh sample (5s old <= 15s default) succeeds.
+	freshTs := float64(now.Add(-5*time.Second).UnixNano()) / 1e9
+	mgBody = fmt.Sprintf("spark_memguard_effective_available_bytes 103079215104\nspark_memguard_last_tick_timestamp_seconds %.3f\n", freshTs)
 	avail, err := scraper.GetEffectiveAvailableBytes(context.Background(), types.TargetSpark1)
 	if err != nil || avail != 103079215104 {
-		t.Fatalf("GetEffectiveAvailableBytes = (%d, %v), want (103079215104, nil)", avail, err)
+		t.Fatalf("fresh GetEffectiveAvailableBytes = (%d, %v), want (103079215104, nil)", avail, err)
+	}
+
+	// Stale sample (20s old > 15s default) is rejected.
+	staleTs := float64(now.Add(-20*time.Second).UnixNano()) / 1e9
+	mgBody = fmt.Sprintf("spark_memguard_effective_available_bytes 103079215104\nspark_memguard_last_tick_timestamp_seconds %.3f\n", staleTs)
+	if _, err := scraper.GetEffectiveAvailableBytes(context.Background(), types.TargetSpark1); err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("expected stale memguard sample rejected, got %v", err)
+	}
+
+	// Missing last_tick_timestamp_seconds is rejected.
+	mgBody = "spark_memguard_effective_available_bytes 103079215104\n"
+	if _, err := scraper.GetEffectiveAvailableBytes(context.Background(), types.TargetSpark1); err == nil || !strings.Contains(err.Error(), "last_tick_timestamp_seconds") {
+		t.Fatalf("expected missing last_tick_timestamp_seconds rejected, got %v", err)
+	}
+
+	// Zero last_tick_timestamp_seconds is rejected.
+	mgBody = "spark_memguard_effective_available_bytes 103079215104\nspark_memguard_last_tick_timestamp_seconds 0\n"
+	if _, err := scraper.GetEffectiveAvailableBytes(context.Background(), types.TargetSpark1); err == nil {
+		t.Fatal("expected zero last_tick_timestamp_seconds rejected")
 	}
 }

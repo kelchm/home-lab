@@ -199,10 +199,11 @@ EOF
         .spec.group == "compute.home.kelch.io" and
         .spec.scope == "Namespaced" and
         .spec.names.kind == "ComputeReservation" and
-        (.spec.names.shortNames | sort | join(",")) == "cr,cres" and
+        (.spec.names.shortNames | sort | join(",")) == "cres" and
         .spec.versions[0].name == "v1alpha1" and
         (.spec.versions[0].subresources | has("status")) and
         ([.spec.versions[0].additionalPrinterColumns[].name] | join(",")) == "MODE,TARGETS,PHASE,TTL,EXPIRES,AGE" and
+        ([.spec.versions[0].additionalPrinterColumns[] | select(.name == "EXPIRES" and .type == "string")] | length) == 1 and
         ([.spec.versions[0].schema.openAPIV3Schema.properties.spec["x-kubernetes-validations"][].rule] | map(contains("oldSelf.mode")) | any) and
         ([.spec.versions[0].schema.openAPIV3Schema.properties.spec["x-kubernetes-validations"][].rule] | map(contains("oldSelf.targets")) | any) and
         ([.spec.versions[0].schema.openAPIV3Schema.properties.spec["x-kubernetes-validations"][].rule] | map(contains("oldSelf.ttl")) | any) and
@@ -211,8 +212,8 @@ EOF
         ([.spec.versions[0].schema.openAPIV3Schema.properties.spec["x-kubernetes-validations"][].rule] | map(contains("glm-shrink")) | any)
     ' "${tmpdir}/rendered.yaml" > /dev/null
 
-    # Verify Deployment staging invariants (--dry-run=true, --allow-glm-shrink=false,
-    # restricted PSA, x86 core placement, Burstable QoS, PriorityClass).
+    # Verify Deployment staging invariants (--dry-run=true, no --allow-glm-shrink
+    # bypass, restricted PSA, x86 core placement, Burstable QoS, PriorityClass).
     yq eval --exit-status '
         select(.kind == "Deployment" and .metadata.name == "compute-controller") |
         .metadata.namespace == "compute" and
@@ -223,7 +224,7 @@ EOF
         .spec.template.spec.securityContext.runAsNonRoot == true and
         .spec.template.spec.securityContext.seccompProfile.type == "RuntimeDefault" and
         ([.spec.template.spec.containers[0].args[] | select(. == "--dry-run=true")] | length) == 1 and
-        ([.spec.template.spec.containers[0].args[] | select(. == "--allow-glm-shrink=false")] | length) == 1 and
+        ([.spec.template.spec.containers[0].args[] | select(contains("allow-glm-shrink"))] | length) == 0 and
         .spec.template.spec.containers[0].securityContext.runAsNonRoot == true and
         .spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem == true and
         .spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation == false and
@@ -231,7 +232,7 @@ EOF
         .spec.template.spec.containers[0].securityContext.seccompProfile.type == "RuntimeDefault" and
         .spec.template.spec.containers[0].resources.requests.cpu == "50m" and
         .spec.template.spec.containers[0].resources.requests.memory == "64Mi" and
-        .spec.template.spec.containers[0].resources.limits.memory == "128Mi" and
+        .spec.template.spec.containers[0].resources.limits.memory == "256Mi" and
         (.spec.template.spec.containers[0].resources.limits | has("cpu") | not)
     ' "${tmpdir}/rendered.yaml" > /dev/null
 
@@ -269,6 +270,21 @@ for doc in docs:
                         raise SystemExit(f"{kind}/{meta.get('name')} must not use wildcard '*' in {field}")
             if "secrets" in (rule.get("resources") or []):
                 raise SystemExit(f"{kind}/{meta.get('name')} must not grant secrets access")
+        if kind == "Role" and meta.get("name") == "compute-controller-inference":
+            for rule in doc.get("rules") or []:
+                resources = rule.get("resources") or []
+                verbs = set(rule.get("verbs") or [])
+                if "deployments" in resources or "leaderworkersets" in resources:
+                    if verbs != {"get"}:
+                        raise SystemExit(
+                            f"Role/{meta.get('name')} must only grant 'get' on parent deployments/leaderworkersets, got {sorted(verbs)}"
+                        )
+                if "deployments/scale" in resources:
+                    if rule.get("resourceNames") != ["glimmer15-mia"]:
+                        raise SystemExit(f"Unexpected deployments/scale resourceNames: {rule.get('resourceNames')}")
+                if "leaderworkersets/scale" in resources:
+                    if rule.get("resourceNames") != ["glm53-native-tp2"]:
+                        raise SystemExit(f"Unexpected leaderworkersets/scale resourceNames: {rule.get('resourceNames')}")
         if kind == "ClusterRole" and meta.get("name") == "compute-controller-kueue":
             for rule in doc.get("rules") or []:
                 kueue_resource_names.extend(rule.get("resourceNames") or [])

@@ -18,10 +18,23 @@ spec:
   #    - Allow observability/vmagent egress to compute:9465, inference/agentgateway
   #      egress to compute:8081, and inference/glimmer ingress from
   #      compute/compute-controller on TCP 8888.
-  # 4. Unsuspend with --dry-run=true first and verify clean /metrics, /healthz,
-  #    /readyz, and dry-run logs before flipping --dry-run=false and mounting
-  #    scoped Bearer token files (--glm-api-key-file / --glimmer-api-key-file)
-  #    for authenticated TensorFold /metrics scrapes and smoke tests.
+  # 4. Coordinate Kueue ClusterQueue spec.stopPolicy ownership with Flux before
+  #    arming live mutations: compute-controller dynamically toggles
+  #    spec.stopPolicy on ClusterQueue/spark-exclusive and
+  #    ClusterQueue/spark-residual (and re-asserts them every active tick), so
+  #    Flux's hourly reconcile of compute/kueue-queues/app/clusterqueues.yaml
+  #    must not fight ownership (either omit spec.stopPolicy from Flux SSA
+  #    patches once armed or annotate those ClusterQueues with
+  #    kustomize.toolkit.fluxcd.io/reconcile: disabled).
+  # 5. Unsuspend with --dry-run=true first and verify clean /metrics (including
+  #    compute_controller_preflight_ok), /healthz, /readyz, and dry-run logs
+  #    before flipping --dry-run=false.
+  # 6. Provision and mount scoped Bearer token files (--glm-api-key-file /
+  #    --glimmer-api-key-file) from a compute-namespace Secret volumeMount (no
+  #    Kubernetes secrets RBAC needed). TensorFold requires a [inference,read]
+  #    scoped API key because vmagent's existing key is read-only (cannot run
+  #    /v1/chat/completions smoke probes) and inference-only keys receive HTTP
+  #    403 on /metrics scrapes.
   #
   # Note: spec.targetNamespace is intentionally omitted (matching sibling
   # compute-guardrails and compute-kueue-queues Kustomizations) so Flux does not

@@ -101,7 +101,8 @@ func (c *Client) ListReservations(ctx context.Context, namespace string) ([]type
 	return list.Items, nil
 }
 
-// UpdateReservation patches metadata.finalizers on a ComputeReservation.
+// UpdateReservation patches metadata.finalizers on a ComputeReservation with
+// optimistic concurrency via metadata.resourceVersion when present.
 func (c *Client) UpdateReservation(ctx context.Context, cr *types.ComputeReservation) (*types.ComputeReservation, error) {
 	ns := cr.Metadata.Namespace
 	if ns == "" {
@@ -113,10 +114,14 @@ func (c *Client) UpdateReservation(ctx context.Context, cr *types.ComputeReserva
 	if finalizers == nil {
 		finalizers = []string{}
 	}
+	meta := map[string]any{
+		"finalizers": finalizers,
+	}
+	if cr.Metadata.ResourceVersion != "" {
+		meta["resourceVersion"] = cr.Metadata.ResourceVersion
+	}
 	patch := map[string]any{
-		"metadata": map[string]any{
-			"finalizers": finalizers,
-		},
+		"metadata": meta,
 	}
 	var out types.ComputeReservation
 	if err := c.doJSON(ctx, http.MethodPatch, path, "application/merge-patch+json", patch, &out); err != nil {
@@ -170,9 +175,9 @@ func (c *Client) GetDeploymentReplicas(ctx context.Context, namespace, name stri
 	return desired, obj.Status.ReadyReplicas, nil
 }
 
-// ScaleDeployment patches spec.replicas on an apps/v1 Deployment.
+// ScaleDeployment patches the /scale subresource on an apps/v1 Deployment.
 func (c *Client) ScaleDeployment(ctx context.Context, namespace, name string, replicas int32) error {
-	path := fmt.Sprintf("/apis/apps/v1/namespaces/%s/deployments/%s", url.PathEscape(namespace), url.PathEscape(name))
+	path := fmt.Sprintf("/apis/apps/v1/namespaces/%s/deployments/%s/scale", url.PathEscape(namespace), url.PathEscape(name))
 	patch := map[string]any{
 		"spec": map[string]any{
 			"replicas": replicas,
@@ -195,9 +200,9 @@ func (c *Client) GetLeaderWorkerSetReplicas(ctx context.Context, namespace, name
 	return desired, obj.Status.ReadyReplicas, nil
 }
 
-// ScaleLeaderWorkerSet patches spec.replicas on a LeaderWorkerSet.
+// ScaleLeaderWorkerSet patches the /scale subresource on a LeaderWorkerSet.
 func (c *Client) ScaleLeaderWorkerSet(ctx context.Context, namespace, name string, replicas int32) error {
-	path := fmt.Sprintf("/apis/leaderworkerset.x-k8s.io/v1/namespaces/%s/leaderworkersets/%s", url.PathEscape(namespace), url.PathEscape(name))
+	path := fmt.Sprintf("/apis/leaderworkerset.x-k8s.io/v1/namespaces/%s/leaderworkersets/%s/scale", url.PathEscape(namespace), url.PathEscape(name))
 	patch := map[string]any{
 		"spec": map[string]any{
 			"replicas": replicas,
@@ -215,16 +220,26 @@ type apiPodList struct {
 			DeletionTimestamp *time.Time        `json:"deletionTimestamp"`
 		} `json:"metadata"`
 		Spec struct {
-			NodeName string `json:"nodeName"`
+			NodeName        string            `json:"nodeName"`
+			NodeSelector    map[string]string `json:"nodeSelector"`
+			SchedulingGates []struct {
+				Name string `json:"name"`
+			} `json:"schedulingGates"`
 		} `json:"spec"`
 		Status struct {
-			Phase string `json:"phase"`
-			PodIP string `json:"podIP"`
+			Phase      string `json:"phase"`
+			PodIP      string `json:"podIP"`
+			Conditions []struct {
+				Type   string `json:"type"`
+				Status string `json:"status"`
+			} `json:"conditions"`
 		} `json:"status"`
 	} `json:"items"`
 }
 
-// ListPodsOnNodes lists pods in namespaces scheduled onto any node in nodeNames.
+// ListPodsOnNodes lists pods in namespaces; when nodeNames is non-empty, only
+// pods scheduled onto a listed node are returned. Pass nil/empty nodeNames to
+// include Pending unassigned pods (spec.nodeName == "").
 func (c *Client) ListPodsOnNodes(ctx context.Context, namespaces []string, nodeNames []string) ([]reconciler.PodSummary, error) {
 	var results []reconciler.PodSummary
 	for _, ns := range namespaces {
@@ -238,19 +253,22 @@ func (c *Client) ListPodsOnNodes(ctx context.Context, namespaces []string, nodeN
 				continue
 			}
 			results = append(results, reconciler.PodSummary{
-				Namespace:         item.Metadata.Namespace,
-				Name:              item.Metadata.Name,
-				NodeName:          item.Spec.NodeName,
-				Phase:             item.Status.Phase,
-				Labels:            item.Metadata.Labels,
-				DeletionTimestamp: item.Metadata.DeletionTimestamp,
+				Namespace:          item.Metadata.Namespace,
+				Name:               item.Metadata.Name,
+				NodeName:           item.Spec.NodeName,
+				NodeSelector:       item.Spec.NodeSelector,
+				Phase:              item.Status.Phase,
+				Labels:             item.Metadata.Labels,
+				DeletionTimestamp:  item.Metadata.DeletionTimestamp,
+				HasSchedulingGates: len(item.Spec.SchedulingGates) > 0,
 			})
 		}
 	}
 	return results, nil
 }
 
-// DiscoverMemguardPodIP finds the spark-memguard pod IP running on nodeName in kube-system.
+// DiscoverMemguardPodIP finds a Running, Ready=True, non-terminating
+// spark-memguard pod IP on nodeName in kube-system.
 func (c *Client) DiscoverMemguardPodIP(ctx context.Context, nodeName string) (string, error) {
 	q := url.Values{}
 	q.Set("labelSelector", "app.kubernetes.io/name=spark-memguard")
@@ -260,11 +278,28 @@ func (c *Client) DiscoverMemguardPodIP(ctx context.Context, nodeName string) (st
 		return "", err
 	}
 	for _, item := range list.Items {
-		if item.Spec.NodeName == nodeName && item.Status.Phase == "Running" && item.Status.PodIP != "" {
-			return item.Status.PodIP, nil
+		if item.Spec.NodeName != nodeName {
+			continue
 		}
+		if item.Metadata.DeletionTimestamp != nil {
+			continue
+		}
+		if item.Status.Phase != "Running" || item.Status.PodIP == "" {
+			continue
+		}
+		ready := false
+		for _, cond := range item.Status.Conditions {
+			if cond.Type == "Ready" && cond.Status == "True" {
+				ready = true
+				break
+			}
+		}
+		if !ready {
+			continue
+		}
+		return item.Status.PodIP, nil
 	}
-	return "", fmt.Errorf("no running spark-memguard pod found on node %s", nodeName)
+	return "", fmt.Errorf("no running, ready, non-terminating spark-memguard pod found on node %s", nodeName)
 }
 
 // DeletePod deletes a pod, treating 404 NotFound as already deleted.

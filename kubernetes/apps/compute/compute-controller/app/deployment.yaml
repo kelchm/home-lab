@@ -43,7 +43,6 @@ spec:
           image: ghcr.io/kelchm/home-lab/compute-controller:0.1.0
           args:
             - --dry-run=true
-            - --allow-glm-shrink=false
             - --namespace=compute
             - --inference-namespace=inference
             - --metrics-addr=:9465
@@ -74,13 +73,14 @@ spec:
             periodSeconds: 5
             failureThreshold: 3
           # Burstable QoS (no limits.cpu) fitting compute-safe-defaults Pod
-          # LimitRange (min memory 64Mi).
+          # LimitRange (min memory 64Mi) with headroom for the 64 MiB aggregate
+          # Transition Holder buffer cap plus Go runtime overhead.
           resources:
             requests:
               cpu: 50m
               memory: 64Mi
             limits:
-              memory: 128Mi
+              memory: 256Mi
           securityContext:
             runAsNonRoot: true
             readOnlyRootFilesystem: true
