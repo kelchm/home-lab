@@ -1,0 +1,26 @@
+---
+# Safe Burstable defaults for the compute namespace.
+# Keeping defaultRequest strictly below default prevents LimitRanger from
+# assigning Guaranteed QoS (oom_score_adj = -997), which would rank below
+# GLM-5.3-Flash (+400) during host memory pressure.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: compute-safe-defaults
+  namespace: compute
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: "1"
+        memory: "4Gi"
+        ephemeral-storage: "2Gi"
+      default:
+        cpu: "8"
+        memory: "16Gi"
+        ephemeral-storage: "20Gi"
+      min:
+        memory: "64Mi"
+      max:
+        memory: "112Gi"
+        ephemeral-storage: "100Gi"

@@ -1,0 +1,256 @@
+---
+# Native Kubernetes v1.36 ValidatingAdmissionPolicies protecting DGX Sparks and
+# managed compute namespaces. Deployed in [Warn, Audit] soak mode first so
+# merging to Flux cannot reject existing cluster workloads while we observe
+# 7 days of clean audit telemetry before promoting to Deny.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: compute-pod-guardrails
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  variables:
+    - name: isManagedComputeNs
+      expression: >-
+        has(namespaceObject.metadata.labels) &&
+        "compute.home.kelch.io/managed" in namespaceObject.metadata.labels &&
+        namespaceObject.metadata.labels["compute.home.kelch.io/managed"] == "true"
+    - name: isSparkBuilder
+      expression: >-
+        request.namespace == "build" &&
+        has(object.metadata.labels) &&
+        "app.kubernetes.io/name" in object.metadata.labels &&
+        object.metadata.labels["app.kubernetes.io/name"] == "spark-builder"
+    - name: targetsSpark
+      expression: >-
+        object.spec.?nodeName.orValue("").startsWith("k8s-prod-spark-") ||
+        object.spec.?runtimeClassName.orValue("") == "nvidia" ||
+        (has(object.spec.nodeSelector) && (
+          ("kubernetes.io/arch" in object.spec.nodeSelector &&
+            object.spec.nodeSelector["kubernetes.io/arch"] == "arm64") ||
+          ("kubernetes.io/hostname" in object.spec.nodeSelector &&
+            object.spec.nodeSelector["kubernetes.io/hostname"].startsWith("k8s-prod-spark-")) ||
+          ("nvidia.com/gpu.present" in object.spec.nodeSelector &&
+            object.spec.nodeSelector["nvidia.com/gpu.present"] == "true") ||
+          object.spec.nodeSelector.exists(k, object.spec.nodeSelector[k] == "dgx-spark-gb10")
+        )) ||
+        (has(object.spec.affinity) && has(object.spec.affinity.nodeAffinity) &&
+          has(object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution) &&
+          object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms.exists(term,
+            has(term.matchExpressions) && term.matchExpressions.exists(expr,
+              expr.operator == "In" && has(expr.values) && (
+                (expr.key == "kubernetes.io/arch" && "arm64" in expr.values) ||
+                (expr.key == "nvidia.com/gpu.present" && "true" in expr.values) ||
+                ("dgx-spark-gb10" in expr.values)
+              )
+            )
+          )) ||
+        (has(object.spec.tolerations) && object.spec.tolerations.exists(t,
+          t.?key.orValue("") == "nvidia.com/gpu" ||
+          (t.?operator.orValue("Equal") == "Exists" && t.?key.orValue("") == "")
+        )) ||
+        object.spec.containers.exists(c,
+          has(c.resources) && (
+            (has(c.resources.limits) && "nvidia.com/gpu" in c.resources.limits) ||
+            (has(c.resources.requests) && "nvidia.com/gpu" in c.resources.requests)
+          )
+        )
+    - name: hasPodLevelMemReq
+      expression: >-
+        has(object.spec.resources) &&
+        has(object.spec.resources.requests) &&
+        "memory" in object.spec.resources.requests
+    - name: hasPodLevelMemLim
+      expression: >-
+        has(object.spec.resources) &&
+        has(object.spec.resources.limits) &&
+        "memory" in object.spec.resources.limits
+    - name: hasPodLevelGuaranteed
+      expression: >-
+        has(object.spec.resources) &&
+        has(object.spec.resources.requests) &&
+        has(object.spec.resources.limits) &&
+        "cpu" in object.spec.resources.requests &&
+        "cpu" in object.spec.resources.limits &&
+        "memory" in object.spec.resources.requests &&
+        "memory" in object.spec.resources.limits &&
+        quantity(object.spec.resources.requests["cpu"]).compareTo(quantity(object.spec.resources.limits["cpu"])) == 0 &&
+        quantity(object.spec.resources.requests["memory"]).compareTo(quantity(object.spec.resources.limits["memory"])) == 0
+    - name: allContainersGuaranteed
+      expression: >-
+        object.spec.containers.all(c,
+          has(c.resources) && has(c.resources.requests) && has(c.resources.limits) &&
+          "cpu" in c.resources.requests && "cpu" in c.resources.limits &&
+          "memory" in c.resources.requests && "memory" in c.resources.limits &&
+          quantity(c.resources.requests["cpu"]).compareTo(quantity(c.resources.limits["cpu"])) == 0 &&
+          quantity(c.resources.requests["memory"]).compareTo(quantity(c.resources.limits["memory"])) == 0
+        ) &&
+        (!has(object.spec.initContainers) || object.spec.initContainers.all(c,
+          has(c.resources) && has(c.resources.requests) && has(c.resources.limits) &&
+          "cpu" in c.resources.requests && "cpu" in c.resources.limits &&
+          "memory" in c.resources.requests && "memory" in c.resources.limits &&
+          quantity(c.resources.requests["cpu"]).compareTo(quantity(c.resources.limits["cpu"])) == 0 &&
+          quantity(c.resources.requests["memory"]).compareTo(quantity(c.resources.limits["memory"])) == 0
+        ))
+    - name: requestsGpu
+      expression: >-
+        object.spec.containers.exists(c,
+          has(c.resources) && has(c.resources.limits) && "nvidia.com/gpu" in c.resources.limits &&
+          quantity(c.resources.limits["nvidia.com/gpu"]).compareTo(quantity("1")) >= 0
+        ) ||
+        (has(object.spec.initContainers) && object.spec.initContainers.exists(c,
+          has(c.resources) && has(c.resources.limits) && "nvidia.com/gpu" in c.resources.limits &&
+          quantity(c.resources.limits["nvidia.com/gpu"]).compareTo(quantity("1")) >= 0
+        ))
+    - name: usesNvidiaVisibleDevices
+      expression: >-
+        object.spec.containers.exists(c,
+          has(c.env) && c.env.exists(e,
+            e.name == "NVIDIA_VISIBLE_DEVICES" &&
+            !(e.?value.orValue("").lowerAscii() in ["void", "none"] && !has(e.valueFrom))
+          )
+        ) ||
+        (has(object.spec.initContainers) && object.spec.initContainers.exists(c,
+          has(c.env) && c.env.exists(e,
+            e.name == "NVIDIA_VISIBLE_DEVICES" &&
+            !(e.?value.orValue("").lowerAscii() in ["void", "none"] && !has(e.valueFrom))
+          )
+        ))
+  validations:
+    # 1a. Honest memory request >= 64Mi on Sparks (supports both container
+    #     resources and KEP-2837 pod-level spec.resources).
+    - expression: >-
+        request.namespace == "inference" || !variables.targetsSpark ||
+        (variables.hasPodLevelMemReq &&
+          quantity(object.spec.resources.requests["memory"]).compareTo(quantity("64Mi")) >= 0) ||
+        object.spec.containers.all(c,
+          has(c.resources) && has(c.resources.requests) && "memory" in c.resources.requests &&
+          quantity(c.resources.requests["memory"]).compareTo(quantity("64Mi")) >= 0)
+      message: "Non-inference pods targeting DGX Sparks must declare requests.memory >= 64Mi (container-level or pod-level spec.resources)."
+    # 1b. Finite memory limit (< 120Gi) on Sparks so host-RAM workloads stay
+    #     cgroup-bounded and cannot spoof GLM's 120Gi limit.
+    - expression: >-
+        request.namespace == "inference" || !variables.targetsSpark ||
+        (variables.hasPodLevelMemLim &&
+          quantity(object.spec.resources.limits["memory"]).compareTo(quantity("120Gi")) < 0) ||
+        (!variables.hasPodLevelMemLim && object.spec.containers.all(c,
+          has(c.resources) && has(c.resources.limits) && "memory" in c.resources.limits &&
+          quantity(c.resources.limits["memory"]).compareTo(quantity("120Gi")) < 0))
+      message: "Non-inference pods targeting DGX Sparks must declare a finite limits.memory < 120Gi (container-level or pod-level spec.resources)."
+    # 2. Block Guaranteed QoS (oom_score_adj = -997) on Sparks outside inference
+    #    so arbitrary workloads cannot outrank Burstable GLM (+400).
+    - expression: >-
+        request.namespace == "inference" || !variables.targetsSpark ||
+        !(variables.hasPodLevelGuaranteed || (!variables.hasPodLevelMemLim && variables.allContainersGuaranteed))
+      message: "Non-inference pods targeting DGX Sparks must not use Guaranteed QoS (oom_score_adj -997 outranks Burstable GLM +400); omit limits.cpu or keep requests < limits."
+    # 3a. Restrict inference PriorityClasses to the inference namespace.
+    - expression: >-
+        !(object.spec.?priorityClassName.orValue("") in ["inference-primary", "inference-secondary"]) ||
+        request.namespace == "inference"
+      message: "PriorityClasses inference-primary and inference-secondary are restricted to the inference namespace."
+    # 3b. Restrict compute-reservation-control to kube-system and compute-system.
+    - expression: >-
+        object.spec.?priorityClassName.orValue("") != "compute-reservation-control" ||
+        request.namespace in ["kube-system", "compute-system"]
+      message: "PriorityClass compute-reservation-control is restricted to kube-system and compute-system."
+    # 4. Close the NVIDIA_VISIBLE_DEVICES / runtimeClassName: nvidia bypass.
+    - expression: >-
+        request.namespace in ["kube-system", "observability"] ||
+        !(object.spec.?runtimeClassName.orValue("") == "nvidia" || variables.usesNvidiaVisibleDevices) ||
+        variables.requestsGpu
+      message: "Pods setting runtimeClassName: nvidia or NVIDIA_VISIBLE_DEVICES (other than void/none) must request nvidia.com/gpu >= 1."
+    # 5a. Require activeDeadlineSeconds on unowned bare pods in managed compute namespaces.
+    - expression: >-
+        !variables.isManagedComputeNs ||
+        (has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) > 0) ||
+        (has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds > 0)
+      message: "Unowned bare pods in managed compute namespaces must set spec.activeDeadlineSeconds."
+    # 5b. Block unauthorized privileged containers.
+    - expression: >-
+        variables.isSparkBuilder || (
+          object.spec.containers.all(c,
+            !(has(c.securityContext) && c.securityContext.?privileged.orValue(false))) &&
+          (!has(object.spec.initContainers) || object.spec.initContainers.all(c,
+            !(has(c.securityContext) && c.securityContext.?privileged.orValue(false))))
+        )
+      message: "Unauthorized privileged containers are blocked outside approved system namespaces and spark-builder."
+    # 5c. Block unauthorized hostPath volumes.
+    - expression: >-
+        request.namespace in ["inference", "media"] || variables.isSparkBuilder ||
+        !has(object.spec.volumes) ||
+        object.spec.volumes.all(v, !has(v.hostPath))
+      message: "Unauthorized hostPath volumes are blocked outside approved platform namespaces."
+    # 5d. Restrict ConnectX-7 InfiniBand devices to inference and reservation control.
+    - expression: >-
+        request.namespace in ["inference", "compute-system", "kube-system"] || (
+          object.spec.containers.all(c,
+            !(has(c.resources) && (
+              (has(c.resources.limits) && "devic.es/infiniband" in c.resources.limits) ||
+              (has(c.resources.requests) && "devic.es/infiniband" in c.resources.requests)
+            ))) &&
+          (!has(object.spec.initContainers) || object.spec.initContainers.all(c,
+            !(has(c.resources) && (
+              (has(c.resources.limits) && "devic.es/infiniband" in c.resources.limits) ||
+              (has(c.resources.requests) && "devic.es/infiniband" in c.resources.requests)
+            ))))
+        )
+      message: "devic.es/infiniband is restricted to inference, compute-system, and kube-system."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: compute-pod-guardrails
+spec:
+  policyName: compute-pod-guardrails
+  validationActions:
+    - Warn
+    - Audit
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values:
+            - kube-system
+            - flux-system
+            - longhorn-system
+            - cert-manager
+            - cnpg-system
+            - observability
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: compute-job-guardrails
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["jobs"]
+  validations:
+    # 5e. Require activeDeadlineSeconds on Jobs in managed compute namespaces.
+    - expression: "has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds > 0"
+      message: "Jobs in managed compute namespaces must set spec.activeDeadlineSeconds."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: compute-job-guardrails
+spec:
+  policyName: compute-job-guardrails
+  validationActions:
+    - Warn
+    - Audit
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        compute.home.kelch.io/managed: "true"

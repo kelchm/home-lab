@@ -1,0 +1,208 @@
+---
+# Native Kubernetes v1.36 GA MutatingAdmissionPolicies for opt-in managed
+# compute namespaces (labeled compute.home.kelch.io/managed: "true").
+# Existing platform and workload namespaces are intentionally untouched.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: compute-job-defaults
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["jobs"]
+  mutations:
+    # Default activeDeadlineSeconds to 4 hours so hung compute jobs cannot
+    # hold Spark RAM or GPU slots indefinitely.
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          !has(object.spec.activeDeadlineSeconds) ?
+            Object{spec: Object.spec{activeDeadlineSeconds: 14400}} : Object{}
+    # Default ttlSecondsAfterFinished to 24 hours so finished jobs self-clean
+    # without exhausting the namespace pod-count quota.
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          !has(object.spec.ttlSecondsAfterFinished) ?
+            Object{spec: Object.spec{ttlSecondsAfterFinished: 86400}} : Object{}
+    # Default backoffLimit to 3 when unset. Because kube-apiserver's
+    # SetDefaults_JobSpec populates 6 before admission on non-indexed jobs,
+    # lower the default 6 to 3 while preserving indexed jobs and explicit values.
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          (!has(object.spec.backoffLimit) || object.spec.backoffLimit == 6) &&
+          !has(object.spec.backoffLimitPerIndex) ?
+            Object{spec: Object.spec{backoffLimit: 3}} : Object{}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: compute-job-defaults
+spec:
+  policyName: compute-job-defaults
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        compute.home.kelch.io/managed: "true"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: compute-bare-pod-defaults
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: bare-pod-only
+      expression: "!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) == 0"
+  mutations:
+    # Convert default restartPolicy=Always to Never on unowned bare pods (such
+    # as kubectl run) so completed or failed interactive pods stop instead of
+    # crash-looping until their deadline.
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          object.spec.?restartPolicy.orValue("Always") == "Always" ?
+            Object{spec: Object.spec{restartPolicy: "Never"}} : Object{}
+    # Default activeDeadlineSeconds to 2 hours on unowned bare pods so
+    # forgotten interactive shells self-terminate without manual cleanup.
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          !has(object.spec.activeDeadlineSeconds) ?
+            Object{spec: Object.spec{activeDeadlineSeconds: 7200}} : Object{}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: compute-bare-pod-defaults
+spec:
+  policyName: compute-bare-pod-defaults
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        compute.home.kelch.io/managed: "true"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: compute-spark-profile-expansion
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  variables:
+    - name: requestsGpu
+      expression: >-
+        object.spec.containers.exists(c,
+          has(c.resources) && (
+            (has(c.resources.limits) && "nvidia.com/gpu" in c.resources.limits &&
+              quantity(c.resources.limits["nvidia.com/gpu"]).compareTo(quantity("0")) > 0) ||
+            (has(c.resources.requests) && "nvidia.com/gpu" in c.resources.requests &&
+              quantity(c.resources.requests["nvidia.com/gpu"]).compareTo(quantity("0")) > 0)
+          )
+        ) || (
+          has(object.spec.initContainers) && object.spec.initContainers.exists(c,
+            has(c.resources) && (
+              (has(c.resources.limits) && "nvidia.com/gpu" in c.resources.limits &&
+                quantity(c.resources.limits["nvidia.com/gpu"]).compareTo(quantity("0")) > 0) ||
+              (has(c.resources.requests) && "nvidia.com/gpu" in c.resources.requests &&
+                quantity(c.resources.requests["nvidia.com/gpu"]).compareTo(quantity("0")) > 0)
+            )
+          )
+        )
+    - name: wantsSparkPool
+      expression: >-
+        has(object.metadata.labels) &&
+        "compute.home.kelch.io/pool" in object.metadata.labels &&
+        object.metadata.labels["compute.home.kelch.io/pool"] == "spark"
+    - name: hasGpuToleration
+      expression: >-
+        has(object.spec.tolerations) &&
+        object.spec.tolerations.exists(t,
+          (t.?key.orValue("") == "nvidia.com/gpu" ||
+            (t.?operator.orValue("Equal") == "Exists" && t.?key.orValue("") == "")) &&
+          (t.?effect.orValue("") == "" || t.?effect.orValue("") == "NoSchedule")
+        )
+  mutations:
+    # Ensure the nvidia.com/gpu:NoSchedule toleration when requesting a GPU or
+    # opting into the Spark pool via compute.home.kelch.io/pool=spark.
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          (variables.requestsGpu || variables.wantsSparkPool) && !variables.hasGpuToleration ?
+            (has(object.spec.tolerations) ?
+              [JSONPatch{
+                op: "add",
+                path: "/spec/tolerations/-",
+                value: {"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"}
+              }] :
+              [JSONPatch{
+                op: "add",
+                path: "/spec/tolerations",
+                value: [{"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"}]
+              }]
+            ) : []
+    # Default runtimeClassName to nvidia when requesting nvidia.com/gpu.
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          variables.requestsGpu && !has(object.spec.runtimeClassName) ?
+            Object{spec: Object.spec{runtimeClassName: "nvidia"}} : Object{}
+    # Strip limits.cpu from containers whose CPU and memory requests equal their
+    # limits so managed compute pods stay Burstable instead of receiving
+    # Guaranteed QoS (oom_score_adj = -997), which would beat Burstable GLM (+400).
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          object.spec.containers.filter(c,
+            has(c.resources) && has(c.resources.requests) && has(c.resources.limits) &&
+            "cpu" in c.resources.requests && "cpu" in c.resources.limits &&
+            "memory" in c.resources.requests && "memory" in c.resources.limits &&
+            quantity(c.resources.requests["cpu"]).compareTo(quantity(c.resources.limits["cpu"])) == 0 &&
+            quantity(c.resources.requests["memory"]).compareTo(quantity(c.resources.limits["memory"])) == 0
+          ).map(c,
+            JSONPatch{
+              op: "remove",
+              path: "/spec/containers/" + string(object.spec.containers.indexOf(c)) + "/resources/limits/cpu"
+            }
+          )
+    # Strip pod-level limits.cpu (KEP-2837) when pod-level requests equal limits
+    # for both CPU and memory, avoiding pod-level Guaranteed QoS (-997).
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          has(object.spec.resources) && has(object.spec.resources.requests) && has(object.spec.resources.limits) &&
+          "cpu" in object.spec.resources.requests && "cpu" in object.spec.resources.limits &&
+          "memory" in object.spec.resources.requests && "memory" in object.spec.resources.limits &&
+          quantity(object.spec.resources.requests["cpu"]).compareTo(quantity(object.spec.resources.limits["cpu"])) == 0 &&
+          quantity(object.spec.resources.requests["memory"]).compareTo(quantity(object.spec.resources.limits["memory"])) == 0 ?
+            [JSONPatch{op: "remove", path: "/spec/resources/limits/cpu"}] : []
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: compute-spark-profile-expansion
+spec:
+  policyName: compute-spark-profile-expansion
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        compute.home.kelch.io/managed: "true"
