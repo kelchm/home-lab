@@ -11,11 +11,15 @@ import (
 	"time"
 
 	"github.com/kelchm/home-lab/tools/rig/internal/runner"
+	"github.com/kelchm/home-lab/tools/rig/internal/spec"
 )
+
+const defaultWatchRetryDelay = 50 * time.Millisecond
 
 // Client performs stateless Kubernetes API operations via a mockable Runner.
 type Client struct {
-	Runner runner.Runner
+	Runner          runner.Runner
+	WatchRetryDelay time.Duration
 }
 
 // NewClient wraps a Runner.
@@ -23,7 +27,14 @@ func NewClient(r runner.Runner) *Client {
 	return &Client{Runner: r}
 }
 
-// Create submits a rendered Kubernetes YAML/JSON manifest via `kubectl create -f -`.
+func (c *Client) retryDelay() time.Duration {
+	if c.WatchRetryDelay > 0 {
+		return c.WatchRetryDelay
+	}
+	return defaultWatchRetryDelay
+}
+
+// Create submits a rendered Kubernetes JSON/YAML manifest via `kubectl create -f -`.
 func (c *Client) Create(ctx context.Context, manifest []byte) error {
 	_, _, err := c.Runner.Run(ctx, bytes.NewReader(manifest), "create", "-f", "-")
 	return err
@@ -36,31 +47,37 @@ type DeleteResult struct {
 	Namespace string `json:"namespace"`
 }
 
-// Cancel deletes a Job or Pod with background propagation.
+// Cancel deletes a Job or Pod with background cascading deletion (`--cascade=background`).
 func (c *Client) Cancel(ctx context.Context, namespace, name, kind string) (DeleteResult, error) {
+	if err := spec.ValidateDNSLabel("namespace", namespace); err != nil {
+		return DeleteResult{}, err
+	}
+	if err := spec.ValidateDNSLabel("name", name); err != nil {
+		return DeleteResult{}, err
+	}
 	k := strings.ToLower(strings.TrimSpace(kind))
 	switch k {
 	case "", "auto":
-		_, _, err := c.Runner.Run(ctx, nil, "delete", "job", name, "-n", namespace, "--propagation=background")
+		_, _, err := c.Runner.Run(ctx, nil, "delete", "job", "-n", namespace, "--cascade=background", "--", name)
 		if err == nil {
 			return DeleteResult{Kind: "Job", Name: name, Namespace: namespace}, nil
 		}
 		if !runner.IsNotFound(err) {
 			return DeleteResult{}, err
 		}
-		_, _, err = c.Runner.Run(ctx, nil, "delete", "pod", name, "-n", namespace, "--propagation=background")
+		_, _, err = c.Runner.Run(ctx, nil, "delete", "pod", "-n", namespace, "--cascade=background", "--", name)
 		if err != nil {
 			return DeleteResult{}, err
 		}
 		return DeleteResult{Kind: "Pod", Name: name, Namespace: namespace}, nil
 	case "job":
-		_, _, err := c.Runner.Run(ctx, nil, "delete", "job", name, "-n", namespace, "--propagation=background")
+		_, _, err := c.Runner.Run(ctx, nil, "delete", "job", "-n", namespace, "--cascade=background", "--", name)
 		if err != nil {
 			return DeleteResult{}, err
 		}
 		return DeleteResult{Kind: "Job", Name: name, Namespace: namespace}, nil
 	case "pod":
-		_, _, err := c.Runner.Run(ctx, nil, "delete", "pod", name, "-n", namespace, "--propagation=background")
+		_, _, err := c.Runner.Run(ctx, nil, "delete", "pod", "-n", namespace, "--cascade=background", "--", name)
 		if err != nil {
 			return DeleteResult{}, err
 		}
@@ -72,8 +89,34 @@ func (c *Client) Cancel(ctx context.Context, namespace, name, kind string) (Dele
 
 // DeletePodIgnoreNotFound cleans up an ephemeral shell pod without failing if it already vanished.
 func (c *Client) DeletePodIgnoreNotFound(ctx context.Context, namespace, name string) error {
-	_, _, err := c.Runner.Run(ctx, nil, "delete", "pod", name, "-n", namespace, "--ignore-not-found=true", "--propagation=background")
+	if err := spec.ValidateDNSLabel("namespace", namespace); err != nil {
+		return err
+	}
+	if err := spec.ValidateDNSLabel("name", name); err != nil {
+		return err
+	}
+	_, _, err := c.Runner.Run(ctx, nil, "delete", "pod", "-n", namespace, "--ignore-not-found=true", "--cascade=background", "--", name)
 	return err
+}
+
+// ValidateLogTarget validates a `rig logs` target, which must be either a
+// strict DNS-1123 resource name or `job/<dns-label>` / `pod/<dns-label>`.
+func ValidateLogTarget(raw string) (kind string, name string, err error) {
+	if strings.Contains(raw, "/") {
+		k, n, _ := strings.Cut(raw, "/")
+		k = strings.ToLower(k)
+		if k != "job" && k != "pod" {
+			return "", "", fmt.Errorf("invalid log target %q: kind must be job or pod", raw)
+		}
+		if err := spec.ValidateDNSLabel("name", n); err != nil {
+			return "", "", err
+		}
+		return k, n, nil
+	}
+	if err := spec.ValidateDNSLabel("name", raw); err != nil {
+		return "", "", err
+	}
+	return "", raw, nil
 }
 
 // LogOptions configures `rig logs`.
@@ -90,20 +133,35 @@ type LogOptions struct {
 
 // Logs streams Pod or Job logs to stdout/stderr.
 func (c *Client) Logs(ctx context.Context, opts LogOptions, stdout, stderr io.Writer) error {
-	target := opts.Target
-	if !strings.Contains(target, "/") {
+	if err := spec.ValidateDNSLabel("namespace", opts.Namespace); err != nil {
+		return err
+	}
+	if opts.Container != "" {
+		if err := spec.ValidateDNSLabel("container", opts.Container); err != nil {
+			return err
+		}
+	}
+	kind, resName, err := ValidateLogTarget(opts.Target)
+	if err != nil {
+		return err
+	}
+
+	var target string
+	if kind != "" {
+		target = kind + "/" + resName
+	} else {
 		// Check whether a Job with this name exists; otherwise target Pod directly.
-		_, _, err := c.Runner.Run(ctx, nil, "get", "job", target, "-n", opts.Namespace, "-o", "name")
+		_, _, err := c.Runner.Run(ctx, nil, "get", "job", "-n", opts.Namespace, "-o", "name", "--", resName)
 		if err == nil {
-			target = "job/" + target
+			target = "job/" + resName
 		} else if runner.IsNotFound(err) {
-			target = "pod/" + target
+			target = "pod/" + resName
 		} else {
 			return err
 		}
 	}
 
-	args := []string{"logs", "-n", opts.Namespace, target}
+	args := []string{"logs", "-n", opts.Namespace}
 	if opts.Container != "" {
 		args = append(args, "-c", opts.Container)
 	}
@@ -122,6 +180,7 @@ func (c *Client) Logs(ctx context.Context, opts LogOptions, stdout, stderr io.Wr
 	if opts.Timestamps {
 		args = append(args, "--timestamps")
 	}
+	args = append(args, "--", target)
 	return c.Runner.Stream(ctx, nil, stdout, stderr, args...)
 }
 
@@ -137,9 +196,30 @@ type WaitResult struct {
 	ExitCode  int    `json:"exitCode"`
 }
 
+func timeoutWaitResult(namespace, name string, timeout time.Duration) WaitResult {
+	return WaitResult{
+		OK:        false,
+		Name:      name,
+		Namespace: namespace,
+		Phase:     "Timeout",
+		Reason:    "WaitTimeout",
+		Message:   fmt.Sprintf("timed out after %s waiting for job %s/%s", timeout, namespace, name),
+		ExitCode:  124,
+	}
+}
+
 // WaitJob watches a Job via Kubernetes API streaming (`kubectl get job --watch -o json`,
-// zero polling loops) until it reaches Complete or Failed, or until timeout expires.
+// zero polling loops), reconnecting transparently across normal API server watch
+// closures (EOF) or 410 Gone / expired resourceVersion errors until the Job
+// reaches Complete=True or Failed=True, or until timeout expires.
 func (c *Client) WaitJob(ctx context.Context, namespace, name string, timeout time.Duration) (WaitResult, error) {
+	if err := spec.ValidateDNSLabel("namespace", namespace); err != nil {
+		return WaitResult{}, err
+	}
+	if err := spec.ValidateDNSLabel("name", name); err != nil {
+		return WaitResult{}, err
+	}
+
 	watchCtx := ctx
 	var cancel context.CancelFunc
 	if timeout > 0 {
@@ -149,85 +229,119 @@ func (c *Client) WaitJob(ctx context.Context, namespace, name string, timeout ti
 	}
 	defer cancel()
 
-	pr, pw := io.Pipe()
-	streamErrCh := make(chan error, 1)
-	go func() {
-		err := c.Runner.Stream(watchCtx, nil, pw, io.Discard,
-			"get", "job", name, "-n", namespace, "--watch", "-o", "json")
-		_ = pw.CloseWithError(err)
-		streamErrCh <- err
-	}()
-
-	dec := json.NewDecoder(pr)
-	var lastJob *Job
-	var terminal *WaitResult
+	backoff := c.retryDelay()
 	for {
-		var job Job
-		if err := dec.Decode(&job); err != nil {
-			if errors.Is(err, io.EOF) {
+		if errors.Is(watchCtx.Err(), context.DeadlineExceeded) {
+			return timeoutWaitResult(namespace, name, timeout), context.DeadlineExceeded
+		}
+		if watchCtx.Err() != nil {
+			return WaitResult{}, watchCtx.Err()
+		}
+
+		attemptCtx, attemptCancel := context.WithCancel(watchCtx)
+		pr, pw := io.Pipe()
+		streamErrCh := make(chan error, 1)
+		go func() {
+			err := c.Runner.Stream(attemptCtx, nil, pw, io.Discard,
+				"get", "job", "-n", namespace, "--watch", "-o", "json", "--", name)
+			_ = pw.CloseWithError(err)
+			streamErrCh <- err
+		}()
+
+		dec := json.NewDecoder(pr)
+		var decodeErr error
+		gotEvent := false
+		for {
+			var job Job
+			if err := dec.Decode(&job); err != nil {
+				decodeErr = err
 				break
 			}
-			if errors.Is(watchCtx.Err(), context.DeadlineExceeded) {
+			gotEvent = true
+			if res, done := classifyJobTerminal(namespace, name, &job); done {
+				attemptCancel()
 				_ = pr.Close()
 				<-streamErrCh
-				return WaitResult{
-					OK:        false,
-					Name:      name,
-					Namespace: namespace,
-					Phase:     "Timeout",
-					Reason:    "WaitTimeout",
-					Message:   fmt.Sprintf("timed out after %s waiting for job %s/%s", timeout, namespace, name),
-					ExitCode:  124,
-				}, context.DeadlineExceeded
+				c.enrichWaitResultFromPods(ctx, &res)
+				return res, nil
 			}
-			_ = pr.Close()
-			streamErr := <-streamErrCh
-			if streamErr != nil && !errors.Is(streamErr, context.Canceled) {
-				return WaitResult{}, streamErr
-			}
-			return WaitResult{}, fmt.Errorf("decode job watch event: %w", err)
 		}
-		jobCopy := job
-		lastJob = &jobCopy
 
-		if res, done := classifyJobTerminal(namespace, name, &job); done {
-			terminal = &res
-			cancel()
-			_ = pr.Close()
-			<-streamErrCh
-			break
-		}
-	}
-
-	if terminal == nil {
+		attemptCancel()
+		_ = pr.Close()
 		streamErr := <-streamErrCh
+
 		if errors.Is(watchCtx.Err(), context.DeadlineExceeded) {
-			return WaitResult{
-				OK:        false,
-				Name:      name,
-				Namespace: namespace,
-				Phase:     "Timeout",
-				Reason:    "WaitTimeout",
-				Message:   fmt.Sprintf("timed out after %s waiting for job %s/%s", timeout, namespace, name),
-				ExitCode:  124,
-			}, context.DeadlineExceeded
+			return timeoutWaitResult(namespace, name, timeout), context.DeadlineExceeded
 		}
+		if watchCtx.Err() != nil {
+			return WaitResult{}, watchCtx.Err()
+		}
+
+		if isRecoverableWatchEnd(decodeErr, streamErr) {
+			if gotEvent {
+				backoff = c.retryDelay()
+			}
+			if err := sleepWithContext(watchCtx, backoff); err != nil {
+				if errors.Is(watchCtx.Err(), context.DeadlineExceeded) {
+					return timeoutWaitResult(namespace, name, timeout), context.DeadlineExceeded
+				}
+				return WaitResult{}, err
+			}
+			if backoff < time.Second {
+				backoff *= 2
+				if backoff > time.Second {
+					backoff = time.Second
+				}
+			}
+			continue
+		}
+
 		if streamErr != nil && !errors.Is(streamErr, context.Canceled) {
 			return WaitResult{}, streamErr
 		}
-		if lastJob != nil {
-			if res, done := classifyJobTerminal(namespace, name, lastJob); done {
-				terminal = &res
-			}
-		}
-		if terminal == nil {
-			return WaitResult{}, fmt.Errorf("watch stream ended before job %s/%s completed", namespace, name)
-		}
+		return WaitResult{}, fmt.Errorf("decode job watch event: %w", decodeErr)
 	}
+}
 
-	// Enrich terminal result with node placement and container exit code.
-	c.enrichWaitResultFromPods(ctx, terminal)
-	return *terminal, nil
+func isRecoverableWatchEnd(decodeErr, streamErr error) bool {
+	if streamErr == nil && (errors.Is(decodeErr, io.EOF) || errors.Is(decodeErr, io.ErrUnexpectedEOF)) {
+		return true
+	}
+	if streamErr != nil && !runner.IsNotFound(streamErr) && isWatchStreamExpired(streamErr) {
+		return true
+	}
+	return false
+}
+
+func isWatchStreamExpired(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "410") ||
+		strings.Contains(s, "gone") ||
+		strings.Contains(s, "too old resource version") ||
+		strings.Contains(s, "expired") ||
+		strings.Contains(s, "unexpected eof") ||
+		strings.Contains(s, "response body closed")
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func classifyJobTerminal(namespace, name string, job *Job) (WaitResult, bool) {
@@ -262,15 +376,6 @@ func classifyJobTerminal(namespace, name string, job *Job) (WaitResult, bool) {
 			}, true
 		}
 	}
-	if job.Status.Succeeded > 0 && job.Status.Active == 0 {
-		return WaitResult{
-			OK:        true,
-			Name:      name,
-			Namespace: namespace,
-			Phase:     "Succeeded",
-			ExitCode:  0,
-		}, true
-	}
 	return WaitResult{}, false
 }
 
@@ -292,24 +397,50 @@ func (c *Client) enrichWaitResultFromPods(ctx context.Context, res *WaitResult) 
 	}
 	res.Node = latest.Spec.NodeName
 	if res.Phase == "Failed" && res.Reason != "DeadlineExceeded" {
-		for _, cs := range latest.Status.ContainerStatuses {
-			if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
-				res.ExitCode = int(cs.State.Terminated.ExitCode)
-				if res.Reason == "" {
-					res.Reason = cs.State.Terminated.Reason
-				}
-				if res.Message == "" {
-					res.Message = cs.State.Terminated.Message
-				}
-				break
-			}
+		// Check initContainerStatuses first, then containerStatuses.
+		if applyContainerFailure(res, latest.Status.InitContainerStatuses, true) {
+			return
 		}
+		applyContainerFailure(res, latest.Status.ContainerStatuses, false)
 	}
 }
 
+func applyContainerFailure(res *WaitResult, statuses []ContainerStatus, isInit bool) bool {
+	for _, cs := range statuses {
+		if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
+			res.ExitCode = int(cs.State.Terminated.ExitCode)
+			reason := cs.State.Terminated.Reason
+			if isInit && cs.Name != "" {
+				if reason != "" {
+					reason = fmt.Sprintf("init/%s %s", cs.Name, reason)
+				} else {
+					reason = fmt.Sprintf("init/%s", cs.Name)
+				}
+			}
+			if res.Reason == "" || res.Reason == "BackoffLimitExceeded" {
+				if reason != "" {
+					res.Reason = reason
+				}
+			}
+			if res.Message == "" && cs.State.Terminated.Message != "" {
+				res.Message = cs.State.Terminated.Message
+			}
+			return true
+		}
+	}
+	return false
+}
+
 // WaitPodRunning watches an ephemeral shell Pod via streaming watch until it
-// reaches Running, or fails early.
+// reaches Running, or fails early. Reconnects across normal watch EOF / 410 Gone.
 func (c *Client) WaitPodRunning(ctx context.Context, namespace, name string, timeout time.Duration) (Pod, error) {
+	if err := spec.ValidateDNSLabel("namespace", namespace); err != nil {
+		return Pod{}, err
+	}
+	if err := spec.ValidateDNSLabel("name", name); err != nil {
+		return Pod{}, err
+	}
+
 	watchCtx := ctx
 	var cancel context.CancelFunc
 	if timeout > 0 {
@@ -319,76 +450,175 @@ func (c *Client) WaitPodRunning(ctx context.Context, namespace, name string, tim
 	}
 	defer cancel()
 
-	pr, pw := io.Pipe()
-	streamErrCh := make(chan error, 1)
-	go func() {
-		err := c.Runner.Stream(watchCtx, nil, pw, io.Discard,
-			"get", "pod", name, "-n", namespace, "--watch", "-o", "json")
-		_ = pw.CloseWithError(err)
-		streamErrCh <- err
-	}()
-
-	dec := json.NewDecoder(pr)
+	backoff := c.retryDelay()
 	for {
-		var pod Pod
-		if err := dec.Decode(&pod); err != nil {
-			_ = pr.Close()
-			streamErr := <-streamErrCh
-			if errors.Is(watchCtx.Err(), context.DeadlineExceeded) {
-				return Pod{}, fmt.Errorf("timed out after %s waiting for pod %s/%s to start: %w", timeout, namespace, name, context.DeadlineExceeded)
-			}
-			if streamErr != nil && !errors.Is(streamErr, context.Canceled) {
-				return Pod{}, streamErr
-			}
-			return Pod{}, fmt.Errorf("watch stream ended before pod %s/%s became Running", namespace, name)
+		if errors.Is(watchCtx.Err(), context.DeadlineExceeded) {
+			return Pod{}, fmt.Errorf("timed out after %s waiting for pod %s/%s to start: %w", timeout, namespace, name, context.DeadlineExceeded)
 		}
-		switch pod.Status.Phase {
-		case "Running":
-			cancel()
-			_ = pr.Close()
-			<-streamErrCh
-			return pod, nil
-		case "Succeeded":
-			cancel()
-			_ = pr.Close()
-			<-streamErrCh
-			return pod, fmt.Errorf("pod %s/%s exited before attach (phase Succeeded)", namespace, name)
-		case "Failed":
-			cancel()
-			_ = pr.Close()
-			<-streamErrCh
-			msg := pod.Status.Message
-			if msg == "" {
-				msg = pod.Status.Reason
-			}
-			return pod, fmt.Errorf("pod %s/%s failed before attach: %s", namespace, name, msg)
+		if watchCtx.Err() != nil {
+			return Pod{}, watchCtx.Err()
 		}
-		for _, cs := range pod.Status.ContainerStatuses {
-			if cs.State.Waiting != nil {
-				switch cs.State.Waiting.Reason {
-				case "InvalidImageName", "ErrImagePull", "ImagePullBackOff", "CreateContainerConfigError":
-					cancel()
-					_ = pr.Close()
-					<-streamErrCh
-					return pod, fmt.Errorf("pod %s/%s blocked (%s): %s", namespace, name, cs.State.Waiting.Reason, cs.State.Waiting.Message)
+
+		attemptCtx, attemptCancel := context.WithCancel(watchCtx)
+		pr, pw := io.Pipe()
+		streamErrCh := make(chan error, 1)
+		go func() {
+			err := c.Runner.Stream(attemptCtx, nil, pw, io.Discard,
+				"get", "pod", "-n", namespace, "--watch", "-o", "json", "--", name)
+			_ = pw.CloseWithError(err)
+			streamErrCh <- err
+		}()
+
+		dec := json.NewDecoder(pr)
+		var decodeErr error
+		gotEvent := false
+		for {
+			var pod Pod
+			if err := dec.Decode(&pod); err != nil {
+				decodeErr = err
+				break
+			}
+			gotEvent = true
+			switch pod.Status.Phase {
+			case "Running":
+				attemptCancel()
+				_ = pr.Close()
+				<-streamErrCh
+				return pod, nil
+			case "Succeeded":
+				attemptCancel()
+				_ = pr.Close()
+				<-streamErrCh
+				return pod, fmt.Errorf("pod %s/%s exited before attach (phase Succeeded)", namespace, name)
+			case "Failed":
+				attemptCancel()
+				_ = pr.Close()
+				<-streamErrCh
+				msg := pod.Status.Message
+				if msg == "" {
+					msg = pod.Status.Reason
+				}
+				return pod, fmt.Errorf("pod %s/%s failed before attach: %s", namespace, name, msg)
+			}
+			if err := checkPodStartupBlock(namespace, name, pod.Status.InitContainerStatuses, true); err != nil {
+				attemptCancel()
+				_ = pr.Close()
+				<-streamErrCh
+				return pod, err
+			}
+			if err := checkPodStartupBlock(namespace, name, pod.Status.ContainerStatuses, false); err != nil {
+				attemptCancel()
+				_ = pr.Close()
+				<-streamErrCh
+				return pod, err
+			}
+		}
+
+		attemptCancel()
+		_ = pr.Close()
+		streamErr := <-streamErrCh
+
+		if errors.Is(watchCtx.Err(), context.DeadlineExceeded) {
+			return Pod{}, fmt.Errorf("timed out after %s waiting for pod %s/%s to start: %w", timeout, namespace, name, context.DeadlineExceeded)
+		}
+		if watchCtx.Err() != nil {
+			return Pod{}, watchCtx.Err()
+		}
+		if isRecoverableWatchEnd(decodeErr, streamErr) {
+			if gotEvent {
+				backoff = c.retryDelay()
+			}
+			if err := sleepWithContext(watchCtx, backoff); err != nil {
+				if errors.Is(watchCtx.Err(), context.DeadlineExceeded) {
+					return Pod{}, fmt.Errorf("timed out after %s waiting for pod %s/%s to start: %w", timeout, namespace, name, context.DeadlineExceeded)
+				}
+				return Pod{}, err
+			}
+			if backoff < time.Second {
+				backoff *= 2
+				if backoff > time.Second {
+					backoff = time.Second
 				}
 			}
+			continue
+		}
+		if streamErr != nil && !errors.Is(streamErr, context.Canceled) {
+			return Pod{}, streamErr
+		}
+		return Pod{}, fmt.Errorf("decode pod watch event: %w", decodeErr)
+	}
+}
+
+func checkPodStartupBlock(namespace, name string, statuses []ContainerStatus, isInit bool) error {
+	prefix := ""
+	if isInit {
+		prefix = "init container "
+	}
+	for _, cs := range statuses {
+		if cs.State.Waiting != nil {
+			switch cs.State.Waiting.Reason {
+			case "InvalidImageName", "ErrImagePull", "ImagePullBackOff", "CreateContainerConfigError", "CrashLoopBackOff":
+				return fmt.Errorf("pod %s/%s %s%s blocked (%s): %s", namespace, name, prefix, cs.Name, cs.State.Waiting.Reason, cs.State.Waiting.Message)
+			}
+		}
+		if isInit && cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
+			return fmt.Errorf("pod %s/%s init container %s failed (exit=%d, %s): %s",
+				namespace, name, cs.Name, cs.State.Terminated.ExitCode, cs.State.Terminated.Reason, cs.State.Terminated.Message)
 		}
 	}
+	return nil
+}
+
+// GetPodIgnoreNotFound fetches a Pod by name, returning found=false if missing.
+func (c *Client) GetPodIgnoreNotFound(ctx context.Context, namespace, name string) (Pod, bool, error) {
+	if err := spec.ValidateDNSLabel("namespace", namespace); err != nil {
+		return Pod{}, false, err
+	}
+	if err := spec.ValidateDNSLabel("name", name); err != nil {
+		return Pod{}, false, err
+	}
+	out, _, err := c.Runner.Run(ctx, nil, "get", "pod", "-n", namespace, "-o", "json", "--", name)
+	if err != nil {
+		if runner.IsNotFound(err) {
+			return Pod{}, false, nil
+		}
+		return Pod{}, false, err
+	}
+	if len(bytes.TrimSpace(out)) == 0 {
+		return Pod{}, false, nil
+	}
+	var pod Pod
+	if err := json.Unmarshal(out, &pod); err != nil {
+		return Pod{}, false, fmt.Errorf("decode pod %s/%s: %w", namespace, name, err)
+	}
+	return pod, true, nil
 }
 
 // AttachPod attaches interactive TTY streams to a running Pod container.
 func (c *Client) AttachPod(ctx context.Context, namespace, name, container string, stdin io.Reader, stdout, stderr io.Writer) error {
-	args := []string{"attach", "-it", "-n", namespace, name}
+	if err := spec.ValidateDNSLabel("namespace", namespace); err != nil {
+		return err
+	}
+	if err := spec.ValidateDNSLabel("name", name); err != nil {
+		return err
+	}
+	args := []string{"attach", "-it", "-n", namespace}
 	if container != "" {
+		if err := spec.ValidateDNSLabel("container", container); err != nil {
+			return err
+		}
 		args = append(args, "-c", container)
 	}
+	args = append(args, "--", name)
 	return c.Runner.Interactive(ctx, stdin, stdout, stderr, args...)
 }
 
 // SnapshotStatus queries Nodes, inference Pods, compute Jobs/Pods, and Kueue
 // objects. Missing Kueue CRDs are handled gracefully without failing.
 func (c *Client) SnapshotStatus(ctx context.Context, namespace string) (ClusterSnapshot, error) {
+	if err := spec.ValidateDNSLabel("namespace", namespace); err != nil {
+		return ClusterSnapshot{}, err
+	}
 	snap := ClusterSnapshot{
 		Namespace: namespace,
 	}

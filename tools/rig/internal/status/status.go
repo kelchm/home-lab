@@ -57,6 +57,7 @@ type LocalQueueSummary struct {
 
 type ClusterQueueInfo struct {
 	Name      string `json:"name"`
+	Status    string `json:"status"`
 	Admitted  int32  `json:"admitted"`
 	Pending   int32  `json:"pending"`
 	Reserving int32  `json:"reserving"`
@@ -90,10 +91,11 @@ func Build(snap k8s.ClusterSnapshot, now time.Time) Report {
 
 	infByNode := make(map[string]int)
 	for _, p := range snap.InferencePods {
-		if p.Spec.NodeName != "" && (p.Status.Phase == "Running" || p.Status.Phase == "Pending") {
+		summary := summarizeInferencePod(p)
+		if p.Spec.NodeName != "" && p.Status.Phase == "Running" && summary.Ready {
 			infByNode[p.Spec.NodeName]++
 		}
-		rep.Inference = append(rep.Inference, summarizeInferencePod(p))
+		rep.Inference = append(rep.Inference, summary)
 	}
 	sort.Slice(rep.Inference, func(i, j int) bool {
 		if rep.Inference[i].Model != rep.Inference[j].Model {
@@ -139,14 +141,27 @@ func Build(snap k8s.ClusterSnapshot, now time.Time) Report {
 		})
 
 		for _, cq := range snap.ClusterQueues {
-			active := true
+			active := false
+			cqStatus := "Unknown"
 			for _, cond := range cq.Status.Conditions {
 				if cond.Type == "Active" {
-					active = cond.Status == "True"
+					switch cond.Status {
+					case "True":
+						active = true
+						cqStatus = "Active"
+					case "False":
+						active = false
+						cqStatus = "Inactive"
+					default:
+						active = false
+						cqStatus = "Unknown"
+					}
+					break
 				}
 			}
 			rep.ClusterQueues = append(rep.ClusterQueues, ClusterQueueInfo{
 				Name:      cq.Metadata.Name,
+				Status:    cqStatus,
 				Admitted:  cq.Status.AdmittedWorkloads,
 				Pending:   cq.Status.PendingWorkloads,
 				Reserving: cq.Status.ReservingWorkloads,
@@ -490,16 +505,11 @@ func extractPodWaitReason(pod *k8s.Pod) string {
 	if pod == nil {
 		return ""
 	}
-	for _, cs := range pod.Status.ContainerStatuses {
-		if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
-			return formatReasonMsg(cs.State.Waiting.Reason, cs.State.Waiting.Message)
-		}
-		if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
-			return formatReasonMsg(
-				fmt.Sprintf("%s(exit=%d)", cs.State.Terminated.Reason, cs.State.Terminated.ExitCode),
-				cs.State.Terminated.Message,
-			)
-		}
+	if reason := extractContainerWaitReason(pod.Status.InitContainerStatuses, true); reason != "" {
+		return reason
+	}
+	if reason := extractContainerWaitReason(pod.Status.ContainerStatuses, false); reason != "" {
+		return reason
 	}
 	for _, c := range pod.Status.Conditions {
 		if c.Type == "PodScheduled" && c.Status == "False" {
@@ -507,6 +517,26 @@ func extractPodWaitReason(pod *k8s.Pod) string {
 		}
 	}
 	return formatReasonMsg(pod.Status.Reason, pod.Status.Message)
+}
+
+func extractContainerWaitReason(statuses []k8s.ContainerStatus, isInit bool) string {
+	for _, cs := range statuses {
+		if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
+			r := cs.State.Waiting.Reason
+			if isInit && cs.Name != "" {
+				r = fmt.Sprintf("init/%s %s", cs.Name, r)
+			}
+			return formatReasonMsg(r, cs.State.Waiting.Message)
+		}
+		if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
+			r := fmt.Sprintf("%s(exit=%d)", cs.State.Terminated.Reason, cs.State.Terminated.ExitCode)
+			if isInit && cs.Name != "" {
+				r = fmt.Sprintf("init/%s %s", cs.Name, r)
+			}
+			return formatReasonMsg(r, cs.State.Terminated.Message)
+		}
+	}
+	return ""
 }
 
 func formatReasonMsg(reason, msg string) string {
@@ -627,14 +657,30 @@ func (r Report) RenderTable(w io.Writer) error {
 		if len(r.LocalQueues) == 0 && len(r.ClusterQueues) == 0 {
 			fmt.Fprintln(w, "  (none)")
 		} else {
-			tw = tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "LOCALQUEUE\tCLUSTERQUEUE\tADMITTED\tPENDING\tRESERVING")
-			for _, lq := range r.LocalQueues {
-				fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%d\n",
-					lq.Name, dashIfEmpty(lq.ClusterQueue), lq.Admitted, lq.Pending, lq.Reserving)
+			if len(r.LocalQueues) > 0 {
+				tw = tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+				fmt.Fprintln(tw, "LOCALQUEUE\tCLUSTERQUEUE\tADMITTED\tPENDING\tRESERVING")
+				for _, lq := range r.LocalQueues {
+					fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%d\n",
+						lq.Name, dashIfEmpty(lq.ClusterQueue), lq.Admitted, lq.Pending, lq.Reserving)
+				}
+				if err := tw.Flush(); err != nil {
+					return err
+				}
 			}
-			if err := tw.Flush(); err != nil {
-				return err
+			if len(r.ClusterQueues) > 0 {
+				if len(r.LocalQueues) > 0 {
+					fmt.Fprintln(w)
+				}
+				tw = tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+				fmt.Fprintln(tw, "CLUSTERQUEUE\tSTATUS\tADMITTED\tPENDING\tRESERVING")
+				for _, cq := range r.ClusterQueues {
+					fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%d\n",
+						cq.Name, dashIfEmpty(cq.Status), cq.Admitted, cq.Pending, cq.Reserving)
+				}
+				if err := tw.Flush(); err != nil {
+					return err
+				}
 			}
 		}
 	}

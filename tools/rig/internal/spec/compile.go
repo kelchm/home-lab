@@ -25,25 +25,35 @@ func randomHex4() string {
 }
 
 // MergeRunFile applies values from a declarative rig.yaml file as defaults
-// beneath explicit CLI flags. Values already set on dst take precedence.
-func MergeRunFile(rf RunFile, dst *RunSpec) {
-	if dst.Name == "" && rf.Name != "" {
+// beneath explicit CLI flags. Values explicitly set via CLI flags (recorded in
+// explicit via flag.FlagSet.Visit) always take precedence over rig.yaml,
+// including zero values such as --gpu=0 or --vlan25=false.
+func MergeRunFile(rf RunFile, dst *RunSpec, explicit map[string]bool) {
+	set := func(names ...string) bool {
+		for _, n := range names {
+			if explicit[n] {
+				return true
+			}
+		}
+		return false
+	}
+	if !set("name") && dst.Name == "" && rf.Name != "" {
 		dst.Name = rf.Name
 	}
-	if dst.Namespace == "" && rf.Namespace != "" {
+	if !set("n", "namespace") && dst.Namespace == "" && rf.Namespace != "" {
 		dst.Namespace = rf.Namespace
 	}
-	if dst.Image == "" && rf.Image != "" {
+	if !set("image") && dst.Image == "" && rf.Image != "" {
 		dst.Image = rf.Image
 	}
-	if dst.CPU == "" {
+	if !set("cpu") && dst.CPU == "" {
 		if rf.Resources.CPU != "" {
 			dst.CPU = string(rf.Resources.CPU)
 		} else if rf.CPU != "" {
 			dst.CPU = string(rf.CPU)
 		}
 	}
-	if dst.Mem == "" {
+	if !set("mem") && dst.Mem == "" {
 		switch {
 		case rf.Resources.Mem != "":
 			dst.Mem = string(rf.Resources.Mem)
@@ -53,63 +63,63 @@ func MergeRunFile(rf RunFile, dst *RunSpec) {
 			dst.Mem = string(rf.Mem)
 		}
 	}
-	if dst.MemLimit == "" {
+	if !set("mem-limit") && dst.MemLimit == "" {
 		if rf.Resources.MemLimit != "" {
 			dst.MemLimit = string(rf.Resources.MemLimit)
 		} else if rf.MemLimit != "" {
 			dst.MemLimit = string(rf.MemLimit)
 		}
 	}
-	if dst.GPU == 0 {
+	if !set("gpu") && dst.GPU == 0 {
 		if rf.Resources.GPU > 0 {
 			dst.GPU = rf.Resources.GPU
 		} else if rf.GPU > 0 {
 			dst.GPU = rf.GPU
 		}
 	}
-	if dst.Scratch == "" {
+	if !set("scratch") && dst.Scratch == "" {
 		if rf.Resources.Scratch != "" {
 			dst.Scratch = string(rf.Resources.Scratch)
 		} else if rf.Scratch != "" {
 			dst.Scratch = string(rf.Scratch)
 		}
 	}
-	if dst.ScratchMount == "" {
+	if !set("scratch-mount") && dst.ScratchMount == "" {
 		if rf.Resources.ScratchMount != "" {
 			dst.ScratchMount = string(rf.Resources.ScratchMount)
 		} else if rf.ScratchMount != "" {
 			dst.ScratchMount = rf.ScratchMount
 		}
 	}
-	if dst.For == "" {
+	if !set("for") && dst.For == "" {
 		if rf.For != "" {
 			dst.For = rf.For
 		} else if rf.Timeout != "" {
 			dst.For = rf.Timeout
 		}
 	}
-	if dst.TTL == "" && rf.TTL != "" {
+	if !set("ttl") && dst.TTL == "" && rf.TTL != "" {
 		dst.TTL = rf.TTL
 	}
-	if dst.Pool == "" && rf.Pool != "" {
+	if !set("pool") && dst.Pool == "" && rf.Pool != "" {
 		dst.Pool = rf.Pool
 	}
-	if dst.Queue == "" && rf.Queue != "" {
+	if !set("queue") && dst.Queue == "" && rf.Queue != "" {
 		dst.Queue = rf.Queue
 	}
-	if dst.Priority == "" && rf.Priority != "" {
+	if !set("priority") && dst.Priority == "" && rf.Priority != "" {
 		dst.Priority = rf.Priority
 	}
-	if !dst.VLAN25 && (rf.VLAN25 || strings.EqualFold(rf.Network, "storage-vlan25") || strings.EqualFold(rf.Network, "vlan25")) {
+	if !set("vlan25") && !dst.VLAN25 && (rf.VLAN25 || strings.EqualFold(rf.Network, "storage-vlan25") || strings.EqualFold(rf.Network, "vlan25")) {
 		dst.VLAN25 = true
 	}
-	if !dst.Kata && rf.Kata {
+	if !set("kata") && !dst.Kata && rf.Kata {
 		dst.Kata = true
 	}
-	if dst.Owner == "" && rf.Owner != "" {
+	if !set("owner") && dst.Owner == "" && rf.Owner != "" {
 		dst.Owner = rf.Owner
 	}
-	if dst.Why == "" && rf.Why != "" {
+	if !set("why") && dst.Why == "" && rf.Why != "" {
 		dst.Why = rf.Why
 	}
 	if len(rf.Env) > 0 {
@@ -198,6 +208,9 @@ func CompileRunJob(in RunSpec) (*Job, error) {
 
 	resources, err := buildResources(s.CPU, s.Mem, s.MemLimit, s.GPU)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateQueueBounds(queue, s.CPU, s.Mem, s.GPU); err != nil {
 		return nil, err
 	}
 
@@ -326,6 +339,9 @@ func CompileShellPod(in ShellSpec) (*Pod, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := validateQueueBounds(queue, s.CPU, s.Mem, s.GPU); err != nil {
+		return nil, err
+	}
 
 	envCopy, err := prepareEnv(s.Env, s.GPU, s.Scratch, s.ScratchMount)
 	if err != nil {
@@ -381,14 +397,15 @@ func CompileShellPod(in ShellSpec) (*Pod, error) {
 }
 
 // CompileBuildJob validates a BuildSpec and compiles a Kueue-queued rootless
-// BuildKit batch/v1 Job (24Gi Burstable, compute-interactive, queue: spark,
-// cache lock podAntiAffinity, zero hostPath/privileged violations).
+// BuildKit batch/v1 Job in build-jobs (24Gi Burstable, compute-interactive,
+// queue: spark, appArmorProfile/seccompProfile Unconfined, and cache-lock
+// podAntiAffinity aligned with #2195/#2196).
 func CompileBuildJob(in BuildSpec) (*Job, error) {
 	s := in
 	if s.Namespace == "" {
-		s.Namespace = DefaultNamespace
+		s.Namespace = DefaultBuildNamespace
 	}
-	if err := validateDNSLabel("namespace", s.Namespace); err != nil {
+	if err := ValidateDNSLabel("namespace", s.Namespace); err != nil {
 		return nil, err
 	}
 	if s.Image == "" {
@@ -418,14 +435,19 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 	if s.CacheLock == "" {
 		s.CacheLock = DefaultBuildCacheLock
 	}
-	if err := validateDNSLabel("cache-lock", s.CacheLock); err != nil {
+	if err := ValidateDNSLabel("cache-lock", s.CacheLock); err != nil {
 		return nil, err
-	}
-	if s.CachePVC == "" && s.Scratch == "" {
-		s.Scratch = DefaultBuildScratch
 	}
 	if s.Platform == "" {
 		s.Platform = "linux/arm64"
+	}
+	if s.Push && strings.TrimSpace(s.Tag) == "" {
+		return nil, fmt.Errorf("--push requires --tag")
+	}
+	if len(s.Command) == 0 || strings.TrimSpace(s.Context) != "" {
+		if err := validateBuildContext(s.Context); err != nil {
+			return nil, err
+		}
 	}
 
 	name, err := resolveWorkloadName(s.Name, "rig-build", s.Tag)
@@ -448,7 +470,7 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 	}
 
 	scratchForPool := ""
-	if s.CachePVC == "" && s.Scratch != "" && !strings.EqualFold(s.Scratch, "none") {
+	if s.CachePVC == "" && s.Scratch != "" && !strings.EqualFold(s.Scratch, "none") && s.Scratch != "0" {
 		scratchForPool = s.Scratch
 	}
 	pool, _, err := resolvePoolAndRuntime(s.Pool, 0, scratchForPool, false)
@@ -456,12 +478,15 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 		return nil, err
 	}
 
-	if err := validateDNSLabel("queue", s.Queue); err != nil {
+	if err := ValidateDNSLabel("queue", s.Queue); err != nil {
 		return nil, err
 	}
 
 	resources, err := buildResources(s.CPU, s.Mem, s.MemLimit, 0)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateQueueBounds(s.Queue, s.CPU, s.Mem, 0); err != nil {
 		return nil, err
 	}
 
@@ -476,13 +501,16 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 		envCopy["BUILDKITD_FLAGS"] = "--oci-worker-no-process-sandbox"
 	}
 
-	var volumes []Volume
+	var (
+		volumes       []Volume
+		podSecContext *PodSecurityContext
+	)
 	mounts := []VolumeMount{
 		{Name: "buildkit-cache", MountPath: DefaultBuildCacheMount},
 	}
 	switch {
 	case s.CachePVC != "":
-		if err := validateDNSLabel("cache-pvc", s.CachePVC); err != nil {
+		if err := ValidateDNSLabel("cache-pvc", s.CachePVC); err != nil {
 			return nil, err
 		}
 		volumes = []Volume{
@@ -493,6 +521,7 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 				},
 			},
 		}
+		podSecContext = &PodSecurityContext{FSGroup: int64Ptr(1000)}
 	case strings.EqualFold(s.Scratch, "none") || s.Scratch == "0":
 		volumes = []Volume{
 			{
@@ -500,7 +529,8 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 				EmptyDir: &EmptyDirVolumeSource{},
 			},
 		}
-	default:
+		podSecContext = &PodSecurityContext{FSGroup: int64Ptr(1000)}
+	case strings.TrimSpace(s.Scratch) != "":
 		if _, err := ParseMemoryBytes(s.Scratch); err != nil {
 			return nil, fmt.Errorf("invalid --scratch %q: %w", s.Scratch, err)
 		}
@@ -519,6 +549,43 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 					},
 				},
 			},
+		}
+		podSecContext = &PodSecurityContext{FSGroup: int64Ptr(1000)}
+	default:
+		if pool == PoolCore {
+			return nil, fmt.Errorf("default Spark hostPath cache (%s) requires --pool spark; use --scratch none or --cache-pvc on core", DefaultBuildHostCachePath)
+		}
+		volumes = []Volume{
+			{
+				Name: "buildkit-cache",
+				HostPath: &HostPathVolumeSource{
+					Path: DefaultBuildHostCachePath,
+					Type: "DirectoryOrCreate",
+				},
+			},
+		}
+	}
+
+	if strings.TrimSpace(s.RegistrySecret) != "" {
+		if err := ValidateDNSLabel("registry-secret", s.RegistrySecret); err != nil {
+			return nil, err
+		}
+		volumes = append(volumes, Volume{
+			Name: "docker-config",
+			Secret: &SecretVolumeSource{
+				SecretName: s.RegistrySecret,
+				Items: []KeyToPath{
+					{Key: ".dockerconfigjson", Path: "config.json"},
+				},
+			},
+		})
+		mounts = append(mounts, VolumeMount{
+			Name:      "docker-config",
+			MountPath: DefaultBuildDockerMount,
+			ReadOnly:  true,
+		})
+		if _, exists := envCopy["DOCKER_CONFIG"]; !exists {
+			envCopy["DOCKER_CONFIG"] = DefaultBuildDockerMount
 		}
 	}
 
@@ -542,10 +609,14 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 		Resources:    resources,
 		VolumeMounts: mounts,
 		SecurityContext: &SecurityContext{
+			Privileged:   boolPtr(false),
 			RunAsNonRoot: boolPtr(true),
 			RunAsUser:    int64Ptr(1000),
 			RunAsGroup:   int64Ptr(1000),
 			SeccompProfile: &SeccompProfile{
+				Type: "Unconfined",
+			},
+			AppArmorProfile: &AppArmorProfile{
 				Type: "Unconfined",
 			},
 		},
@@ -560,7 +631,8 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 							LabelBuildCache: s.CacheLock,
 						},
 					},
-					TopologyKey: "kubernetes.io/hostname",
+					NamespaceSelector: &LabelSelector{},
+					TopologyKey:       "kubernetes.io/hostname",
 				},
 			},
 		},
@@ -589,6 +661,7 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 					PriorityClassName:            priorityClass,
 					AutomountServiceAccountToken: boolPtr(false),
 					EnableServiceLinks:           boolPtr(false),
+					SecurityContext:              podSecContext,
 					NodeSelector:                 nodeSelector,
 					Tolerations:                  tolerations,
 					Affinity:                     affinity,
@@ -598,6 +671,26 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 			},
 		},
 	}, nil
+}
+
+func validateBuildContext(raw string) error {
+	ctx := strings.TrimSpace(raw)
+	if ctx == "" {
+		return fmt.Errorf("--context is required and must be a remote Git URL (https://... or git://...); for local docker buildx contexts, use scripts/build/spark-buildkit-session.sh")
+	}
+	var rest string
+	switch {
+	case strings.HasPrefix(ctx, "https://"):
+		rest = strings.TrimPrefix(ctx, "https://")
+	case strings.HasPrefix(ctx, "git://"):
+		rest = strings.TrimPrefix(ctx, "git://")
+	default:
+		return fmt.Errorf("invalid --context %q: rig build requires a remote Git URL (https://... or git://...); for local docker buildx contexts, use scripts/build/spark-buildkit-session.sh", raw)
+	}
+	if rest == "" || strings.HasPrefix(rest, "/") || strings.ContainsAny(ctx, " \t\r\n") {
+		return fmt.Errorf("invalid --context %q: expected a valid remote Git URL (https://... or git://...)", raw)
+	}
+	return nil
 }
 
 func buildBuildKitCommand(s BuildSpec) ([]string, []string) {
@@ -705,12 +798,36 @@ func resolveQueue(rawQueue, resolvedPool string, gpu int, scratch string) (strin
 		if resolvedPool == PoolSpark || gpu > 0 || scratch != "" {
 			return QueueSpark, nil
 		}
-		return QueueDefault, nil
+		return QueueCore, nil
 	}
-	if err := validateDNSLabel("queue", q); err != nil {
+	if err := ValidateDNSLabel("queue", q); err != nil {
 		return "", err
 	}
 	return q, nil
+}
+
+func validateQueueBounds(queue, cpu, mem string, gpu int) error {
+	if queue != QueueSpark && queue != "spark-residual" {
+		return nil
+	}
+	cpuMillis, err := ParseCPUMillis(cpu)
+	if err != nil {
+		return fmt.Errorf("invalid --cpu %q: %w", cpu, err)
+	}
+	memBytes, err := ParseMemoryBytes(mem)
+	if err != nil {
+		return fmt.Errorf("invalid --mem %q: %w", mem, err)
+	}
+	if memBytes > SparkResidualMaxMemoryBytes {
+		return fmt.Errorf("--mem %q exceeds the 28Gi spark-residual limit for queue %q; use --queue %s for larger Spark workloads", mem, queue, QueueSparkExclusive)
+	}
+	if cpuMillis > SparkResidualMaxCPUMillis {
+		return fmt.Errorf("--cpu %q exceeds the 16 CPU spark-residual limit for queue %q; use --queue %s for larger Spark workloads", cpu, queue, QueueSparkExclusive)
+	}
+	if gpu > SparkResidualMaxGPU {
+		return fmt.Errorf("--gpu %d exceeds the 1 GPU spark-residual limit for queue %q; use --queue %s for larger Spark workloads", gpu, queue, QueueSparkExclusive)
+	}
+	return nil
 }
 
 func buildResources(cpu, mem, memLimit string, gpu int) (ResourceRequirements, error) {
@@ -945,11 +1062,17 @@ func slugFromImage(ref string) string {
 	return slug
 }
 
-func validateDNSLabel(field, val string) error {
+// ValidateDNSLabel enforces strict RFC 1123 DNS label syntax (lowercase
+// alphanumeric and '-', max 63 chars, never starting or ending with '-').
+func ValidateDNSLabel(field, val string) error {
 	if !dnsLabelRe.MatchString(val) {
 		return fmt.Errorf("invalid %s %q: must be a lowercase DNS-1123 label (a-z, 0-9, '-', max 63 chars)", field, val)
 	}
 	return nil
+}
+
+func validateDNSLabel(field, val string) error {
+	return ValidateDNSLabel(field, val)
 }
 
 func cloneMap(in map[string]string) map[string]string {

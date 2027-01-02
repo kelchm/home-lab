@@ -181,8 +181,8 @@ func sampleSnapshot(withKueue bool) k8s.ClusterSnapshot {
 	if withKueue {
 		snap.LocalQueues = []k8s.LocalQueue{
 			{
-				Metadata: k8s.ObjectMeta{Name: "default", Namespace: "compute"},
-				Spec:     k8s.LocalQueueSpec{ClusterQueue: "default-cq"},
+				Metadata: k8s.ObjectMeta{Name: "core", Namespace: "compute"},
+				Spec:     k8s.LocalQueueSpec{ClusterQueue: "core-general"},
 				Status:   k8s.LocalQueueStatus{AdmittedWorkloads: 0, PendingWorkloads: 0},
 			},
 			{
@@ -194,7 +194,12 @@ func sampleSnapshot(withKueue bool) k8s.ClusterSnapshot {
 		snap.ClusterQueues = []k8s.ClusterQueue{
 			{
 				Metadata: k8s.ObjectMeta{Name: "spark-cq"},
-				Status:   k8s.ClusterQueueStatus{AdmittedWorkloads: 1, PendingWorkloads: 1, ReservingWorkloads: 1},
+				Status: k8s.ClusterQueueStatus{
+					AdmittedWorkloads:  1,
+					PendingWorkloads:   1,
+					ReservingWorkloads: 1,
+					Conditions:         []k8s.Condition{{Type: "Active", Status: "True"}},
+				},
 			},
 		}
 		snap.Workloads = []k8s.Workload{
@@ -299,5 +304,115 @@ func TestBuildStatus_WithoutKueue(t *testing.T) {
 	}
 	if !strings.Contains(tableBuf.String(), "Kueue: not installed") {
 		t.Errorf("expected graceful Kueue absence banner:\n%s", tableBuf.String())
+	}
+}
+
+func TestBuildStatus_InferenceReadyClusterQueueActiveAndInitContainers(t *testing.T) {
+	now := time.Date(2027, 1, 2, 6, 0, 0, 0, time.UTC)
+	snap := k8s.ClusterSnapshot{
+		Namespace:      "compute",
+		KueueInstalled: true,
+		Nodes: []k8s.Node{
+			{
+				Metadata: k8s.ObjectMeta{
+					Name: "k8s-prod-spark-1",
+					Labels: map[string]string{
+						"kubernetes.io/arch":     "arm64",
+						"nvidia.com/gpu.present": "true",
+					},
+				},
+				Status: k8s.NodeStatus{
+					Allocatable: map[string]string{"cpu": "20", "memory": "119Gi", "nvidia.com/gpu": "1"},
+					Conditions:  []k8s.Condition{{Type: "Ready", Status: "True"}},
+				},
+			},
+		},
+		InferencePods: []k8s.Pod{
+			{
+				Metadata: k8s.ObjectMeta{Name: "glm-ready"},
+				Spec:     k8s.PodSpec{NodeName: "k8s-prod-spark-1"},
+				Status:   k8s.PodStatus{Phase: "Running", Conditions: []k8s.Condition{{Type: "Ready", Status: "True"}}},
+			},
+			{
+				Metadata: k8s.ObjectMeta{Name: "glm-not-ready"},
+				Spec:     k8s.PodSpec{NodeName: "k8s-prod-spark-1"},
+				Status:   k8s.PodStatus{Phase: "Running", Conditions: []k8s.Condition{{Type: "Ready", Status: "False"}}},
+			},
+			{
+				Metadata: k8s.ObjectMeta{Name: "glm-pending"},
+				Spec:     k8s.PodSpec{NodeName: "k8s-prod-spark-1"},
+				Status:   k8s.PodStatus{Phase: "Pending"},
+			},
+		},
+		ClusterQueues: []k8s.ClusterQueue{
+			{
+				Metadata: k8s.ObjectMeta{Name: "cq-active"},
+				Status:   k8s.ClusterQueueStatus{Conditions: []k8s.Condition{{Type: "Active", Status: "True"}}},
+			},
+			{
+				Metadata: k8s.ObjectMeta{Name: "cq-inactive"},
+				Status:   k8s.ClusterQueueStatus{Conditions: []k8s.Condition{{Type: "Active", Status: "False"}}},
+			},
+			{
+				Metadata: k8s.ObjectMeta{Name: "cq-no-cond"},
+			},
+		},
+		ComputeJobs: []k8s.Job{
+			{
+				Metadata: k8s.ObjectMeta{Name: "init-blocked-job", Namespace: "compute"},
+			},
+		},
+		ComputePods: []k8s.Pod{
+			{
+				Metadata: k8s.ObjectMeta{
+					Name:      "init-blocked-job-abc",
+					Namespace: "compute",
+					Labels:    map[string]string{"batch.kubernetes.io/job-name": "init-blocked-job"},
+				},
+				Status: k8s.PodStatus{
+					Phase: "Pending",
+					InitContainerStatuses: []k8s.ContainerStatus{
+						{
+							Name: "fetch-weights",
+							State: k8s.ContainerState{
+								Waiting: &k8s.ContainerStateWaiting{
+									Reason:  "ImagePullBackOff",
+									Message: "pull access denied",
+								},
+							},
+						},
+					},
+					ContainerStatuses: []k8s.ContainerStatus{
+						{
+							Name:  "main",
+							State: k8s.ContainerState{Waiting: &k8s.ContainerStateWaiting{Reason: "PodInitializing"}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	rep := Build(snap, now)
+	if len(rep.Nodes) != 1 || rep.Nodes[0].InferenceUp != 1 {
+		t.Fatalf("expected InferenceUp=1 (only Running+Ready=True), got %+v", rep.Nodes)
+	}
+
+	cqByName := make(map[string]ClusterQueueInfo)
+	for _, cq := range rep.ClusterQueues {
+		cqByName[cq.Name] = cq
+	}
+	if !cqByName["cq-active"].Active || cqByName["cq-active"].Status != "Active" {
+		t.Errorf("cq-active = %+v, want Active=true Status=Active", cqByName["cq-active"])
+	}
+	if cqByName["cq-inactive"].Active || cqByName["cq-inactive"].Status != "Inactive" {
+		t.Errorf("cq-inactive = %+v, want Active=false Status=Inactive", cqByName["cq-inactive"])
+	}
+	if cqByName["cq-no-cond"].Active || cqByName["cq-no-cond"].Status != "Unknown" {
+		t.Errorf("cq-no-cond = %+v, want Active=false Status=Unknown", cqByName["cq-no-cond"])
+	}
+
+	if len(rep.Workloads) != 1 || !strings.Contains(rep.Workloads[0].WaitReason, "init/fetch-weights ImagePullBackOff") {
+		t.Errorf("expected initContainerStatuses wait reason, got %+v", rep.Workloads)
 	}
 }

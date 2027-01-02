@@ -244,8 +244,8 @@ func TestCompileRunJob_LightweightX86Batch(t *testing.T) {
 	}
 	assertGuardrailCompliantJob(t, job)
 
-	if job.Metadata.Labels[LabelKueueQueue] != QueueDefault {
-		t.Errorf("queue = %q, want default", job.Metadata.Labels[LabelKueueQueue])
+	if job.Metadata.Labels[LabelKueueQueue] != QueueCore {
+		t.Errorf("queue = %q, want core", job.Metadata.Labels[LabelKueueQueue])
 	}
 	if job.Spec.Template.Spec.PriorityClassName != PriorityBatch {
 		t.Errorf("priority = %q, want compute-batch", job.Spec.Template.Spec.PriorityClassName)
@@ -277,8 +277,8 @@ func TestCompileRunJob_KataSandbox(t *testing.T) {
 	if job.Metadata.Labels[LabelPool] != PoolCore {
 		t.Errorf("pool = %q, want core", job.Metadata.Labels[LabelPool])
 	}
-	if job.Metadata.Labels[LabelKueueQueue] != QueueDefault {
-		t.Errorf("queue = %q, want default", job.Metadata.Labels[LabelKueueQueue])
+	if job.Metadata.Labels[LabelKueueQueue] != QueueCore {
+		t.Errorf("queue = %q, want core", job.Metadata.Labels[LabelKueueQueue])
 	}
 }
 
@@ -306,7 +306,7 @@ command: [atlas-worker, --shard, all]
 		MemLimit: "36Gi", // CLI override
 		Env:      map[string]string{"EXTRA": "1"},
 	}
-	MergeRunFile(rf, &rs)
+	MergeRunFile(rf, &rs, nil)
 
 	job, err := CompileRunJob(rs)
 	if err != nil {
@@ -358,7 +358,7 @@ command:
 		t.Fatalf("ParseRigFile block style failed: %v", err)
 	}
 	var rs RunSpec
-	MergeRunFile(rf, &rs)
+	MergeRunFile(rf, &rs, nil)
 	job, err := CompileRunJob(rs)
 	if err != nil {
 		t.Fatalf("CompileRunJob failed: %v", err)
@@ -409,10 +409,11 @@ func TestCompileShellPod(t *testing.T) {
 
 func TestCompileBuildJob(t *testing.T) {
 	job, err := CompileBuildJob(BuildSpec{
-		Name:    "build-kernel",
-		Context: "https://github.com/kelchm/home-lab.git#main",
-		Tag:     "ghcr.io/kelchm/talos-kernel:test",
-		Push:    false,
+		Name:           "build-kernel",
+		Context:        "https://github.com/kelchm/home-lab.git#main",
+		Tag:            "ghcr.io/kelchm/talos-kernel:test",
+		Push:           true,
+		RegistrySecret: "ghcr-push",
 		BuildArgs: map[string]string{
 			"KERNEL_VER": "6.18",
 		},
@@ -422,6 +423,9 @@ func TestCompileBuildJob(t *testing.T) {
 	}
 	assertGuardrailCompliantJob(t, job)
 
+	if job.Metadata.Namespace != DefaultBuildNamespace {
+		t.Errorf("namespace = %q, want %q", job.Metadata.Namespace, DefaultBuildNamespace)
+	}
 	if job.Metadata.Labels[LabelKueueQueue] != QueueSpark {
 		t.Errorf("queue = %q, want spark", job.Metadata.Labels[LabelKueueQueue])
 	}
@@ -432,6 +436,12 @@ func TestCompileBuildJob(t *testing.T) {
 	if c.Resources.Requests["memory"] != "24Gi" || c.Resources.Limits["memory"] != "24Gi" {
 		t.Errorf("expected 24Gi memory, got %+v", c.Resources)
 	}
+	if c.SecurityContext == nil || c.SecurityContext.SeccompProfile == nil || c.SecurityContext.SeccompProfile.Type != "Unconfined" {
+		t.Errorf("expected seccompProfile: Unconfined, got %+v", c.SecurityContext)
+	}
+	if c.SecurityContext == nil || c.SecurityContext.AppArmorProfile == nil || c.SecurityContext.AppArmorProfile.Type != "Unconfined" {
+		t.Errorf("expected appArmorProfile: Unconfined, got %+v", c.SecurityContext)
+	}
 	aff := job.Spec.Template.Spec.Affinity
 	if aff == nil || aff.PodAntiAffinity == nil || len(aff.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution) != 1 {
 		t.Fatalf("expected required podAntiAffinity for build cache lock, got %+v", aff)
@@ -440,11 +450,229 @@ func TestCompileBuildJob(t *testing.T) {
 	if term.LabelSelector.MatchLabels[LabelBuildCache] != DefaultBuildCacheLock {
 		t.Errorf("unexpected cache anti-affinity selector: %+v", term.LabelSelector.MatchLabels)
 	}
+	if term.NamespaceSelector == nil {
+		t.Errorf("expected cross-namespace namespaceSelector: {} on cache anti-affinity")
+	}
 	if job.Spec.Template.Metadata.Labels[LabelBuildCache] != DefaultBuildCacheLock {
-		t.Errorf("pod missing build-cache label")
+		t.Errorf("pod missing %s=%s label", LabelBuildCache, DefaultBuildCacheLock)
+	}
+	if len(job.Spec.Template.Spec.Volumes) != 2 {
+		t.Fatalf("expected 2 volumes (hostPath + registry secret), got %+v", job.Spec.Template.Spec.Volumes)
+	}
+	hp := job.Spec.Template.Spec.Volumes[0].HostPath
+	if hp == nil || hp.Path != DefaultBuildHostCachePath || hp.Type != "DirectoryOrCreate" {
+		t.Errorf("expected hostPath %s DirectoryOrCreate, got %+v", DefaultBuildHostCachePath, hp)
+	}
+	sec := job.Spec.Template.Spec.Volumes[1].Secret
+	if sec == nil || sec.SecretName != "ghcr-push" || len(sec.Items) != 1 || sec.Items[0].Key != ".dockerconfigjson" || sec.Items[0].Path != "config.json" {
+		t.Errorf("unexpected registry secret volume: %+v", sec)
+	}
+	if len(c.VolumeMounts) != 2 || c.VolumeMounts[1].MountPath != DefaultBuildDockerMount || !c.VolumeMounts[1].ReadOnly {
+		t.Errorf("unexpected registry secret mount: %+v", c.VolumeMounts)
+	}
+}
+
+func TestCompileBuildJob_CSICacheSetsFSGroupAndRejectsLocalContext(t *testing.T) {
+	job, err := CompileBuildJob(BuildSpec{
+		Name:    "build-csi",
+		Context: "git://example.com/repo.git#main",
+		Scratch: "150Gi",
+	})
+	if err != nil {
+		t.Fatalf("CompileBuildJob CSI failed: %v", err)
+	}
+	if job.Spec.Template.Spec.SecurityContext == nil || job.Spec.Template.Spec.SecurityContext.FSGroup == nil || *job.Spec.Template.Spec.SecurityContext.FSGroup != 1000 {
+		t.Errorf("expected pod securityContext.fsGroup=1000 for CSI cache, got %+v", job.Spec.Template.Spec.SecurityContext)
 	}
 	if len(job.Spec.Template.Spec.Volumes) != 1 || job.Spec.Template.Spec.Volumes[0].Ephemeral == nil {
-		t.Errorf("expected ephemeral spark-nvme-scratch volume for build cache")
+		t.Errorf("expected ephemeral spark-nvme-scratch volume, got %+v", job.Spec.Template.Spec.Volumes)
+	}
+
+	for _, badCtx := range []string{"", ".", "./subdir", "/tmp/build", "http://insecure.local/repo.git"} {
+		_, err := CompileBuildJob(BuildSpec{
+			Name:    "build-bad-ctx",
+			Context: badCtx,
+		})
+		if err == nil {
+			t.Fatalf("expected error for --context %q, got nil", badCtx)
+		}
+		if !strings.Contains(err.Error(), "scripts/build/spark-buildkit-session.sh") {
+			t.Errorf("error for --context %q should point to spark-buildkit-session.sh, got: %v", badCtx, err)
+		}
+	}
+}
+
+func TestSparkResidualQueueBounds(t *testing.T) {
+	cases := []struct {
+		name    string
+		spec    RunSpec
+		wantErr string
+	}{
+		{
+			name:    "mem above 28Gi on spark queue",
+			spec:    RunSpec{Image: "alpine:3.21", Pool: "spark", Mem: "32Gi"},
+			wantErr: "use --queue spark-exclusive",
+		},
+		{
+			name:    "cpu above 16 on spark queue",
+			spec:    RunSpec{Image: "alpine:3.21", Pool: "spark", CPU: "18", Mem: "16Gi"},
+			wantErr: "use --queue spark-exclusive",
+		},
+		{
+			name:    "gpu above 1 on spark queue",
+			spec:    RunSpec{Image: "alpine:3.21", GPU: 2, Mem: "16Gi"},
+			wantErr: "use --queue spark-exclusive",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := CompileRunJob(tc.spec)
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+
+	// Explicit --queue spark-exclusive allows larger Spark allocations (within 112Gi guardrail).
+	job, err := CompileRunJob(RunSpec{
+		Name:  "big-spark",
+		Image: "ghcr.io/kelchm/cuda-dev:12.8",
+		Pool:  "spark",
+		Queue: QueueSparkExclusive,
+		CPU:   "18",
+		Mem:   "64Gi",
+		GPU:   1,
+	})
+	if err != nil {
+		t.Fatalf("expected spark-exclusive 64Gi job to succeed, got: %v", err)
+	}
+	assertGuardrailCompliantJob(t, job)
+}
+
+func TestParseRigYAML_StrictEdgeCases(t *testing.T) {
+	t.Run("flow sequence with ints, bools, and octal-looking strings", func(t *testing.T) {
+		rf, err := ParseRigFile([]byte(`
+name: flow-test
+image: alpine:3.21
+vlan25: true
+kata: false
+env:
+  CODE: "007"
+  RAW_CODE: 007
+  PORT: 8080
+  DEBUG: true
+command: [sleep, 300]
+args: ["007", true]
+`))
+		if err != nil {
+			t.Fatalf("ParseRigFile failed: %v", err)
+		}
+		if len(rf.Command) != 2 || rf.Command[0] != "sleep" || rf.Command[1] != "300" {
+			t.Errorf("command = %#v, want [sleep 300]", rf.Command)
+		}
+		if len(rf.Args) != 2 || rf.Args[0] != "007" || rf.Args[1] != "true" {
+			t.Errorf("args = %#v, want [007 true]", rf.Args)
+		}
+		if rf.Env["CODE"] != "007" || rf.Env["RAW_CODE"] != "007" || rf.Env["PORT"] != "8080" || rf.Env["DEBUG"] != "true" {
+			t.Errorf("unexpected env: %#v", rf.Env)
+		}
+		if !rf.VLAN25 || rf.Kata {
+			t.Errorf("unexpected bools: vlan25=%v kata=%v", rf.VLAN25, rf.Kata)
+		}
+	})
+
+	t.Run("unindented list items under mapping key", func(t *testing.T) {
+		rf, err := ParseRigFile([]byte(`
+name: unindented-list
+image: alpine:3.21
+command:
+- sleep
+- 300
+`))
+		if err != nil {
+			t.Fatalf("ParseRigFile unindented list failed: %v", err)
+		}
+		if len(rf.Command) != 2 || rf.Command[0] != "sleep" || rf.Command[1] != "300" {
+			t.Errorf("command = %#v, want [sleep 300]", rf.Command)
+		}
+	})
+
+	t.Run("single leading document marker allowed", func(t *testing.T) {
+		rf, err := ParseRigFile([]byte("---\nname: doc1\nimage: alpine:3.21\n...\n"))
+		if err != nil {
+			t.Fatalf("expected single YAML doc with ---/... to succeed, got: %v", err)
+		}
+		if rf.Name != "doc1" {
+			t.Errorf("name = %q, want doc1", rf.Name)
+		}
+	})
+
+	rejectCases := []struct {
+		name    string
+		yaml    string
+		wantErr string
+	}{
+		{
+			name:    "multi-document YAML",
+			yaml:    "name: a\nimage: alpine:3.21\n---\nname: b\nimage: alpine:3.21\n",
+			wantErr: "multi-document",
+		},
+		{
+			name:    "duplicate top-level key",
+			yaml:    "name: a\nname: b\nimage: alpine:3.21\n",
+			wantErr: "duplicate key",
+		},
+		{
+			name:    "duplicate flow map key",
+			yaml:    "name: a\nimage: alpine:3.21\nresources: { cpu: 2, cpu: 4 }\n",
+			wantErr: "duplicate key",
+		},
+		{
+			name:    "unknown misspelled key memLimt",
+			yaml:    "name: a\nimage: alpine:3.21\nresources:\n  memLimt: 16Gi\n",
+			wantErr: "unknown field",
+		},
+		{
+			name:    "unread outdented line",
+			yaml:    "  name: a\nimage: alpine:3.21\n",
+			wantErr: "unexpected indentation",
+		},
+		{
+			name:    "duplicate JSON key",
+			yaml:    `{"name":"a","name":"b","image":"alpine:3.21"}`,
+			wantErr: "duplicate key",
+		},
+		{
+			name:    "unknown JSON field",
+			yaml:    `{"name":"a","image":"alpine:3.21","memLimt":"16Gi"}`,
+			wantErr: "unknown field",
+		},
+	}
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseRigFile([]byte(tc.yaml))
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestYAMLQuotingSpecialTokensAndLineSeparators(t *testing.T) {
+	for _, s := range []string{".inf", "-.inf", "+.inf", ".nan", ".NaN", "007", "a\u0085b", "a\u2028b", "a\u2029b"} {
+		if !needsYAMLQuoting(s) {
+			t.Errorf("needsYAMLQuoting(%q) = false, want true", s)
+		}
+		quoted := formatYAMLScalarString(s)
+		if !strings.HasPrefix(quoted, `"`) || !strings.HasSuffix(quoted, `"`) {
+			t.Errorf("formatYAMLScalarString(%q) = %q, want double-quoted string", s, quoted)
+		}
 	}
 }
 
