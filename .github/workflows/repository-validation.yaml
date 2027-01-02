@@ -121,6 +121,7 @@ jobs:
               - 'scripts/ci/validate-compute-guardrails.sh'
               - 'scripts/ci/validate-kueue.sh'
               - 'scripts/ci/fetch-kubeconform-schemas.sh'
+              - 'sparks/compute-profiles/**'
               - 'talos/patches/global/machine-kubelet.yaml'
             labels:
               - '.github/workflows/repository-validation.yaml'

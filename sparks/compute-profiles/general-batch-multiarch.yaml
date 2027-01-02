@@ -3,7 +3,8 @@
 #
 # Because this Job omits `compute.home.kelch.io/pool: spark` and carries no `nvidia.com/gpu:NoSchedule`
 # toleration, kube-scheduler places it cleanly onto the x86 core nodes (`k8s-prod-1..3`) without
-# consuming DGX Spark memory or NVMe scratch.
+# consuming DGX Spark memory or NVMe scratch. Requests are sized to `1` CPU to fit within
+# `ClusterQueue/core-general`'s `1`-CPU nominalQuota (preserving the x86 N-1 drain margin).
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -56,7 +57,7 @@ spec:
               value: "1"
           resources:
             requests:
-              cpu: "2"
+              cpu: "1"
               memory: 4Gi
               ephemeral-storage: 512Mi
             limits:

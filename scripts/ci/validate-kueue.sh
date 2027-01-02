@@ -15,8 +15,9 @@
 #   pod_webhook.go unlabeled pod capture), queued Job requests.memory /
 #   requests.cpu / Spark limits.memory enforcement VAP, build-jobs Pod-only
 #   LimitRange, parked spark-2 quota, core-general shared x86 N-1 CPU margin,
-#   build-jobs isolation, flavor references, cluster-scoped metadata hygiene,
-#   and cohort safety.
+#   compute profile CPU/memory fit within target ClusterQueue active nominal
+#   quotas, build-jobs isolation, flavor references, cluster-scoped metadata
+#   hygiene, and cohort safety.
 
 set -o errexit
 set -o nounset
@@ -30,6 +31,7 @@ readonly BUILD_JOBS_QUEUES_DIR="${BUILD_JOBS_DIR}/kueue-queues"
 readonly COMPUTE_NS="${ROOT_DIR}/kubernetes/apps/compute/namespace.yaml"
 readonly BUILD_JOBS_NS="${BUILD_JOBS_DIR}/namespace.yaml"
 readonly BUILD_NS="${ROOT_DIR}/kubernetes/apps/build/namespace.yaml"
+readonly PROFILES_DIR="${ROOT_DIR}/sparks/compute-profiles"
 readonly K8S_VERSION="${KUBECONFORM_KUBERNETES_VERSION:-1.36.0}"
 readonly SCHEMA_DIR="${KUBECONFORM_SCHEMA_DIR:-${TMPDIR:-/tmp}/kubeconform-schemas}"
 readonly CHART_CACHE_DIR="${KUEUE_CHART_CACHE_DIR:-${TMPDIR:-/tmp}/kueue-chart-cache}"
@@ -441,6 +443,224 @@ PY
         echo "ClusterQueue references unknown ResourceFlavor: ${missing_rf}" >&2
         return 1
     fi
+
+    # Cross-check sparks/compute-profiles/*.yaml Jobs targeting queues "core"
+    # or "spark" against the active non-zero nominalQuota of their target
+    # ClusterQueue ("core-general" or "spark-residual") so quota/profile drift
+    # cannot silently leave reference profiles permanently queued.
+    python3 - "${tmpdir}/all-queues.yaml" "${PROFILES_DIR}" <<'PY'
+from decimal import Decimal
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+queues_path = pathlib.Path(sys.argv[1])
+profiles_dir = pathlib.Path(sys.argv[2])
+
+BIN_UNITS = {
+    "Ki": Decimal(1024),
+    "Mi": Decimal(1024) ** 2,
+    "Gi": Decimal(1024) ** 3,
+    "Ti": Decimal(1024) ** 4,
+    "Pi": Decimal(1024) ** 5,
+    "Ei": Decimal(1024) ** 6,
+}
+DEC_UNITS = {
+    "": Decimal(1),
+    "m": Decimal("0.001"),
+    "k": Decimal("1e3"),
+    "M": Decimal("1e6"),
+    "G": Decimal("1e9"),
+    "T": Decimal("1e12"),
+    "P": Decimal("1e15"),
+    "E": Decimal("1e18"),
+}
+QTY_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)([A-Za-z]*)$")
+
+
+def parse_qty(raw):
+    text = str(raw).strip()
+    match = QTY_RE.match(text)
+    if not match:
+        raise ValueError(f"Unparseable Kubernetes quantity: {raw!r}")
+    num = Decimal(match.group(1))
+    unit = match.group(2)
+    if unit in BIN_UNITS:
+        return num * BIN_UNITS[unit]
+    if unit in DEC_UNITS:
+        return num * DEC_UNITS[unit]
+    raise ValueError(f"Unsupported quantity suffix {unit!r} in {raw!r}")
+
+
+def load_yaml_docs(path):
+    out = subprocess.check_output(
+        ["yq", "eval", "-o=json", "-I=0", ".", str(path)], text=True
+    )
+    return [
+        json.loads(line)
+        for line in out.splitlines()
+        if line.strip() and line.strip() != "null"
+    ]
+
+
+def effective_pod_request(pod_spec, resource):
+    pod_req = ((pod_spec.get("resources") or {}).get("requests") or {}).get(resource)
+    if pod_req is not None:
+        return parse_qty(pod_req)
+
+    reg_sum = Decimal(0)
+    for c in pod_spec.get("containers") or []:
+        val = ((c.get("resources") or {}).get("requests") or {}).get(resource)
+        if val is not None:
+            reg_sum += parse_qty(val)
+
+    sidecar_sum = Decimal(0)
+    init_peak = Decimal(0)
+    for ic in pod_spec.get("initContainers") or []:
+        val = ((ic.get("resources") or {}).get("requests") or {}).get(resource)
+        qty = parse_qty(val) if val is not None else Decimal(0)
+        if ic.get("restartPolicy") == "Always":
+            sidecar_sum += qty
+            if sidecar_sum > init_peak:
+                init_peak = sidecar_sum
+        else:
+            peak = sidecar_sum + qty
+            if peak > init_peak:
+                init_peak = peak
+
+    return max(reg_sum + sidecar_sum, init_peak)
+
+
+queue_docs = load_yaml_docs(queues_path)
+local_queues = {}
+cluster_queue_active_flavors = {}
+
+for doc in queue_docs:
+    kind = doc.get("kind")
+    meta = doc.get("metadata") or {}
+    spec = doc.get("spec") or {}
+    if kind == "LocalQueue":
+        local_queues[(meta.get("namespace"), meta.get("name"))] = spec.get("clusterQueue")
+    elif kind == "ClusterQueue":
+        cq_name = meta.get("name")
+        if spec.get("stopPolicy") == "Hold":
+            cluster_queue_active_flavors[cq_name] = []
+            continue
+        active = []
+        for rg in spec.get("resourceGroups") or []:
+            for fl in rg.get("flavors") or []:
+                res_map = {}
+                for r in fl.get("resources") or []:
+                    if "name" in r and "nominalQuota" in r:
+                        res_map[r["name"]] = (
+                            r["nominalQuota"],
+                            parse_qty(r["nominalQuota"]),
+                        )
+                if (
+                    "cpu" in res_map
+                    and "memory" in res_map
+                    and res_map["cpu"][1] > 0
+                    and res_map["memory"][1] > 0
+                ):
+                    active.append((fl["name"], res_map["cpu"], res_map["memory"]))
+        cluster_queue_active_flavors[cq_name] = active
+
+expected_queue_targets = {
+    "core": "core-general",
+    "spark": "spark-residual",
+}
+
+if not profiles_dir.is_dir():
+    raise SystemExit(f"Compute profiles directory missing: {profiles_dir}")
+
+profile_files = sorted(profiles_dir.glob("*.yaml"))
+if not profile_files:
+    raise SystemExit(f"No YAML compute profile manifests found under {profiles_dir}")
+
+errors = []
+checked_counts = {"core": 0, "spark": 0}
+
+for profile_path in profile_files:
+    for doc in load_yaml_docs(profile_path):
+        if doc.get("apiVersion") != "batch/v1" or doc.get("kind") != "Job":
+            continue
+        meta = doc.get("metadata") or {}
+        labels = meta.get("labels") or {}
+        queue_name = labels.get("kueue.x-k8s.io/queue-name")
+        if queue_name not in expected_queue_targets:
+            continue
+
+        checked_counts[queue_name] += 1
+        job_name = meta.get("name", "<unnamed>")
+        ns = meta.get("namespace") or "default"
+        expected_cq = expected_queue_targets[queue_name]
+        actual_cq = local_queues.get((ns, queue_name))
+        if actual_cq != expected_cq:
+            errors.append(
+                f"{profile_path.name} ({job_name}): LocalQueue {ns}/{queue_name} maps to "
+                f"{actual_cq!r}, expected ClusterQueue {expected_cq!r}"
+            )
+            continue
+
+        active_flavors = cluster_queue_active_flavors.get(actual_cq) or []
+        if not active_flavors:
+            errors.append(
+                f"{profile_path.name} ({job_name}): target ClusterQueue {actual_cq!r} has "
+                "no active flavor with non-zero cpu and memory nominalQuota"
+            )
+            continue
+
+        job_spec = doc.get("spec") or {}
+        parallelism = job_spec.get("parallelism")
+        if parallelism is None:
+            parallelism = 1
+        pod_spec = (job_spec.get("template") or {}).get("spec") or {}
+
+        cpu_req = effective_pod_request(pod_spec, "cpu") * Decimal(parallelism)
+        mem_req = effective_pod_request(pod_spec, "memory") * Decimal(parallelism)
+
+        if cpu_req <= 0 or mem_req <= 0:
+            errors.append(
+                f"{profile_path.name} ({job_name}): effective requests must be positive "
+                f"(cpu={cpu_req}, memory={mem_req})"
+            )
+            continue
+
+        fits = any(
+            cpu_req <= cpu_q[1] and mem_req <= mem_q[1]
+            for _, cpu_q, mem_q in active_flavors
+        )
+        if not fits:
+            quotas_desc = ", ".join(
+                f"{fname}(cpu={cpu_q[0]}, memory={mem_q[0]})"
+                for fname, cpu_q, mem_q in active_flavors
+            )
+            errors.append(
+                f"{profile_path.name} ({job_name}): effective requests "
+                f"(cpu={cpu_req}, memory={int(mem_req)}B, parallelism={parallelism}) "
+                f"exceed active nominalQuota of ClusterQueue {actual_cq!r} [{quotas_desc}]"
+            )
+            continue
+
+for q, count in checked_counts.items():
+    if count == 0:
+        errors.append(
+            f"Expected at least one compute profile Job targeting queue {q!r} under {profiles_dir}"
+        )
+
+if errors:
+    for err in errors:
+        print(f"FAIL: {err}", file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"Verified {sum(checked_counts.values())} compute profile Jobs "
+    f"(core={checked_counts['core']}, spark={checked_counts['spark']}) fit within active "
+    "ClusterQueue nominalQuota (core-general, spark-residual)."
+)
+PY
 
     echo "Kueue v${chart_tag} webhook isolation, metrics configuration, job memory request policy, and multi-resource queues validated successfully."
 }
