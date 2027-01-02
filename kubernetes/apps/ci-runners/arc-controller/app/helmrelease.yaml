@@ -18,10 +18,8 @@ spec:
       logFormat: json
       watchSingleNamespace: ci-runners
       healthProbeBindAddress: ":8081"
-    metrics:
-      controllerManagerAddr: ":8080"
-      listenerAddr: ":8080"
-      listenerEndpoint: "/metrics"
+    # Metrics intentionally left unset (disables :8080 on controller and
+    # listener) until a VMPodScrape/VMServiceScrape is wired up.
     podAnnotations:
       resource.opentelemetry.io/service.name: arc-controller
     nodeSelector:
