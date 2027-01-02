@@ -76,10 +76,12 @@ data:
   # (3.06 GiB; the older 2.39 GiB note in alerts.yaml predates this engine) and
   # the 9.0 GiB Talos T1 floor, while acting before NodeMemoryAvailableLow (2.0 GiB).
   MEMGUARD_FLOOR_GIB: "2.5"
-  # Keeps tensorfold-native below BestEffort secondary pods (1000) while still
-  # above system daemons (0). Must be >= kubelet's Burstable baseline (~935 at
-  # requests.memory=8Gi on 123 GiB) so unprivileged preexec write succeeds.
-  MEMGUARD_OOM_SCORE_ADJ: "950"
+  # Kubelet's Burstable baseline at requests.memory=84Gi on a 124.8-128 GiB Spark
+  # is ~327-344 (1000 - round(1000 * 84 / MemTotal)), so 400 sits above kubelet's
+  # baseline (allowing unprivileged preexec write) while keeping GLM protected
+  # below BestEffort pods (1000) and smaller Burstable builders/batch jobs
+  # (~487 at 64Gi, ~808 at 24Gi).
+  MEMGUARD_OOM_SCORE_ADJ: "400"
   TOP_K: "20"
   VISION_ENABLED: "1"
   VISION_MAX_IMAGES: "50"
@@ -126,6 +128,11 @@ data:
 #    file (see README.md).
 # 4. API keys Secret `inference/tensorfold-api-keys` (keys: `keys`, `vmagent-token`)
 #    applied (see README.md).
+# 5. Apply Spark-only Talos OOMConfig (`talos/patches/worker/oom-config.yaml`,
+#    `>= 80 GiB` exemption) to both Sparks BEFORE deploying this manifest so
+#    `limits.memory: 96Gi` scores 0.0 under Talos userspace OOM ranking.
+#    Delete and recreate the LeaderWorkerSet when migrating from `Sequential`
+#    because `podTerminationPolicy` is immutable.
 apiVersion: leaderworkerset.x-k8s.io/v1
 kind: LeaderWorkerSet
 metadata:
@@ -133,6 +140,14 @@ metadata:
   namespace: inference
 spec:
   replicas: 1
+  # Both Sparks share nvidia.com/gpu.present="true"; ExclusiveTopology holds
+  # rank 1 back until rank 0 is placed so a lone rank never strands on spark-2.
+  placementPolicy:
+    type: ExclusiveTopology
+    topology: nvidia.com/gpu.present
+  # Immutable (delete + recreate when migrating from Sequential); stops both
+  # ranks concurrently in ~4s instead of racing sequential shutdown/restart.
+  podTerminationPolicy: Parallel
   rolloutStrategy:
     type: RollingUpdate
     rollingUpdateConfiguration:
@@ -164,6 +179,13 @@ spec:
           - key: nvidia.com/gpu
             operator: Exists
             effect: NoSchedule
+          # Prevent eviction of healthy GLM after 5 minutes of control-plane partition.
+          - key: node.kubernetes.io/not-ready
+            operator: Exists
+            effect: NoExecute
+          - key: node.kubernetes.io/unreachable
+            operator: Exists
+            effect: NoExecute
         containers:
           - name: tensorfold
             image: ghcr.io/kelchm/spark-inference/glm53-mia@sha256:b83619e9dc604126a59c4379ceee3a2a470cff1a9555ad41fa8737535c7d4145
@@ -184,16 +206,20 @@ spec:
                 containerPort: 8888
                 protocol: TCP
             resources:
-              # Small CPU/memory requests place GLM in Burstable QoS (kubelet
-              # baseline oom_score_adj ~935; MEMGUARD_OOM_SCORE_ADJ pins child to
-              # 950) so secondary BestEffort GPU pods (1000) shed first under
-              # unified-memory pressure.
+              # Honest peak booking (84Gi request for the qualified 78 GiB CUDA cap
+              # plus host/KV overhead) sets kubelet's Burstable baseline oom_score_adj
+              # to ~327-344 on a 124.8-128 GiB Spark (MEMGUARD_OOM_SCORE_ADJ pins the
+              # child to 400), keeping GLM protected below BestEffort pods (1000) and
+              # smaller Burstable builders/batch jobs. limits.memory: 96Gi triggers the
+              # Spark-only Talos OOMConfig (>= 80 GiB -> 0.0) exemption without risking
+              # spurious cgroup OOM kills if a future driver accounts CUDA in cgroups.
               requests:
                 cpu: "2"
-                memory: "8Gi"
+                memory: "84Gi"
                 nvidia.com/gpu: "1"
                 devic.es/infiniband: "1"
               limits:
+                memory: "96Gi"
                 nvidia.com/gpu: "1"
                 devic.es/infiniband: "1"
             startupProbe:
@@ -297,6 +323,13 @@ spec:
           - key: nvidia.com/gpu
             operator: Exists
             effect: NoSchedule
+          # Prevent eviction of healthy GLM after 5 minutes of control-plane partition.
+          - key: node.kubernetes.io/not-ready
+            operator: Exists
+            effect: NoExecute
+          - key: node.kubernetes.io/unreachable
+            operator: Exists
+            effect: NoExecute
         containers:
           - name: tensorfold
             image: ghcr.io/kelchm/spark-inference/glm53-mia@sha256:b83619e9dc604126a59c4379ceee3a2a470cff1a9555ad41fa8737535c7d4145
@@ -313,16 +346,20 @@ spec:
               - name: RANK1_FLUSH_GRACE_SECONDS
                 value: "60"
             resources:
-              # Small CPU/memory requests place GLM in Burstable QoS (kubelet
-              # baseline oom_score_adj ~935; MEMGUARD_OOM_SCORE_ADJ pins child to
-              # 950) so secondary BestEffort GPU pods (1000) shed first under
-              # unified-memory pressure.
+              # Honest peak booking (84Gi request for the qualified 78 GiB CUDA cap
+              # plus host/KV overhead) sets kubelet's Burstable baseline oom_score_adj
+              # to ~327-344 on a 124.8-128 GiB Spark (MEMGUARD_OOM_SCORE_ADJ pins the
+              # child to 400), keeping GLM protected below BestEffort pods (1000) and
+              # smaller Burstable builders/batch jobs. limits.memory: 96Gi triggers the
+              # Spark-only Talos OOMConfig (>= 80 GiB -> 0.0) exemption without risking
+              # spurious cgroup OOM kills if a future driver accounts CUDA in cgroups.
               requests:
                 cpu: "2"
-                memory: "8Gi"
+                memory: "84Gi"
                 nvidia.com/gpu: "1"
                 devic.es/infiniband: "1"
               limits:
+                memory: "96Gi"
                 nvidia.com/gpu: "1"
                 devic.es/infiniband: "1"
             startupProbe:
