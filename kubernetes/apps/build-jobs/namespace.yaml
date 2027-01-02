@@ -14,10 +14,10 @@ metadata:
     # compute-pod-guardrails currently runs in [Warn, Audit] soak mode. Its
     # narrow build-jobs allowlist landed in #2203, permitting only the
     # separated spark-nix `nix` container's privileged: true and the two
-    # persisted /var/mnt/spark-data/{buildkit,nix} hostPath mounts while
-    # keeping arbitrary privileged containers and hostPaths rejected. Keep
-    # build-jobs restricted to trusted submitters before promoting
-    # compute-pod-guardrails from [Warn, Audit] to Deny.
+    # persisted /var/mnt/spark-data/{buildkit,nix} hostPath mounts; other
+    # privileged containers and hostPaths are flagged during [Warn, Audit]
+    # soak and rejected once promoted to Deny. Keep build-jobs restricted to
+    # trusted submitters before promoting compute-pod-guardrails to Deny.
     compute.home.kelch.io/managed: "true"
     kueue.x-k8s.io/managed: "true"
     pod-security.kubernetes.io/enforce: privileged
