@@ -4,20 +4,16 @@ kind: Kustomization
 metadata:
   name: local-csi-driver
 spec:
-  # Staged suspended. Do NOT unsuspend until ALL THREE activation gates are met:
-  # 1. talos/patches/worker/user-volume-spark-data.yaml (projectQuotaSupport: true)
-  #    has been applied and both Sparks have rebooted (`mount | grep spark-data`
-  #    shows `prjquota` on k8s-prod-spark-1 and k8s-prod-spark-2).
-  # 2. A namespace ResourceQuota capping
-  #    `spark-nvme-scratch.storageclass.storage.k8s.io/requests.storage` (added in
-  #    PR #2193, e.g. 1Ti in `compute`, reserving 2+ TB for Hugging Face snapshots,
-  #    BuildKit, and TensorFold caches) is reconciled in every namespace permitted
-  #    to claim `spark-nvme-scratch`. scylladb/local-csi-driver v1.0.1
-  #    (volumemanager.go:180-191) computes available capacity from total filesystem
-  #    blocks minus CSI reservations, ignoring non-CSI data already on
-  #    /var/mnt/spark-data, so aggregate CSI allocations must be bounded externally.
-  # 3. Free-space alerting on /var/mnt/spark-data is verified active.
-  suspend: true
+  # Activated 2027-01-02 after verifying all three activation gates:
+  # 1. XFS `prjquota` live on /var/mnt/spark-data on both k8s-prod-spark-1 and
+  #    k8s-prod-spark-2 following one-at-a-time powercycle reboots.
+  # 2. `compute/ResourceQuota/spark-scratch-storage` active (1Ti cap on
+  #    `spark-nvme-scratch.storageclass.storage.k8s.io/requests.storage`);
+  #    scylladb/local-csi-driver v1.0.1 computes available capacity from total
+  #    filesystem blocks minus CSI reservations, so aggregate CSI allocations
+  #    must remain bounded externally.
+  # 3. `NodeFilesystemSpaceFillingUp` and `NodeFilesystemAlmostOutOfSpace`
+  #    alerts on `job="node-exporter"` active for /var/mnt/spark-data.
   healthChecks:
     - apiVersion: apps/v1
       kind: DaemonSet
