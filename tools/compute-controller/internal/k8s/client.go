@@ -252,6 +252,15 @@ func (c *Client) ListPodsOnNodes(ctx context.Context, namespaces []string, nodeN
 			if len(nodeNames) > 0 && !slices.Contains(nodeNames, item.Spec.NodeName) {
 				continue
 			}
+			var gateNames []string
+			if len(item.Spec.SchedulingGates) > 0 {
+				gateNames = make([]string, 0, len(item.Spec.SchedulingGates))
+				for _, g := range item.Spec.SchedulingGates {
+					if g.Name != "" {
+						gateNames = append(gateNames, g.Name)
+					}
+				}
+			}
 			results = append(results, reconciler.PodSummary{
 				Namespace:          item.Metadata.Namespace,
 				Name:               item.Metadata.Name,
@@ -261,6 +270,7 @@ func (c *Client) ListPodsOnNodes(ctx context.Context, namespaces []string, nodeN
 				Labels:             item.Metadata.Labels,
 				DeletionTimestamp:  item.Metadata.DeletionTimestamp,
 				HasSchedulingGates: len(item.Spec.SchedulingGates) > 0,
+				SchedulingGates:    gateNames,
 			})
 		}
 	}

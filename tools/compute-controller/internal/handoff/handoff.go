@@ -1,6 +1,7 @@
 package handoff
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -34,7 +35,73 @@ const (
 	DefaultRefuseRetrySec              = "30"
 	DefaultHoldRetrySec                = "5"
 	StatusClientClosed                 = 499
+
+	chunkedReadBufferSize int64 = 256 * 1024 // 256 KiB fixed chunks for unknown-length/chunked bodies
 )
+
+// bufferedBody holds a buffered HTTP request body across one or more backing
+// slices with ~1.0x memory overhead (exact preallocation for known
+// Content-Length, fixed-size chunks with zero concatenation copy for chunked
+// bodies).
+type bufferedBody struct {
+	chunks [][]byte
+	total  int64
+}
+
+func (b *bufferedBody) Len() int64 {
+	if b == nil {
+		return 0
+	}
+	return b.total
+}
+
+// Reader returns a fresh streaming io.Reader over all buffered chunks without
+// copying the underlying bytes.
+func (b *bufferedBody) Reader() io.Reader {
+	if b == nil || b.total == 0 {
+		return nil
+	}
+	if len(b.chunks) == 1 {
+		return bytes.NewReader(b.chunks[0])
+	}
+	return &chunkedReader{chunks: b.chunks}
+}
+
+func (b *bufferedBody) reset() {
+	if b == nil {
+		return
+	}
+	for i := range b.chunks {
+		b.chunks[i] = nil
+	}
+	b.chunks = nil
+	b.total = 0
+}
+
+type chunkedReader struct {
+	chunks [][]byte
+	idx    int
+	off    int
+}
+
+func (cr *chunkedReader) Read(p []byte) (int, error) {
+	for cr.idx < len(cr.chunks) {
+		cur := cr.chunks[cr.idx]
+		if cr.off >= len(cur) {
+			cr.idx++
+			cr.off = 0
+			continue
+		}
+		n := copy(p, cur[cr.off:])
+		cr.off += n
+		if cr.off >= len(cur) {
+			cr.idx++
+			cr.off = 0
+		}
+		return n, nil
+	}
+	return 0, io.EOF
+}
 
 var errAggregateBufferExceeded = errors.New("aggregate buffered body capacity exceeded")
 
@@ -255,10 +322,10 @@ func (s *Server) releaseBytes(n int64) {
 	s.mu.Unlock()
 }
 
-func (s *Server) readBodyWithAggregateCap(w http.ResponseWriter, r *http.Request) ([]byte, func(), error) {
+func (s *Server) readBodyWithAggregateCap(w http.ResponseWriter, r *http.Request) (*bufferedBody, func(), error) {
 	noop := func() {}
-	if r.Body == nil {
-		return nil, noop, nil
+	if r.Body == nil || r.Body == http.NoBody {
+		return &bufferedBody{}, noop, nil
 	}
 	if r.ContentLength > s.cfg.MaxBodyBytes {
 		return nil, noop, &http.MaxBytesError{Limit: s.cfg.MaxBodyBytes}
@@ -281,15 +348,45 @@ func (s *Server) readBodyWithAggregateCap(w http.ResponseWriter, r *http.Request
 	}
 
 	limited := http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
-	var buf bytes.Buffer
-	if r.ContentLength > 0 && r.ContentLength <= 1<<20 {
-		buf.Grow(int(r.ContentLength))
-	}
-	chunk := make([]byte, 32*1024)
+	var chunks [][]byte
 	var totalRead int64
 
-	for {
-		n, readErr := limited.Read(chunk)
+	// Fast path: known positive Content-Length -> preallocate one exact slice
+	// after reserving exact bytes from the aggregate cap (1.0x overhead, zero
+	// slice-doubling reallocations).
+	if r.ContentLength > 0 {
+		buf := make([]byte, r.ContentLength)
+		var readErr error
+		for totalRead < r.ContentLength {
+			var n int
+			n, readErr = limited.Read(buf[totalRead:])
+			if n > 0 {
+				totalRead += int64(n)
+			}
+			if readErr != nil {
+				break
+			}
+		}
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			s.releaseBytes(reserved)
+			return nil, noop, readErr
+		}
+		if totalRead > 0 {
+			chunks = append(chunks, buf[:totalRead])
+		}
+		if readErr != nil && errors.Is(readErr, io.EOF) {
+			if reserved > totalRead {
+				s.releaseBytes(reserved - totalRead)
+				reserved = totalRead
+			}
+			return s.finishBufferedBody(chunks, totalRead, reserved)
+		}
+
+		// Probe for any trailing bytes (e.g. a non-standard reader that yields
+		// more data than declared Content-Length); normal net/http requests hit
+		// io.EOF immediately with zero extra allocation.
+		var probe [1]byte
+		n, probeErr := limited.Read(probe[:])
 		if n > 0 {
 			totalRead += int64(n)
 			if totalRead > reserved {
@@ -300,7 +397,77 @@ func (s *Server) readBodyWithAggregateCap(w http.ResponseWriter, r *http.Request
 				}
 				reserved += delta
 			}
-			_, _ = buf.Write(chunk[:n])
+			extra := make([]byte, n)
+			copy(extra, probe[:n])
+			chunks = append(chunks, extra)
+		}
+		if probeErr != nil {
+			if errors.Is(probeErr, io.EOF) {
+				if reserved > totalRead {
+					s.releaseBytes(reserved - totalRead)
+					reserved = totalRead
+				}
+				return s.finishBufferedBody(chunks, totalRead, reserved)
+			}
+			s.releaseBytes(reserved)
+			return nil, noop, probeErr
+		}
+		if n == 0 {
+			if reserved > totalRead {
+				s.releaseBytes(reserved - totalRead)
+				reserved = totalRead
+			}
+			return s.finishBufferedBody(chunks, totalRead, reserved)
+		}
+	}
+
+	// Chunked / unknown-length path (or trailing spill): pack reads into
+	// fixed-size 256 KiB chunks and stream directly via bufferedBody.Reader()
+	// with zero slice-doubling and zero concatenation copy (1.0x overhead).
+	chunkSize := chunkedReadBufferSize
+	if s.cfg.MaxBodyBytes > 0 && s.cfg.MaxBodyBytes+1 < chunkSize {
+		chunkSize = s.cfg.MaxBodyBytes + 1
+	}
+	if s.cfg.MaxTotalBufferedBytes > 0 && s.cfg.MaxTotalBufferedBytes+1 < chunkSize {
+		chunkSize = s.cfg.MaxTotalBufferedBytes + 1
+	}
+	if chunkSize < 4096 {
+		chunkSize = 4096
+	}
+
+	for {
+		chunk := make([]byte, chunkSize)
+		filled := 0
+		var readErr error
+		for filled < len(chunk) {
+			var n int
+			n, readErr = limited.Read(chunk[filled:])
+			if n > 0 {
+				totalRead += int64(n)
+				if totalRead > reserved {
+					delta := totalRead - reserved
+					if !s.tryReserveBytes(delta) {
+						s.releaseBytes(reserved)
+						return nil, noop, errAggregateBufferExceeded
+					}
+					reserved += delta
+				}
+				filled += n
+			}
+			if readErr != nil {
+				break
+			}
+		}
+		if filled > 0 {
+			// Shrink a small final chunk so tiny requests do not retain 256 KiB
+			// while held in memory.
+			if readErr != nil && filled < len(chunk)/2 {
+				trimmed := make([]byte, filled)
+				copy(trimmed, chunk[:filled])
+				chunks = append(chunks, trimmed)
+			} else {
+				chunks = append(chunks, chunk[:filled])
+			}
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
@@ -315,15 +482,23 @@ func (s *Server) readBodyWithAggregateCap(w http.ResponseWriter, r *http.Request
 		s.releaseBytes(reserved - totalRead)
 		reserved = totalRead
 	}
+	return s.finishBufferedBody(chunks, totalRead, reserved)
+}
 
+func (s *Server) finishBufferedBody(chunks [][]byte, totalRead, reserved int64) (*bufferedBody, func(), error) {
+	body := &bufferedBody{
+		chunks: chunks,
+		total:  totalRead,
+	}
 	finalReserved := reserved
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
+			body.reset()
 			s.releaseBytes(finalReserved)
 		})
 	}
-	return buf.Bytes(), release, nil
+	return body, release, nil
 }
 
 // ServeHTTP handles incoming inference proxy requests on the handoff listener.
@@ -425,7 +600,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 
 	default:
-		if err := s.forwardUpstream(w, r, model, upstreamPath, bytes.NewReader(body), int64(len(body))); err != nil {
+		if err := s.forwardUpstream(w, r, model, upstreamPath, body.Reader(), body.Len()); err != nil {
 			s.recordReq(model, string(ModePassThrough), "upstream_error")
 			return
 		}
@@ -453,7 +628,7 @@ func (s *Server) handleBodyReadError(w http.ResponseWriter, r *http.Request, mod
 	writeErrorJSON(w, http.StatusBadRequest, "", "invalid_request_error", "body_read_error", "failed to read request body")
 }
 
-func (s *Server) serveHeld(w http.ResponseWriter, r *http.Request, model, upstreamPath string, body []byte, st ModelState, ch <-chan struct{}) {
+func (s *Server) serveHeld(w http.ResponseWriter, r *http.Request, model, upstreamPath string, body *bufferedBody, st ModelState, ch <-chan struct{}) {
 	finalState, outcome := s.waitHold(r.Context(), model, st, ch)
 	switch outcome {
 	case "client_canceled":
@@ -477,7 +652,7 @@ func (s *Server) serveHeld(w http.ResponseWriter, r *http.Request, model, upstre
 			w.WriteHeader(StatusClientClosed)
 			return
 		}
-		if err := s.forwardUpstream(w, r, model, upstreamPath, bytes.NewReader(body), int64(len(body))); err != nil {
+		if err := s.forwardUpstream(w, r, model, upstreamPath, body.Reader(), body.Len()); err != nil {
 			s.recordReq(model, string(ModeHold), "upstream_error")
 			return
 		}
@@ -701,17 +876,191 @@ func extractModelAndPathFromRequest(r *http.Request) (string, string) {
 	return "", path
 }
 
-func extractModelFromBody(body []byte) string {
-	if len(body) == 0 {
+// extractModelFromBody extracts the top-level JSON "model" string field in
+// O(1) memory without materializing the entire request body into a contiguous
+// buffer (unlike encoding/json.Decoder.Decode, which buffers the full top-level
+// object before parsing).
+func extractModelFromBody(body *bufferedBody) string {
+	if body == nil || body.Len() == 0 {
 		return ""
 	}
-	var peek struct {
-		Model string `json:"model"`
+	return extractModelFromReader(body.Reader())
+}
+
+func extractModelFromReader(r io.Reader) string {
+	if r == nil {
+		return ""
 	}
-	if err := json.Unmarshal(body, &peek); err == nil && strings.TrimSpace(peek.Model) != "" {
-		return types.NormalizeModel(peek.Model)
+	br := bufio.NewReaderSize(r, 4096)
+	b, err := nextNonWSByte(br)
+	if err != nil || b != '{' {
+		return ""
 	}
-	return ""
+	for {
+		b, err = nextNonWSByte(br)
+		if err != nil || b == '}' {
+			return ""
+		}
+		if b != '"' {
+			return ""
+		}
+		rawKey, keyTrunc, err := readJSONStringAfterQuote(br, 64)
+		if err != nil {
+			return ""
+		}
+		var key string
+		if !keyTrunc {
+			if err := json.Unmarshal(rawKey, &key); err != nil {
+				return ""
+			}
+		}
+
+		b, err = nextNonWSByte(br)
+		if err != nil || b != ':' {
+			return ""
+		}
+
+		b, err = nextNonWSByte(br)
+		if err != nil {
+			return ""
+		}
+		if !keyTrunc && key == "model" && b == '"' {
+			rawVal, valTrunc, err := readJSONStringAfterQuote(br, 512)
+			if err != nil {
+				return ""
+			}
+			if !valTrunc {
+				var val string
+				if err := json.Unmarshal(rawVal, &val); err == nil && strings.TrimSpace(val) != "" {
+					return types.NormalizeModel(val)
+				}
+			}
+		} else {
+			if err := skipJSONValueFromFirstByte(br, b); err != nil {
+				return ""
+			}
+		}
+
+		b, err = nextNonWSByte(br)
+		if err != nil || b == '}' {
+			return ""
+		}
+		if b != ',' {
+			return ""
+		}
+	}
+}
+
+func nextNonWSByte(br *bufio.Reader) (byte, error) {
+	for {
+		b, err := br.ReadByte()
+		if err != nil {
+			return 0, err
+		}
+		switch b {
+		case ' ', '\t', '\r', '\n':
+			continue
+		default:
+			return b, nil
+		}
+	}
+}
+
+// readJSONStringAfterQuote reads a JSON string whose opening '"' was already
+// consumed. If maxBytes == 0, it discards all bytes with zero allocations.
+func readJSONStringAfterQuote(br *bufio.Reader, maxBytes int) ([]byte, bool, error) {
+	var buf []byte
+	truncated := maxBytes <= 0
+	if maxBytes > 0 {
+		buf = make([]byte, 0, min(maxBytes+2, 64))
+		buf = append(buf, '"')
+	}
+	for {
+		b, err := br.ReadByte()
+		if err != nil {
+			return nil, true, err
+		}
+		if b == '\\' {
+			esc, err := br.ReadByte()
+			if err != nil {
+				return nil, true, err
+			}
+			if !truncated {
+				if len(buf)+2 > maxBytes+1 {
+					truncated = true
+					buf = nil
+				} else {
+					buf = append(buf, '\\', esc)
+				}
+			}
+			continue
+		}
+		if b == '"' {
+			if !truncated {
+				buf = append(buf, '"')
+			}
+			return buf, truncated, nil
+		}
+		if !truncated {
+			if len(buf)+1 > maxBytes+1 {
+				truncated = true
+				buf = nil
+			} else {
+				buf = append(buf, b)
+			}
+		}
+	}
+}
+
+func skipJSONValueFromFirstByte(br *bufio.Reader, first byte) error {
+	switch first {
+	case '"':
+		_, _, err := readJSONStringAfterQuote(br, 0)
+		return err
+	case '{', '[':
+		depth := 1
+		inStr := false
+		for depth > 0 {
+			b, err := br.ReadByte()
+			if err != nil {
+				return err
+			}
+			if inStr {
+				if b == '\\' {
+					if _, err := br.ReadByte(); err != nil {
+						return err
+					}
+				} else if b == '"' {
+					inStr = false
+				}
+				continue
+			}
+			switch b {
+			case '"':
+				inStr = true
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+			}
+		}
+		return nil
+	default:
+		// Literal or number: advance until JSON value delimiter or whitespace.
+		for {
+			b, err := br.ReadByte()
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				return err
+			}
+			switch b {
+			case ' ', '\t', '\r', '\n', ',', '}', ']':
+				return br.UnreadByte()
+			}
+		}
+	}
 }
 
 func singleJoiningSlash(a, b string) string {
