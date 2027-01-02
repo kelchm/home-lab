@@ -1,7 +1,8 @@
 ---
-# Headlamp Kubernetes web UI — staged suspended in ../ks.yaml until OIDC or
-# bearer-token authentication is finalized. Uses the official multi-arch
-# (amd64/arm64) upstream chart and container image (`ghcr.io/headlamp-k8s/headlamp`).
+# Headlamp Kubernetes web UI (active read-only under Option A: Kanidm OIDC
+# perimeter at gateway-admin + short-lived headlamp-viewer bearer token login).
+# Uses the official multi-arch (amd64/arm64) upstream chart and container image
+# (`ghcr.io/headlamp-k8s/headlamp`), pinned to x86 core nodes.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -78,3 +79,6 @@ spec:
         memory: 64Mi
       limits:
         memory: 256Mi
+
+    nodeSelector:
+      lab.kelch.io/pool: core

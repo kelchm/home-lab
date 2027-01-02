@@ -1,10 +1,10 @@
 ---
 # Headlamp policy: allow ingress from Traefik admin on the Headlamp HTTP
-# container port (4466) and egress to kube-apiserver. The namespace
-# default-deny baseline also permits intra-namespace peers, kubelet probes,
-# DNS, and kube-apiserver; Cilium allow rules are additive. If native Kanidm
-# OIDC is later enabled inside Headlamp, add egress to traefik-services on
-# port 8443 (matching grafana/app/networkpolicy.yaml).
+# container port (4466) and egress to kube-apiserver strictly on TCP 6443.
+# The namespace default-deny baseline also permits intra-namespace peers,
+# kubelet probes, DNS, and kube-apiserver; Cilium allow rules are additive.
+# If native Kanidm OIDC is later enabled inside Headlamp, add egress to
+# traefik-services on port 8443 (matching grafana/app/networkpolicy.yaml).
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -30,3 +30,7 @@ spec:
   egress:
     - toEntities:
         - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "6443"
+              protocol: TCP
