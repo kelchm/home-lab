@@ -25,19 +25,20 @@ spec:
       name: arc-controller
     minRunners: 0
     # Respects #1968's tight 4.41 CPU N-1 drain margin across k8s-prod-1..3:
-    # 2 runners * (1 CPU request + 250m Kata podFixed overhead) = 2.50 CPUs.
+    # 2 runners * (1 CPU request + 250m Kata podFixed overhead) = 2.50 CPUs
+    # (no secondary kubernetes-mode hook pods are created).
     maxRunners: 2
-    containerMode:
-      type: kubernetes-novolume
+    # containerMode is intentionally omitted so workflow steps run directly
+    # inside the Kata Cloud Hypervisor microVM runner pod rather than spawning
+    # plain-runc hook pods or generating ARC's kube-mode Role (which grants
+    # Secret get/list/create/delete in ci-runners).
     listenerTemplate:
       metadata:
         annotations:
           resource.opentelemetry.io/service.name: arc-listener
-        labels:
-          app.kubernetes.io/part-of: arc-runner-set
-          app.kubernetes.io/component: listener
       spec:
         nodeSelector:
+          kubernetes.io/os: linux
           kubernetes.io/arch: amd64
           lab.kelch.io/pool: core
         dnsConfig:
@@ -67,14 +68,14 @@ spec:
       metadata:
         annotations:
           resource.opentelemetry.io/service.name: arc-runner
-        labels:
-          app.kubernetes.io/part-of: arc-runner-set
-          app.kubernetes.io/component: runner
       spec:
+        serviceAccountName: arc-runner
+        automountServiceAccountToken: false
         runtimeClassName: kata
         priorityClassName: compute-batch
         activeDeadlineSeconds: 14400
         nodeSelector:
+          kubernetes.io/os: linux
           kubernetes.io/arch: amd64
           lab.kelch.io/pool: core
           lab.kelch.io/virt-kvm: "true"
@@ -105,9 +106,11 @@ spec:
                 cpu: "1"
                 memory: 2Gi
                 ephemeral-storage: 2Gi
-              # Burstable QoS (limits.cpu omitted) with explicit finite limits.memory
-              # so Kata sizes the microVM guest RAM to 4 GiB instead of falling back
-              # to Talos's 2048 MiB default_memory.
+              # Explicit finite limits.cpu (2) and limits.memory (4Gi) size the
+              # Kata Cloud Hypervisor microVM to 2 vCPUs and 4 GiB guest RAM
+              # instead of falling back to 1 vCPU / Talos's 2048 MiB
+              # default_memory, while keeping Burstable QoS (requests < limits).
               limits:
+                cpu: "2"
                 memory: 4Gi
                 ephemeral-storage: 8Gi

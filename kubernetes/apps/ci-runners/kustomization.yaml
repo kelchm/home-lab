@@ -8,5 +8,6 @@ components:
 
 resources:
   - ./namespace.yaml
+  - ./networkpolicy.yaml
   - ./arc-controller/ks.yaml
   - ./arc-runner-set/ks.yaml

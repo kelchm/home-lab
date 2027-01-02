@@ -1,8 +1,9 @@
 ---
-# Default-deny policy for the ARC controller manager. Allows only metrics
-# scrapes from vmagent, local kubelet health probes, DNS proxy, kube-apiserver,
-# and GitHub API registration/cleanup over HTTPS. Private LAN and VLAN 25
-# storage CIDRs are explicitly denied as defense-in-depth against DNS rebinding.
+# Workload policy for the ARC controller manager (paired with namespace-wide
+# ci-runners-default-deny). Allows only local kubelet health probes on :8081,
+# DNS proxy, kube-apiserver strictly on TCP 6443 (blocking Talos apid, etcd,
+# and kubelet ports on control-plane nodes), and GitHub API registration and
+# cleanup over HTTPS.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -17,15 +18,6 @@ spec:
     ingress: true
     egress: true
   ingress:
-    - fromEndpoints:
-        - matchLabels:
-            k8s:io.kubernetes.pod.namespace: observability
-            app.kubernetes.io/name: vmagent
-            app.kubernetes.io/instance: victoria-metrics-k8s-stack
-      toPorts:
-        - ports:
-            - port: "8080"
-              protocol: TCP
     - fromEntities:
         - host
       toPorts:
@@ -48,6 +40,10 @@ spec:
               - matchPattern: "*"
     - toEntities:
         - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "6443"
+              protocol: TCP
     # GitHub API endpoints used by ARC to manage runner scale sets and JIT configs.
     # IPv6 is disabled cluster-wide; add equivalent IPv6 rules before enabling it.
     - toFQDNs:

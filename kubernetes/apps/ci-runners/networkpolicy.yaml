@@ -1,0 +1,54 @@
+---
+# Namespace baseline for ci-runners: default-deny all ingress and egress across
+# every pod in the namespace (active from namespace creation, before either ARC
+# HelmRelease is unsuspended), allow DNS through Cilium's DNS proxy so
+# per-workload toFQDNs rules match, and hard-deny private RFC1918, CGNAT,
+# link-local, and VLAN 25 storage CIDRs against DNS rebinding.
+# Note: Cilium only enforces ingress default-deny when at least one ingress
+# rule entry is present; `ingress: [{}]` triggers default-deny without allowing
+# any peer.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: ci-runners-default-deny
+  namespace: ci-runners
+spec:
+  endpointSelector: {}
+  enableDefaultDeny:
+    ingress: true
+    egress: true
+  ingress:
+    - {}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchPattern: "*"
+  egressDeny:
+    - toCIDRSet:
+        - cidr: 10.0.0.0/8
+          except:
+            # Control-plane API VIP/nodes (kube-apiserver, permitted only on
+            # TCP 6443 for arc-controller and arc-listener, and explicitly
+            # denied for arc-runner) and cluster pod/service CIDRs (kube-dns);
+            # all other 10.0.0.0/8 space including VLAN 25 storage
+            # (10.32.25.0/24) and LAN subnets stays hard-denied.
+            - 10.32.30.8/32
+            - 10.32.30.11/32
+            - 10.32.30.12/32
+            - 10.32.30.13/32
+            - 10.42.0.0/16
+            - 10.43.0.0/16
+        - cidr: 100.64.0.0/10
+        - cidr: 169.254.0.0/16
+        - cidr: 172.16.0.0/12
+        - cidr: 192.168.0.0/16
