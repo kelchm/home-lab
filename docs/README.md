@@ -100,6 +100,7 @@ Implemented or superseded plans preserve context. Use the maintained documentati
 
 ## Decision records & benchmarks
 
+- [Ethernet PAUSE and etcd quorum](evaluations/realtek-pause.md) — December 2026 incident, peer latency, switch and driver evidence, and [offline calculations](../tools/realtek-pause/README.md).
 - [Hugging Face cache on Athena](evaluations/hugging-face-nas-cache.md) — evaluation findings and replacement requirements.
 - [Kubernetes log collectors](evaluations/kubernetes-log-collectors.md) — delivery measurements, application query compatibility, and migration recommendation.
 - [Grafana VictoriaLogs Drilldown](evaluations/grafana-victorialogs-drilldown.md) — v0.33.1 candidate qualification, observed UX limits and operator acceptance.

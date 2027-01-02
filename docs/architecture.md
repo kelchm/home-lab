@@ -460,7 +460,7 @@ Operator surfaces stay behind admin Traefik even when they have native auth — 
 
 ## Network Interface Assignments (per 705 G4 node)
 
-- **1GbE NIC**: K8s Prod (VLAN 30) — node mgmt, Kube API, pod network, BGP source
+- **1GbE NIC** carries node management, the Kubernetes API, pod traffic and BGP on K8s Prod (VLAN 30). [Ethernet flow control is disabled on these three links](evaluations/realtek-pause.md).
 - **2.5GbE NIC**: Storage (VLAN 25 access/native) — enslaved to `br-storage`, which owns the host address for NFS/iSCSI to Synology
 - Default route via K8s Prod interface only; Storage interface is same-subnet only
 
@@ -641,7 +641,7 @@ The full repo layout is in the [README](../README.md). The bootstrap sequence is
 
 ## Bootstrap Sequence
 
-1. **Network prep**: Configure DHCP reservations for all 6 NICs across the 3 nodes; apply the `Access - Lab Prod (30)` access-30 profile to each 1GbE port and the `Access - Lab Storage (25)` access-25 profile to each 2.5GbE port; verify Synology has an interface on VLAN 25; configure UniFi BGP per [`network/unifi/`](../network/unifi/).
+1. **Prepare the network** by reserving DHCP addresses for all six NICs across the three nodes. Use [per-port VLAN 30 settings with 802.3x flow control disabled](../network/unifi/README.md#control-plane-ethernet-flow-control) for each 1GbE port. Apply the `Access - Lab Storage (25)` profile to each 2.5GbE port. Verify Synology has an interface on VLAN 25 and configure [UniFi BGP](../network/unifi/).
 2. **Repo + tooling**: Install `talosctl`, `kubectl`, `flux`, `sops`, `age`, `helm`, `kustomize`, `yq`, `jq` locally (via `mise`). Create git repo, generate age key, set up `.sops.yaml`.
 3. **Talos config**: Write `cluster.yaml` and native patches under `talos/patches/`, generate secrets with `talosctl gen secrets -o -`, encrypt with sops, commit.
 4. **Boot nodes**: Flash the Talos ISO for the [Image Factory](https://factory.talos.dev) schematic in [`talos/schematic.yaml`](../talos/schematic.yaml) (`amd-ucode`, `amdgpu`, `iscsi-tools` and `util-linux-tools` for Longhorn, `realtek-firmware`) from `https://factory.talos.dev/image/<schematic-id>/<talos-version>/metal-amd64.iso`. Boot all three nodes from USB. The schematic ID is content-derived: the file is the factory's canonical form, so its SHA-256 (`shasum -a 256 talos/schematic.yaml` / `sha256sum talos/schematic.yaml`) is the schematic ID, and CI checks that it matches `defaultInstallImage` in `talos/cluster.yaml`. After changing extensions, register the new schematic with `curl -X POST --data-binary @talos/schematic.yaml https://factory.talos.dev/schematics`, update `defaultInstallImage` in `talos/cluster.yaml`, and roll the nodes with the `talos-rollout` skill.
