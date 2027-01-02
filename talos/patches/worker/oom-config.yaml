@@ -2,23 +2,25 @@
 # nodes keep the default).
 # - Default Talos OOMConfig exempts any pod with memory.max set, which can push
 #   evictions onto node-exporter or Cilium once workloads declare memory limits.
-# - Any pod whose memory.max >= 64 GiB scores 0.0 (intended for GLM once it
-#   carries a memory limit in the batched GLM restart; note this matches any
-#   pod with a >= 64 GiB limit, not GLM exclusively).
+# - Any pod whose memory.max >= 80 GiB scores 0.0 (intended for GLM once it
+#   carries its 96 GiB memory limit in the batched GLM restart, while keeping
+#   high-RAM batch jobs up to 64-72 GiB, such as Atlas compiles, killable ahead
+#   of GLM; note this matches any pod with a >= 80 GiB limit, not GLM
+#   exclusively).
 # - Pods with host cgroup memory.current under 512 MiB (node-exporter, Cilium,
 #   device plugins) score 0.0 so small infrastructure daemons are skipped.
 # - Remaining pods remain killable even when memory.max is set, weighted by QoS
 #   class (BestEffort 4x, Burstable 1x, Guaranteed 0.5x) times host memory
 #   charged to the cgroup (CUDA allocations on driver 580 bypass cgroup
 #   accounting and are invisible to this score).
-# - Interim window: before GLM receives a >= 64 GiB limit, GLM scores 1.0 *
+# - Interim window: before GLM receives a >= 80 GiB limit, GLM scores 1.0 *
 #   memory_current (same weight as spark-builder); if the builder is idle under
 #   external pressure, GLM can rank first instead of node-exporter. Keep the
 #   window between applying this config and setting GLM's limit short.
 apiVersion: v1alpha1
 kind: OOMConfig
 cgroupRankingExpression: |-
-  memory_max.orValue(0u) >= 68719476736u ? 0.0 :
+  memory_max.orValue(0u) >= 85899345920u ? 0.0 :
   memory_current.orValue(0u) < 536870912u ? 0.0 :
   {Besteffort: 4.0, Burstable: 1.0, Guaranteed: 0.5, Podruntime: 0.0, System: 0.0}[class] *
     double(memory_current.orValue(0u))
