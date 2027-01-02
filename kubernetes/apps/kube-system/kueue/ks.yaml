@@ -1,0 +1,28 @@
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: kueue
+spec:
+  # Staged suspended for safe rollout. Before flipping suspend to false:
+  # 1. Confirm cert-manager is Ready in cert-manager (required for webhook,
+  #    visibility, and metrics TLS certificates).
+  # 2. Confirm CI webhook isolation validation (scripts/ci/validate-kueue.sh)
+  #    passes so every non-kueue.x-k8s.io webhook carries
+  #    namespaceSelector.matchLabels["kueue.x-k8s.io/managed"] == "true".
+  # 3. Flip suspend: false here first, wait for kueue-controller-manager and
+  #    the kueue.x-k8s.io/v1beta2 CRDs to report Ready, then unsuspend
+  #    compute/kueue-queues.
+  suspend: true
+  dependsOn:
+    - name: cert-manager
+      namespace: cert-manager
+  interval: 1h
+  path: ./kubernetes/apps/kube-system/kueue/app
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+    namespace: flux-system
+  targetNamespace: kube-system
+  wait: true

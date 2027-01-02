@@ -10,3 +10,4 @@ resources:
   - ./namespace.yaml
   - ./resourcequota.yaml
   - ./guardrails/ks.yaml
+  - ./kueue-queues/ks.yaml

@@ -1,0 +1,75 @@
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: kueue
+spec:
+  chartRef:
+    kind: OCIRepository
+    name: kueue
+  interval: 1h
+  values:
+    # Reuse the cluster's cert-manager for webhook, visibility, and metrics TLS.
+    enableCertManager: true
+    # Publish a ServiceMonitor for victoria-metrics-operator -> vmagent.
+    # Kueue binds its authenticated HTTPS metrics listener on port 8080 so it
+    # reuses vmagent's existing kube-system egress port 8080 allowlist.
+    enablePrometheus: true
+    enableKueueViz: false
+    metrics:
+      prometheusNamespace: observability
+      serviceMonitor:
+        tlsConfig:
+          insecureSkipVerify: true
+    metricsService:
+      ports:
+        - name: https
+          port: 8080
+          protocol: TCP
+          targetPort: 8080
+    controllerManager:
+      replicas: 1
+      # Keep the queue controller on the x86 control-plane nodes.
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      manager:
+        priorityClassName: system-cluster-critical
+        podAnnotations:
+          resource.opentelemetry.io/service.name: kueue-controller-manager
+        resources:
+          requests:
+            cpu: 500m
+            memory: 512Mi
+          limits:
+            cpu: null
+            memory: 512Mi
+    # Belt-and-suspenders objectSelector for non-Pod job webhooks inside
+    # opted-in namespaces: unlabeled Jobs bypass Kueue webhooks completely.
+    # Note: mpod.kb.io / vpod.kb.io omit objectSelector upstream, so strict
+    # opt-in managedJobsNamespaceSelector below is the hard isolation boundary.
+    integrationWebhooks:
+      objectSelector:
+        matchExpressions:
+          - key: kueue.x-k8s.io/queue-name
+            operator: Exists
+    managerConfig:
+      mode: structured
+      structuredOverrides:
+        metrics:
+          bindAddress: ":8080"
+          enableClusterQueueResources: true
+        # Explicit opt-in only: workloads without kueue.x-k8s.io/queue-name
+        # are never hijacked even inside managed namespaces.
+        manageJobsWithoutQueueName: false
+        # Strict opt-in namespace boundary: kube-apiserver evaluates this
+        # selector in-process on every non-kueue.x-k8s.io webhook (including
+        # mpod.kb.io and vpod.kb.io), so kube-system, inference, build,
+        # longhorn-system, observability, and media are 100% bypassed even
+        # during a total Kueue controller outage.
+        managedJobsNamespaceSelector:
+          matchLabels:
+            kueue.x-k8s.io/managed: "true"
+        integrations:
+          frameworks:
+            - "batch/job"
+            - "pod"
