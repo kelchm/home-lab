@@ -1,0 +1,16 @@
+# Additive orthogonal capability labels for the core control-plane and storage
+# pool (HP EliteDesk 705 G4 DM nodes). Strategic-merges onto KubeNodeConfig
+# without removing existing Kubernetes control-plane labels or taints.
+apiVersion: v1alpha1
+kind: KubeNodeConfig
+labels:
+  lab.kelch.io/pool: core
+  lab.kelch.io/hardware-profile: hp-705-g4
+  lab.kelch.io/page-size: 4k
+  lab.kelch.io/memory-model: host
+  lab.kelch.io/gpu: none
+  lab.kelch.io/fabric: none
+  lab.kelch.io/storage-longhorn: "true"
+  lab.kelch.io/storage-vlan-bridge: "true"
+  lab.kelch.io/nfs-client: "true"
+  lab.kelch.io/virt-kvm: "true"
