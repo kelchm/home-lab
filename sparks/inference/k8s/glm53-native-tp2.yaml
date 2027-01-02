@@ -76,13 +76,12 @@ data:
   # (3.06 GiB; the older 2.39 GiB note in alerts.yaml predates this engine) and
   # the 9.0 GiB Talos T1 floor, while acting before NodeMemoryAvailableLow (2.0 GiB).
   MEMGUARD_FLOOR_GIB: "2.5"
-  # Kubelet's Burstable baseline (1000 - floor(1000 * request / capacity)) at
-  # requests.memory=84Gi is 327 on a 124.8 GiB Spark (344 at 128 GiB), so 400
-  # sits above kubelet's baseline (allowing unprivileged preexec write) while
-  # keeping GLM below BestEffort pods (1000), the current 64Mi-request builder
-  # (~999), and smaller honest-request Burstable jobs (488-500 at 64Gi,
-  # 808-813 at 24Gi). MemGuard ignores failed writes, so verify live after boot.
+  # Burstable baseline at requests.memory=84Gi is 327-344 on a 124.8-128 GiB
+  # Spark; 400 allows unprivileged preexec writes while staying below BestEffort
+  # (1000), spark-builder (~999), and smaller Burstable jobs. Strict mode fails
+  # startup fast if the oom_score_adj write fails instead of staying at baseline.
   MEMGUARD_OOM_SCORE_ADJ: "400"
+  MEMGUARD_OOM_SCORE_STRICT: "1"
   TOP_K: "20"
   VISION_ENABLED: "1"
   VISION_MAX_IMAGES: "50"
@@ -129,12 +128,12 @@ data:
 #    file (see README.md).
 # 4. API keys Secret `inference/tensorfold-api-keys` (keys: `keys`, `vmagent-token`)
 #    applied (see README.md).
-# 5. Apply Spark-only Talos OOMConfig (`talos/patches/worker/oom-config.yaml`,
-#    `>= 80 GiB` exemption) to both Sparks BEFORE deploying this manifest so
-#    `limits.memory: 120Gi` scores 0.0 under Talos userspace OOM ranking.
-#    Delete the existing LeaderWorkerSet, wait for its pods and StatefulSets to
-#    disappear, and then apply (because `podTerminationPolicy` is immutable; an
-#    in-place apply would update the ConfigMap while rejecting the LWS).
+# 5. Apply the Spark-only Talos OOMConfig disable (#2186) on both Sparks and
+#    ensure Flux has reconciled `PriorityClass/inference-primary` BEFORE
+#    deploying this manifest. Delete the existing LeaderWorkerSet, wait for its
+#    pods and StatefulSets to disappear, and then apply (`podTerminationPolicy`
+#    is immutable and `MEMGUARD_OOM_SCORE_STRICT: "1"` will intentionally fail
+#    startup if an old `8Gi` pod restarts with the new ConfigMap).
 apiVersion: leaderworkerset.x-k8s.io/v1
 kind: LeaderWorkerSet
 metadata:
@@ -143,10 +142,13 @@ metadata:
 spec:
   replicas: 1
   # Both Sparks share nvidia.com/gpu.present="true"; ExclusiveTopology holds
-  # rank 1 back until rank 0 is placed so rank 1 never strands on spark-2.
-  # Protection is one-sided (scale GLM down before draining spark-2), and the
-  # topology key spans all gpu.present=true nodes in `inference` (another LWS
-  # sharing that topology would conflict unless moved to a dedicated pair label).
+  # rank 1 back until rank 0 is placed so rank 1 never strands on spark-2
+  # (one-sided: scale GLM down before draining spark-2). LWS v1.1.0's required
+  # anti-affinity blocks ANY other LeaderWorkerSet in `inference` on
+  # nvidia.com/gpu.present=true nodes (even one without ExclusiveTopology); a
+  # pair label only isolates a 3rd GPU node, not a second colocated LWS.
+  # Revisit before adding a 3rd GPU node or converting another `inference`
+  # workload (e.g., Glimmer) to an LWS.
   placementPolicy:
     type: ExclusiveTopology
     topology: nvidia.com/gpu.present
@@ -174,6 +176,7 @@ spec:
         annotations:
           resource.opentelemetry.io/service.name: inference
       spec:
+        priorityClassName: inference-primary
         runtimeClassName: nvidia
         hostNetwork: true
         hostIPC: true
@@ -215,21 +218,19 @@ spec:
                 containerPort: 8888
                 protocol: TCP
             resources:
-              # Honest peak booking (84Gi request for the qualified 78 GiB CUDA cap
-              # plus host/KV overhead) sets kubelet's Burstable baseline oom_score_adj
-              # to 327-344 on a 124.8-128 GiB Spark (MEMGUARD_OOM_SCORE_ADJ pins the
-              # child to 400). limits.memory: 120Gi triggers Talos OOMConfig (>= 80 GiB
-              # -> 0.0) while keeping MemGuard's cgroup headroom (117.5 GiB after the
-              # 2.5 GiB floor) above the ~99 GiB checkpoint + drafter page cache during
-              # cold-digest loads. Re-qualify this limit if a future driver accounts
-              # CUDA allocations in cgroups (78 GiB CUDA + up to 16 GiB /dev/shm + RSS).
+              # Honest peak booking (84Gi for the qualified 78 GiB CUDA cap plus
+              # host/KV overhead) sets kubelet's Burstable baseline oom_score_adj to
+              # 327-344 on a 124.8-128 GiB Spark (MEMGUARD_OOM_SCORE_ADJ pins the
+              # child to 400). limits.memory is intentionally omitted: Talos
+              # OOMConfig is disabled on Sparks (#2186), avoiding cold-digest
+              # page-cache self-kills under memguard.py and avoiding future breakage
+              # when NVIDIA driver R615+/R620 charges cudaMalloc via __GFP_ACCOUNT.
               requests:
                 cpu: "2"
                 memory: "84Gi"
                 nvidia.com/gpu: "1"
                 devic.es/infiniband: "1"
               limits:
-                memory: "120Gi"
                 nvidia.com/gpu: "1"
                 devic.es/infiniband: "1"
             startupProbe:
@@ -321,6 +322,7 @@ spec:
         annotations:
           resource.opentelemetry.io/service.name: inference
       spec:
+        priorityClassName: inference-primary
         runtimeClassName: nvidia
         hostNetwork: true
         hostIPC: true
@@ -358,21 +360,19 @@ spec:
               - name: RANK1_FLUSH_GRACE_SECONDS
                 value: "60"
             resources:
-              # Honest peak booking (84Gi request for the qualified 78 GiB CUDA cap
-              # plus host/KV overhead) sets kubelet's Burstable baseline oom_score_adj
-              # to 327-344 on a 124.8-128 GiB Spark (MEMGUARD_OOM_SCORE_ADJ pins the
-              # child to 400). limits.memory: 120Gi triggers Talos OOMConfig (>= 80 GiB
-              # -> 0.0) while keeping MemGuard's cgroup headroom (117.5 GiB after the
-              # 2.5 GiB floor) above the ~99 GiB checkpoint + drafter page cache during
-              # cold-digest loads. Re-qualify this limit if a future driver accounts
-              # CUDA allocations in cgroups (78 GiB CUDA + up to 16 GiB /dev/shm + RSS).
+              # Honest peak booking (84Gi for the qualified 78 GiB CUDA cap plus
+              # host/KV overhead) sets kubelet's Burstable baseline oom_score_adj to
+              # 327-344 on a 124.8-128 GiB Spark (MEMGUARD_OOM_SCORE_ADJ pins the
+              # child to 400). limits.memory is intentionally omitted: Talos
+              # OOMConfig is disabled on Sparks (#2186), avoiding cold-digest
+              # page-cache self-kills under memguard.py and avoiding future breakage
+              # when NVIDIA driver R615+/R620 charges cudaMalloc via __GFP_ACCOUNT.
               requests:
                 cpu: "2"
                 memory: "84Gi"
                 nvidia.com/gpu: "1"
                 devic.es/infiniband: "1"
               limits:
-                memory: "120Gi"
                 nvidia.com/gpu: "1"
                 devic.es/infiniband: "1"
             startupProbe:
