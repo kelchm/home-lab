@@ -1,0 +1,166 @@
+---
+# Reference workload profile: Ritornel Atlas v2 quality gate & DuckDB/LightGBM ML eval (arm64, gpu: 0).
+#
+# Adapting for a real run:
+# 1. Replace `metadata.name` (or switch to `generateName: ritornel-atlas-eval-` with `kubectl create`).
+# 2. Replace the `atlas-eval` image tag and `@sha256:` digest with the built linux/arm64 eval image.
+# 3. Replace `CANDIDATE_COMMIT` with the immutable Gold dataset commit SHA produced by `ritornel-atlas-compile`.
+# 4. Ensure `Secret/hangar-compute-token` (key: `token`) exists in `compute` and the `spark-nvme-scratch`
+#    StorageClass, Cilium VLAN 25 `s3-direct` CCNP, and Kueue `spark` LocalQueue are active.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ritornel-atlas-eval
+  namespace: compute
+  labels:
+    app.kubernetes.io/name: ritornel-atlas-eval
+    app.kubernetes.io/part-of: compute-profiles
+    compute.home.kelch.io/pool: spark
+    kueue.x-k8s.io/queue-name: spark
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ritornel-atlas-eval
+        app.kubernetes.io/part-of: compute-profiles
+        compute.home.kelch.io/pool: spark
+        storage.home.kelch.io/s3-direct: "true"
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      priorityClassName: compute-interactive
+      nodeSelector:
+        kubernetes.io/arch: arm64
+        nvidia.com/gpu.present: "true"
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: hangar-stage-in
+          image: ghcr.io/kelchm/home-lab/hangar:1.4.2-kelchm.6@sha256:fcd50d83625aace68da326c443c81248e2fe4efe720b10c4fd7e3e7668297c7d
+          imagePullPolicy: IfNotPresent
+          args:
+            - pull
+            - datasets/ritornel/atlas-gold
+            - --revision
+            - $(CANDIDATE_COMMIT)
+            - --to
+            - /work/in
+          env:
+            - name: HOME
+              value: /tmp
+            - name: HANGAR_CLI_URL
+              value: https://hangar-direct.home.kelch.io
+            - name: HANGAR_CLI_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hangar-compute-token
+                  key: token
+            - name: CANDIDATE_COMMIT
+              # Replace with the immutable Gold dataset commit SHA before running.
+              value: "0000000000000000000000000000000000000000"
+          resources:
+            requests:
+              cpu: "1"
+              memory: 512Mi
+              ephemeral-storage: 256Mi
+            limits:
+              # Burstable QoS: omit limits.cpu so oom_score_adj never becomes -997 (Guaranteed).
+              memory: 2Gi
+              ephemeral-storage: 1Gi
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      containers:
+        - name: atlas-eval
+          # Replace tag and digest with the built linux/arm64 DuckDB/LightGBM eval image before applying.
+          image: ghcr.io/kelchm/ritornel-atlas-eval:v2-arm64@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              mkdir -p /work/tmp/duckdb /work/out
+              atlas-eval --in /work/in --tmp /work/tmp --out /work/out
+              # Publish quality-gate report only when eval exits 0.
+              /tools/usr/bin/hangar push /work/out datasets/ritornel/atlas-eval-reports --json
+          env:
+            - name: HOME
+              value: /tmp
+            - name: TMPDIR
+              value: /work/tmp
+            - name: OMP_NUM_THREADS
+              value: "8"
+            - name: DUCKDB_MEMORY_LIMIT
+              value: 16GB
+            - name: DUCKDB_TEMP_DIRECTORY
+              value: /work/tmp/duckdb
+            - name: HANGAR_CLI_URL
+              value: https://hangar-direct.home.kelch.io
+            - name: HANGAR_CLI_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hangar-compute-token
+                  key: token
+          resources:
+            requests:
+              cpu: "8"
+              memory: 20Gi
+              ephemeral-storage: 1Gi
+            limits:
+              # Burstable QoS: omit limits.cpu so oom_score_adj stays above Burstable GLM (+400).
+              memory: 20Gi
+              ephemeral-storage: 4Gi
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+            - name: hangar-tools
+              mountPath: /tools
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: work
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes:
+                  - ReadWriteOnce
+                storageClassName: spark-nvme-scratch
+                resources:
+                  requests:
+                    storage: 80Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: hangar-tools
+          image:
+            reference: ghcr.io/kelchm/home-lab/hangar:1.4.2-kelchm.6@sha256:fcd50d83625aace68da326c443c81248e2fe4efe720b10c4fd7e3e7668297c7d
+            pullPolicy: IfNotPresent

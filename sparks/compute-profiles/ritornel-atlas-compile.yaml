@@ -1,0 +1,165 @@
+---
+# Reference workload profile: Ritornel Atlas v2 compile (CPU-heavy arm64, gpu: 0).
+#
+# Adapting for a real run:
+# 1. Replace `metadata.name` (or switch to `generateName: ritornel-atlas-compile-` with `kubectl create`).
+# 2. Replace the `atlas-compile` image tag and `@sha256:` digest with the built linux/arm64 Ritornel Atlas v2 image.
+# 3. Replace `INPUT_COMMIT` with the immutable Bronze dataset commit SHA in Hangar.
+# 4. Ensure `Secret/hangar-compute-token` (key: `token`) exists in `compute` and the `spark-nvme-scratch`
+#    StorageClass, Cilium VLAN 25 `s3-direct` CCNP, and Kueue `spark` LocalQueue are active.
+#
+# Note on Hangar binary handoff: `ghcr.io/kelchm/home-lab/hangar` is built `FROM scratch` without `/bin/sh` or `cp`.
+# `hangar-stage-in` therefore runs the `hangar` entrypoint directly to pull the pinned Bronze commit to `/work/in`,
+# while Kubernetes v1.36 GA `volumes[].image` (permitted under `restricted` PSA) mounts the same digest-pinned
+# Hangar image read-only at `/tools` so `atlas-compile` can invoke `/tools/usr/bin/hangar push` on exit 0.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ritornel-atlas-compile
+  namespace: compute
+  labels:
+    app.kubernetes.io/name: ritornel-atlas-compile
+    app.kubernetes.io/part-of: compute-profiles
+    compute.home.kelch.io/pool: spark
+    kueue.x-k8s.io/queue-name: spark
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 21600
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ritornel-atlas-compile
+        app.kubernetes.io/part-of: compute-profiles
+        compute.home.kelch.io/pool: spark
+        storage.home.kelch.io/s3-direct: "true"
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      priorityClassName: compute-interactive
+      nodeSelector:
+        kubernetes.io/arch: arm64
+        nvidia.com/gpu.present: "true"
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: hangar-stage-in
+          image: ghcr.io/kelchm/home-lab/hangar:1.4.2-kelchm.6@sha256:fcd50d83625aace68da326c443c81248e2fe4efe720b10c4fd7e3e7668297c7d
+          imagePullPolicy: IfNotPresent
+          args:
+            - pull
+            - datasets/ritornel/atlas-bronze
+            - --revision
+            - $(INPUT_COMMIT)
+            - --to
+            - /work/in
+          env:
+            - name: HOME
+              value: /tmp
+            - name: HANGAR_CLI_URL
+              value: https://hangar-direct.home.kelch.io
+            - name: HANGAR_CLI_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hangar-compute-token
+                  key: token
+            - name: INPUT_COMMIT
+              # Replace with the immutable Bronze dataset commit SHA before running.
+              value: "0000000000000000000000000000000000000000"
+          resources:
+            requests:
+              cpu: "1"
+              memory: 512Mi
+              ephemeral-storage: 256Mi
+            limits:
+              # Burstable QoS: omit limits.cpu so oom_score_adj never becomes -997 (Guaranteed).
+              memory: 2Gi
+              ephemeral-storage: 1Gi
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      containers:
+        - name: atlas-compile
+          # Replace tag and digest with the built linux/arm64 Ritornel Atlas v2 compiler image before applying.
+          image: ghcr.io/kelchm/ritornel-atlas:v2-arm64@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              mkdir -p /work/tmp /work/out
+              atlas-compile --in /work/in --tmp /work/tmp --out /work/out
+              # Push Gold output only after compile exits 0; resumable if interrupted.
+              /tools/usr/bin/hangar push /work/out datasets/ritornel/atlas-gold --json
+          env:
+            - name: HOME
+              value: /tmp
+            - name: TMPDIR
+              value: /work/tmp
+            - name: HANGAR_CLI_URL
+              value: https://hangar-direct.home.kelch.io
+            - name: HANGAR_CLI_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hangar-compute-token
+                  key: token
+          resources:
+            requests:
+              cpu: "12"
+              memory: 28Gi
+              ephemeral-storage: 1Gi
+            limits:
+              # Burstable QoS: omit limits.cpu so oom_score_adj stays above Burstable GLM (+400).
+              memory: 28Gi
+              ephemeral-storage: 4Gi
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+            - name: hangar-tools
+              mountPath: /tools
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: work
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes:
+                  - ReadWriteOnce
+                storageClassName: spark-nvme-scratch
+                resources:
+                  requests:
+                    storage: 200Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: hangar-tools
+          image:
+            reference: ghcr.io/kelchm/home-lab/hangar:1.4.2-kelchm.6@sha256:fcd50d83625aace68da326c443c81248e2fe4efe720b10c4fd7e3e7668297c7d
+            pullPolicy: IfNotPresent

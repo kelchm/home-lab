@@ -1,0 +1,108 @@
+---
+# Reference workload profile: Single-Spark GPU experiment or benchmark (arm64, nvidia.com/gpu: 1).
+#
+# Adapting for a real run:
+# 1. Replace `metadata.name` (or switch to `generateName: gpu-experiment-` with `kubectl create`).
+# 2. Replace the `experiment` image tag and `@sha256:` digest with your linux/arm64 CUDA image.
+# 3. If staging datasets or weights from `hangar-direct.home.kelch.io`, add the `storage.home.kelch.io/s3-direct: "true"`
+#    pod label and the `hangar-stage-in` initContainer pattern from `ritornel-atlas-compile.yaml`.
+# 4. Operational gate: arbitrary GPU co-residency alongside live inference requires `spark-memguard` armed
+#    (or an exclusive Spark slot), because GB10 unified memory (`cudaMalloc`) is not cgroup-accounted under
+#    NVIDIA driver 580/595. Keep host RSS + CUDA allocations inside the 24Gi pod budget.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: gpu-experiment-single-spark
+  namespace: compute
+  labels:
+    app.kubernetes.io/name: gpu-experiment-single-spark
+    app.kubernetes.io/part-of: compute-profiles
+    compute.home.kelch.io/pool: spark
+    kueue.x-k8s.io/queue-name: spark
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 7200
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gpu-experiment-single-spark
+        app.kubernetes.io/part-of: compute-profiles
+        compute.home.kelch.io/pool: spark
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      runtimeClassName: nvidia
+      priorityClassName: compute-interactive
+      nodeSelector:
+        kubernetes.io/arch: arm64
+        nvidia.com/gpu.present: "true"
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: experiment
+          # Replace tag and digest with your linux/arm64 CUDA experiment image before applying.
+          image: ghcr.io/kelchm/spark-gpu-experiment:cuda13-arm64@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              mkdir -p /work/tmp /work/out
+              nvidia-smi
+              # Replace with the benchmark or experiment entrypoint.
+              python3 -m experiment.run --work-dir /work --out-dir /work/out
+          env:
+            - name: HOME
+              value: /tmp
+            - name: TMPDIR
+              value: /work/tmp
+            - name: XDG_CACHE_HOME
+              value: /work/tmp/cache
+          resources:
+            requests:
+              cpu: "4"
+              memory: 24Gi
+              ephemeral-storage: 1Gi
+              nvidia.com/gpu: "1"
+            limits:
+              # Burstable QoS: omit limits.cpu so oom_score_adj stays above Burstable GLM (+400).
+              memory: 24Gi
+              ephemeral-storage: 4Gi
+              nvidia.com/gpu: "1"
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: work
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes:
+                  - ReadWriteOnce
+                storageClassName: spark-nvme-scratch
+                resources:
+                  requests:
+                    storage: 50Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
