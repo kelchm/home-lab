@@ -13,7 +13,7 @@ metadata:
     app.kubernetes.io/name: general-batch-multiarch
     app.kubernetes.io/part-of: compute-profiles
     compute.home.kelch.io/pool: core
-    kueue.x-k8s.io/queue-name: default
+    kueue.x-k8s.io/queue-name: core
 spec:
   backoffLimit: 1
   activeDeadlineSeconds: 3600

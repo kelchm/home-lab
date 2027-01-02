@@ -7,6 +7,10 @@
 # 3. Replace `CANDIDATE_COMMIT` with the immutable Gold dataset commit SHA produced by `ritornel-atlas-compile`.
 # 4. Ensure `Secret/hangar-compute-token` (key: `token`) exists in `compute` and the `spark-nvme-scratch`
 #    StorageClass, Cilium VLAN 25 `s3-direct` CCNP, and Kueue `spark` LocalQueue are active.
+#
+# Placement & BuildKit serialization: PR #2195 parks `spark-2`'s `spark-residual` quota at `0` until Phase 3
+# Glimmer `0↔1` lands, ensuring jobs on the `spark` LocalQueue route exclusively to `spark-1`, serialize
+# strictly with `24Gi` BuildKit, and never land beside BestEffort Glimmer on `spark-2`.
 apiVersion: batch/v1
 kind: Job
 metadata:
