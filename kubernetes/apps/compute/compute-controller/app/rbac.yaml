@@ -1,0 +1,156 @@
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: compute-controller
+  namespace: compute
+automountServiceAccountToken: true
+---
+# Lease reconciliation and expired borrower pod eviction inside compute.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: compute-controller-compute
+  namespace: compute
+rules:
+  - apiGroups: ["compute.home.kelch.io"]
+    resources:
+      - computereservations
+      - computereservations/status
+      - computereservations/finalizers
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: compute-controller-compute
+  namespace: compute
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: compute-controller-compute
+subjects:
+  - kind: ServiceAccount
+    name: compute-controller
+    namespace: compute
+---
+# Borrower pod observation and expired-lease eviction inside build-jobs.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: compute-controller-build-jobs
+  namespace: build-jobs
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: compute-controller-build-jobs
+  namespace: build-jobs
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: compute-controller-build-jobs
+subjects:
+  - kind: ServiceAccount
+    name: compute-controller
+    namespace: compute
+---
+# Strictly named inference scaling (glimmer15-mia Deployment and
+# glm53-native-tp2 LeaderWorkerSet) plus read-only pod observation in inference.
+# Zero secrets access and zero direct inference pod deletion.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: compute-controller-inference
+  namespace: inference
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    resourceNames: ["glimmer15-mia"]
+    verbs: ["get", "patch", "update"]
+  - apiGroups: ["leaderworkerset.x-k8s.io"]
+    resources: ["leaderworkersets", "leaderworkersets/scale"]
+    resourceNames: ["glm53-native-tp2"]
+    verbs: ["get", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: compute-controller-inference
+  namespace: inference
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: compute-controller-inference
+subjects:
+  - kind: ServiceAccount
+    name: compute-controller
+    namespace: compute
+---
+# Read-only pod discovery in kube-system to locate spark-memguard pod IPs on
+# k8s-prod-spark-1 and k8s-prod-spark-2 for physical memory release verification.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: compute-controller-memguard-discovery
+  namespace: kube-system
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: compute-controller-memguard-discovery
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: compute-controller-memguard-discovery
+subjects:
+  - kind: ServiceAccount
+    name: compute-controller
+    namespace: compute
+---
+# Strictly named Kueue ClusterQueue stopPolicy switches for Spark queues only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: compute-controller-kueue
+rules:
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["clusterqueues"]
+    resourceNames:
+      - spark-residual
+      - spark-exclusive
+    verbs: ["get", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: compute-controller-kueue
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: compute-controller-kueue
+subjects:
+  - kind: ServiceAccount
+    name: compute-controller
+    namespace: compute

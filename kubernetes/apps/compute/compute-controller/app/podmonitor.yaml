@@ -1,0 +1,20 @@
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: compute-controller
+  namespace: compute
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: compute-controller
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 5s
+      relabelings:
+        - targetLabel: job
+          replacement: compute-controller
+        - targetLabel: platform
+          replacement: k8s

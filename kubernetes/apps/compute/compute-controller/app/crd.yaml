@@ -1,0 +1,214 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: computereservations.compute.home.kelch.io
+spec:
+  group: compute.home.kelch.io
+  scope: Namespaced
+  names:
+    plural: computereservations
+    singular: computereservation
+    kind: ComputeReservation
+    shortNames:
+      - cr
+      - cres
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: MODE
+          type: string
+          jsonPath: .spec.mode
+        - name: TARGETS
+          type: string
+          jsonPath: .spec.targets
+        - name: PHASE
+          type: string
+          jsonPath: .status.phase
+        - name: TTL
+          type: string
+          jsonPath: .spec.ttl
+        - name: EXPIRES
+          type: date
+          jsonPath: .status.expiresAt
+        - name: AGE
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: >-
+            ComputeReservation declares a time-bounded capacity lease over one
+            or both DGX Spark nodes, coordinating gateway notice, inference
+            drain/teardown, physical memory verification, Kueue queue switches,
+            and guaranteed automatic restoration.
+          required:
+            - spec
+          properties:
+            apiVersion:
+              type: string
+            kind:
+              type: string
+            metadata:
+              type: object
+            spec:
+              type: object
+              required:
+                - mode
+                - targets
+                - ttl
+                - reason
+              x-kubernetes-validations:
+                - rule: "self.mode == oldSelf.mode"
+                  message: "spec.mode is immutable once created; release and recreate the reservation to change mode"
+                - rule: "self.targets == oldSelf.targets"
+                  message: "spec.targets is immutable once created; release and recreate the reservation to change targets"
+                - rule: "self.ttl == oldSelf.ttl"
+                  message: "spec.ttl is immutable once created; release and recreate the reservation to change ttl"
+                - rule: "self.mode != 'glm-off' || (size(self.targets) == 2 && 'spark-1' in self.targets && 'spark-2' in self.targets)"
+                  message: "mode=glm-off requires both spark-1 and spark-2 in spec.targets because GLM-5.3-Flash TP2 spans both Sparks"
+                - rule: "self.mode != 'glimmer-off' || 'spark-2' in self.targets"
+                  message: "mode=glimmer-off requires spark-2 in spec.targets because Muse-Glimmer-1.5 runs on k8s-prod-spark-2"
+                - rule: "self.mode != 'glm-shrink' || 'spark-1' in self.targets"
+                  message: "mode=glm-shrink requires spark-1 in spec.targets"
+                - rule: "duration(self.ttl) >= duration('1m') && duration(self.ttl) <= duration('8h')"
+                  message: "spec.ttl must be between 1m and 8h"
+                - rule: "!has(self.drainTimeout) || (duration(self.drainTimeout) >= duration('10s') && duration(self.drainTimeout) <= duration('10m'))"
+                  message: "spec.drainTimeout must be between 10s and 10m"
+              properties:
+                mode:
+                  type: string
+                  description: Capacity transition mode to apply across spec.targets.
+                  enum:
+                    - quiet
+                    - glimmer-off
+                    - glm-shrink
+                    - glm-off
+                targets:
+                  type: array
+                  description: Target DGX Spark workers covered by this reservation.
+                  minItems: 1
+                  maxItems: 2
+                  x-kubernetes-list-type: set
+                  items:
+                    type: string
+                    enum:
+                      - spark-1
+                      - spark-2
+                ttl:
+                  type: string
+                  description: Hard lease duration (1m..8h) after which automatic restoration is guaranteed.
+                  default: "2h"
+                  pattern: '^([0-9]+(\.[0-9]+)?(s|m|h))+$'
+                drainTimeout:
+                  type: string
+                  description: Maximum wait for active inference requests to finish before aborting cleanly (10s..10m).
+                  default: "120s"
+                  pattern: '^([0-9]+(\.[0-9]+)?(s|m|h))+$'
+                reason:
+                  type: string
+                  description: Human-readable reason explaining why this capacity lease is needed.
+                  minLength: 1
+                  maxLength: 256
+                holder:
+                  type: string
+                  description: Optional identifier of the human, agent, or Job holding this reservation.
+                  maxLength: 128
+                minAvailableBytes:
+                  type: integer
+                  format: int64
+                  description: >-
+                    Minimum spark-memguard effective available bytes required on
+                    each target before activating the lease. Zero uses the
+                    mode default (24 GiB for glimmer-off, 96 GiB for glm-off).
+                  minimum: 0
+                  default: 0
+                canceled:
+                  type: boolean
+                  description: Set true to trigger graceful Gate 5 restoration while retaining the reservation record.
+                  default: false
+            status:
+              type: object
+              properties:
+                phase:
+                  type: string
+                  enum:
+                    - Pending
+                    - Draining
+                    - VerifyingRelease
+                    - Active
+                    - Restoring
+                    - Completed
+                    - Failed
+                    - Expired
+                observedGeneration:
+                  type: integer
+                  format: int64
+                activeSince:
+                  type: string
+                  format: date-time
+                expiresAt:
+                  type: string
+                  format: date-time
+                restoredAt:
+                  type: string
+                  format: date-time
+                releasedBytes:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                message:
+                  type: string
+                savedReplicas:
+                  type: object
+                  description: Pre-reservation inference replica counts persisted for restart-safe restoration.
+                  properties:
+                    glimmer:
+                      type: integer
+                      format: int32
+                      minimum: 0
+                    glm:
+                      type: integer
+                      format: int32
+                      minimum: 0
+                conditions:
+                  type: array
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys:
+                    - type
+                  items:
+                    type: object
+                    required:
+                      - type
+                      - status
+                      - lastTransitionTime
+                      - reason
+                      - message
+                    properties:
+                      type:
+                        type: string
+                        enum:
+                          - Ready
+                          - Drained
+                          - Released
+                          - Restored
+                      status:
+                        type: string
+                        enum:
+                          - "True"
+                          - "False"
+                          - "Unknown"
+                      observedGeneration:
+                        type: integer
+                        format: int64
+                      lastTransitionTime:
+                        type: string
+                        format: date-time
+                      reason:
+                        type: string
+                      message:
+                        type: string

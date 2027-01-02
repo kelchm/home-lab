@@ -1,0 +1,84 @@
+---
+# Default-deny CiliumNetworkPolicy for compute-controller.
+# Ingress allows vmagent metrics scrapes (:9465), agentgateway pre-dispatch
+# handoff routing (:8081), and local kubelet health probes (:8082).
+# Egress allows kube-apiserver (:6443), CoreDNS (:53), inference backends
+# (pod-networked Glimmer and hostNetworked GLM rank-0 on :8888), and
+# kube-system spark-memguard metrics (:9464).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: compute-controller
+  namespace: compute
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: compute-controller
+  enableDefaultDeny:
+    ingress: true
+    egress: true
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: observability
+            app.kubernetes.io/name: vmagent
+      toPorts:
+        - ports:
+            - port: "9465"
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: inference
+            app.kubernetes.io/name: agentgateway
+      toPorts:
+        - ports:
+            - port: "8081"
+              protocol: TCP
+    # Local kubelet liveness and readiness probes on :8082.
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "8082"
+              protocol: TCP
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "6443"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+    # Pod-networked inference backends (Muse-Glimmer-1.5 on :8888).
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: inference
+      toPorts:
+        - ports:
+            - port: "8888"
+              protocol: TCP
+    # hostNetworked GLM-5.3-Flash rank-0 on k8s-prod-spark-1 (:8888).
+    - toEntities:
+        - remote-node
+      toPorts:
+        - ports:
+            - port: "8888"
+              protocol: TCP
+    # spark-memguard Prometheus metrics on both DGX Sparks (:9464).
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            app.kubernetes.io/name: spark-memguard
+      toPorts:
+        - ports:
+            - port: "9464"
+              protocol: TCP
