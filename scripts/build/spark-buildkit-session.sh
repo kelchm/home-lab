@@ -30,6 +30,9 @@ DRY_RUN="0"
 EXEC_CMD=()
 
 CLEANUP_JOB_NAME=""
+SESSION_OWNER_TOKEN=""
+JOB_CREATED="0"
+JOB_UID=""
 PF_PID=""
 PF_LOG=""
 
@@ -105,6 +108,17 @@ function parse_duration_seconds() {
     fi
 }
 
+function generate_owner_token() {
+    local rand_hex=""
+    if [[ -r /dev/urandom ]] && command -v od >/dev/null 2>&1; then
+        rand_hex="$(od -An -N8 -tx1 /dev/urandom | tr -dc '0-9a-f')"
+    fi
+    if [[ -z "${rand_hex}" ]]; then
+        rand_hex="$(printf '%04x%04x' "${RANDOM:-0}" "${RANDOM:-0}")"
+    fi
+    printf '%s-%s-%s\n' "$(date -u +%Y%m%d%H%M%S)" "$$" "${rand_hex}"
+}
+
 function parse_args() {
     while (($# > 0)); do
         case "$1" in
@@ -173,6 +187,7 @@ function parse_args() {
     if [[ -z "${SESSION_NAME}" ]]; then
         SESSION_NAME="spark-buildkit-session-$(date -u +%Y%m%d%H%M%S)-$$"
     fi
+    SESSION_OWNER_TOKEN="$(generate_owner_token)"
 
     validate_dns_label "--name" "${SESSION_NAME}"
     validate_dns_label "--namespace" "${NAMESPACE}"
@@ -200,6 +215,7 @@ function render_manifest() {
     command -v yq >/dev/null 2>&1 || die "yq is required to render ${TEMPLATE_PATH}"
 
     SESSION_NAME="${SESSION_NAME}" \
+    SESSION_OWNER_TOKEN="${SESSION_OWNER_TOKEN}" \
     NAMESPACE="${NAMESPACE}" \
     QUEUE_NAME="${QUEUE_NAME}" \
     IDLE_TIMEOUT="${IDLE_TIMEOUT}" \
@@ -211,11 +227,17 @@ function render_manifest() {
         (. | select(.kind == "Job") | .metadata.namespace) = strenv(NAMESPACE) |
         (. | select(.kind == "Job") | .metadata.labels["kueue.x-k8s.io/queue-name"]) = strenv(QUEUE_NAME) |
         (. | select(.kind == "Job") | .metadata.labels["build.home.kelch.io/session"]) = strenv(SESSION_NAME) |
+        (. | select(.kind == "Job") | .metadata.labels["build.home.kelch.io/session-owner"]) = strenv(SESSION_OWNER_TOKEN) |
         (. | select(.kind == "Job") | .spec.activeDeadlineSeconds) = (env(ACTIVE_DEADLINE) | tonumber) |
         (. | select(.kind == "Job") | .spec.template.metadata.labels["build.home.kelch.io/session"]) = strenv(SESSION_NAME) |
         (. | select(.kind == "Job") | .spec.template.spec.containers[] | select(.name == "buildkit") | .env[] | select(.name == "IDLE_TIMEOUT_SECONDS") | .value) = strenv(IDLE_TIMEOUT) |
         (select(.kind == "Job" and env(S3_DIRECT) == 1) | .spec.template.metadata.labels["storage.home.kelch.io/s3-direct"]) = "true"
     ' "${TEMPLATE_PATH}"
+}
+
+function render_resource() {
+    local kind="$1"
+    render_manifest | RESOURCE_KIND="${kind}" yq eval 'select(.kind == strenv(RESOURCE_KIND))' -
 }
 
 function cleanup() {
@@ -232,12 +254,22 @@ function cleanup() {
     fi
 
     if [[ -n "${CLEANUP_JOB_NAME}" && "${KEEP_JOB}" == "0" ]]; then
-        echo "spark-buildkit-session: releasing job ${NAMESPACE}/${CLEANUP_JOB_NAME}..." >&2
-        if ! kubectl -n "${NAMESPACE}" delete job "${CLEANUP_JOB_NAME}" \
-            --ignore-not-found \
-            --cascade=background \
-            --wait=false >/dev/null; then
-            echo "spark-buildkit-session: warning: failed to delete job ${NAMESPACE}/${CLEANUP_JOB_NAME}; delete it manually with: kubectl -n ${NAMESPACE} delete job ${CLEANUP_JOB_NAME}" >&2
+        local current_owner=""
+        if current_owner="$(kubectl -n "${NAMESPACE}" get job "${CLEANUP_JOB_NAME}" \
+            -o jsonpath='{.metadata.labels.build\.home\.kelch\.io/session-owner}' 2>/dev/null)"; then
+            if [[ -n "${SESSION_OWNER_TOKEN}" && "${current_owner}" == "${SESSION_OWNER_TOKEN}" ]]; then
+                echo "spark-buildkit-session: releasing job ${NAMESPACE}/${CLEANUP_JOB_NAME}..." >&2
+                if ! kubectl -n "${NAMESPACE}" delete job "${CLEANUP_JOB_NAME}" \
+                    --ignore-not-found \
+                    --cascade=background \
+                    --wait=false >/dev/null; then
+                    echo "spark-buildkit-session: warning: failed to delete job ${NAMESPACE}/${CLEANUP_JOB_NAME}; delete it manually with: kubectl -n ${NAMESPACE} delete job ${CLEANUP_JOB_NAME}" >&2
+                fi
+            else
+                echo "spark-buildkit-session: skipping cleanup of job ${NAMESPACE}/${CLEANUP_JOB_NAME}: not owned by this session" >&2
+            fi
+        elif [[ "${JOB_CREATED}" == "1" ]]; then
+            echo "spark-buildkit-session: warning: unable to verify ownership of job ${NAMESPACE}/${CLEANUP_JOB_NAME}; delete it manually if still present: kubectl -n ${NAMESPACE} delete job ${CLEANUP_JOB_NAME}" >&2
         fi
     fi
 
@@ -275,9 +307,15 @@ function wait_for_session_pod() {
 
         # Fail fast if PSA, ValidatingAdmissionPolicy, LimitRange, or quota
         # rejects Pod creation instead of waiting the full --wait-timeout.
+        # Filter by Job UID when known so reusing --name within Kubernetes's
+        # 1h event retention window never trips on a stale FailedCreate event.
+        local event_selector="involvedObject.kind=Job,involvedObject.name=${SESSION_NAME},reason=FailedCreate"
+        if [[ -n "${JOB_UID}" ]]; then
+            event_selector="involvedObject.kind=Job,involvedObject.uid=${JOB_UID},reason=FailedCreate"
+        fi
         local failed_create
         failed_create="$(kubectl -n "${NAMESPACE}" get events \
-            --field-selector "involvedObject.kind=Job,involvedObject.name=${SESSION_NAME},reason=FailedCreate" \
+            --field-selector "${event_selector}" \
             -o jsonpath='{.items[-1].message}' 2>/dev/null || true)"
         if [[ -n "${failed_create}" ]]; then
             die "pod creation for job ${NAMESPACE}/${SESSION_NAME} was rejected (FailedCreate): ${failed_create}"
@@ -405,12 +443,18 @@ function main() {
     trap 'exit 143' TERM
     trap cleanup EXIT
 
-    # Register cleanup target before kubectl apply so Ctrl-C mid-apply never
-    # leaks an orphaned Job holding 24Gi in Kueue.
+    echo "spark-buildkit-session: applying shared configmap ${NAMESPACE}/spark-buildkit-config..." >&2
+    render_resource ConfigMap | kubectl apply -f - >/dev/null
+
+    # Register cleanup target before kubectl create so Ctrl-C mid-create never
+    # leaks an orphaned Job holding 24Gi in Kueue. Cleanup verifies the
+    # per-invocation build.home.kelch.io/session-owner label before deleting so
+    # a colliding --name can never delete a pre-existing Job.
     CLEANUP_JOB_NAME="${SESSION_NAME}"
 
-    echo "spark-buildkit-session: submitting job ${NAMESPACE}/${SESSION_NAME} to queue '${QUEUE_NAME}'..." >&2
-    render_manifest | kubectl apply -f - >/dev/null
+    echo "spark-buildkit-session: creating job ${NAMESPACE}/${SESSION_NAME} in queue '${QUEUE_NAME}'..." >&2
+    JOB_UID="$(render_resource Job | kubectl create -f - -o jsonpath='{.metadata.uid}')"
+    JOB_CREATED="1"
 
     local pod_name
     pod_name="$(wait_for_session_pod "${deadline}")"
