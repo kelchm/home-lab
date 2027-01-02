@@ -24,9 +24,12 @@ spec:
       namespace: ci-runners
       name: arc-controller
     minRunners: 0
-    # Respects #1968's tight 4.41 CPU N-1 drain margin across k8s-prod-1..3:
-    # 2 runners * (1 CPU request + 250m Kata podFixed overhead) = 2.50 CPUs
-    # (no secondary kubernetes-mode hook pods are created).
+    # Fits the reconciled cluster-wide x86 N-1 drain margin (4.41 CPUs from #1968):
+    # 2.50 CPUs (2x ARC Kata runners: 1 CPU + 250m podFixed each, zero hook pods)
+    # + 0.075 CPUs (ARC controller 50m + listener 25m)
+    # + 0.50 CPUs (Kueue controller)
+    # + 1.00 CPU (core-general ClusterQueue in #2195)
+    # = 4.075 CPUs <= 4.41 CPUs (0.335 CPU reserve remaining).
     maxRunners: 2
     # containerMode is intentionally omitted so workflow steps run directly
     # inside the Kata Cloud Hypervisor microVM runner pod rather than spawning
@@ -106,10 +109,15 @@ spec:
                 cpu: "1"
                 memory: 2Gi
                 ephemeral-storage: 2Gi
-              # Explicit finite limits.cpu (2) and limits.memory (4Gi) size the
-              # Kata Cloud Hypervisor microVM to 2 vCPUs and 4 GiB guest RAM
-              # instead of falling back to 1 vCPU / Talos's 2048 MiB
-              # default_memory, while keeping Burstable QoS (requests < limits).
+              # Explicit finite limits.cpu (2) and limits.memory (4Gi) preserve
+              # Burstable QoS (requests < limits) and cap the runner container
+              # cgroup inside the guest. Kata 4.3.1 adds container limits onto
+              # its defaults (default_vcpus = 1, default_memory = 2048 MiB),
+              # creating a ~3 vCPU / ~6 GiB Cloud Hypervisor guest VM (with the
+              # runner container capped at 4 GiB inside the guest). Because
+              # sandbox_cgroup_only defaults to false on amd64, VMM host
+              # overhead sits outside the pod cgroup and must be measured
+              # empirically during the Kata smoke test.
               limits:
                 cpu: "2"
                 memory: 4Gi
