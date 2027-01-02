@@ -8,7 +8,7 @@ It is private. The household gateway serves it at home, and NetBird's existing p
 
 | Part | Detail |
 |---|---|
-| App | One pod in `personal`, running Hangar 1.4.2 with [small changes from our fork](../../kubernetes/apps/personal/hangar/image/README.md). Downloads pass through it, so readers never need the S3 endpoint, unless they use [the address for the Sparks](#faster-downloads-on-the-sparks). While `HANGAR_STORAGE_S3_UPLOAD_MODE` is `direct`, large files sent with the `hangar` CLI or Git LFS go straight to that endpoint, so the machine that sends them must reach it. `hf upload` normally still goes through the pod. Large uploads from the web page fail in this mode, because the bucket has no CORS rules. |
+| App | One pod in `personal`, running Hangar 1.4.4 with [small changes from our fork](../../kubernetes/apps/personal/hangar/image/README.md). Downloads pass through it, so readers never need the S3 endpoint, unless they use [the address for the Sparks](#faster-downloads-on-the-sparks). While `HANGAR_STORAGE_S3_UPLOAD_MODE` is `direct`, large files sent with the `hangar` CLI or Git LFS go straight to that endpoint, so the machine that sends them must reach it. `hf upload` normally still goes through the pod. Large uploads from the web page fail in this mode, because the bucket has no CORS rules. |
 | Database | `hangar-db`, two instances, with WAL archiving and daily base backups to `k8s-prod-hangar-db`. It holds every name, version and card. See the [CloudNativePG runbook](cnpg-backup-restore.md). |
 | Files | Bucket `k8s-prod-hangar` on [Athena's S3 store](../../synology/s3-storage/README.md). Large files are stored whole, once each, named by SHA-256; everything else is in ordinary Git packs. |
 | Sign-in | People use Kanidm (`ops-admins`, who are Hangar admins). Machines use local accounts and tokens. |
@@ -70,7 +70,7 @@ Write samples with pyarrow. Hangar cannot read some Parquet files that DuckDB wr
 
 ## Save, find and fetch
 
-Install the [`hangar` CLI](https://github.com/hangar-hub/hangar/releases/tag/v1.4.2), then give the machine its token with `hangar login --url https://hangar.home.kelch.io --token - < <file>`. Agents can set `HANGAR_CLI_URL` and `HANGAR_CLI_TOKEN` instead.
+Install the [`hangar` CLI](https://github.com/hangar-hub/hangar/releases/tag/v1.4.4), then give the machine its token with `hangar login --url https://hangar.home.kelch.io --token - < <file>`. Agents can set `HANGAR_CLI_URL` and `HANGAR_CLI_TOKEN` instead.
 
 ```sh
 hangar push ./dawn datasets/birdsong/dawn-recordings --create --json
@@ -103,7 +103,7 @@ On a Spark, use `https://hangar-direct.home.kelch.io` as `HF_ENDPOINT` or `HANGA
 
 Use `hangar pull` for large models. Each figure for a direct download is the median of five 15-second samples of files that Athena had to read from its drives. `hangar pull` now fetches eight files at once, each over a connection of its own, which keeps the drives about 93% busy. `hf` is held back by Python, which mostly runs one thread at a time. A single file stays slow because Athena reads only 4 MB ahead and each drive takes about 22 ms to answer.
 
-The faster `hangar pull` is only in our image, not in the official 1.4.2 client. The image is also built for the Sparks, so a pod there can run it directly; its tag and digest are in [`helmrelease.yaml`](../../kubernetes/apps/personal/hangar/app/helmrelease.yaml). Elsewhere the official client is fine, because the network is the limit.
+The faster `hangar pull` is only in our image, not in the official 1.4.4 client. The image is also built for the Sparks, so a pod there can run it directly; its tag and digest are in [`helmrelease.yaml`](../../kubernetes/apps/personal/hangar/app/helmrelease.yaml). Elsewhere the official client is fine, because the network is the limit.
 
 - **Pods need the host's network.** Ordinary pods cannot reach the S3 endpoint, on any node. Give a pod that downloads `hostNetwork: true` and `dnsPolicy: ClusterFirstWithHostNet`; without the second it cannot look up our names.
 - **Use it only where the S3 endpoint is reachable.** Elsewhere, such as over NetBird, small files arrive and large ones time out. Use `https://hangar.home.kelch.io` there.
@@ -162,7 +162,7 @@ To try a restored database next to the live Hangar, start the second one with `H
 
 ## Import models from a Hugging Face cache
 
-Files in Hugging Face's newest cache need our build of the CLI, which is in the image, not in upstream's download. Use an admin token, because models arrive under their upstream owner's name:
+Use our image's `hangar` CLI to import a Hugging Face cache: upstream 1.4.3 merged shared-blob hashing, and our 1.4.4 image also handles cached models with multiple snapshots of the same file path ([upstream #154](https://github.com/hangar-hub/hangar/pull/154)). Use an admin token, because models arrive under their upstream owner's name:
 
 ```sh
 docker run --rm --platform linux/amd64 -v ~/.cache/huggingface:/cache:ro \
@@ -193,7 +193,6 @@ ssh kelchm@10.32.20.5 'export HANGAR_CLI_TOKEN="$(cat)" &&
 - To stop, run `sudo /usr/local/bin/docker kill hangar-import` on Athena. No new file starts, but Hangar finishes joining and checking one that had fully arrived, so Athena can stay busy for a while.
 - To continue, run the import again. It sends only the missing parts of a file whose upload started, or was last resumed, less than 24 hours ago. An older unfinished file starts over.
 - Athena writes a large file about four times: its parts, the joined file, and both again for the final copy.
-- If a cached model has two versions with the same file path but different contents, the importer mixes them up and Hangar refuses both files (`uploaded content does not match its sha256`). Show it one version at a time: mount an empty `tmpfs` over that model's `snapshots` folder, and the single version's folder inside it.
 - When the copy is done, set the upload mode back to `proxy` and cancel the token.
 
 ## Monitoring
