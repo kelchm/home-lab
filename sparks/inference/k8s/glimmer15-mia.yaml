@@ -8,6 +8,9 @@
 # auto-restarts an active inference workload.
 #
 # Co-residency guardrails:
+# - priorityClassName: inference-secondary (requires Flux to reconcile #2188 before
+#   applying) so spark-memguard (#2192) classifies Glimmer cleanly ahead of
+#   inference-primary GLM.
 # - BestEffort QoS (no CPU/memory requests or limits -> oom_score_adj=1000, strictly
 #   above GLM's Burstable 950), a check for >=34 GiB MemAvailable on every
 #   container start (including in-place restarts after MemGuard exits 73), and
@@ -49,6 +52,7 @@ spec:
       annotations:
         resource.opentelemetry.io/service.name: inference
     spec:
+      priorityClassName: inference-secondary
       runtimeClassName: nvidia
       terminationGracePeriodSeconds: 60
       nodeSelector:
