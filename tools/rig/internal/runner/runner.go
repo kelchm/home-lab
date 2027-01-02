@@ -104,17 +104,56 @@ func (r *ExecRunner) Interactive(ctx context.Context, stdin io.Reader, stdout, s
 		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return ctx.Err()
 		}
-		return fmt.Errorf("kubectl %s: %w", strings.Join(args, " "), err)
+		return wrapExecErr(args, "", err)
 	}
 	return nil
 }
 
-func wrapExecErr(args []string, stderr string, err error) error {
-	msg := strings.TrimSpace(stderr)
+// ExecError captures a failed kubectl invocation with command arguments kept
+// separate from stderr/process error text so API error classifiers never match
+// user-supplied resource names or flags in command arguments.
+type ExecError struct {
+	Args   []string
+	Stderr string
+	Err    error
+}
+
+func (e *ExecError) Error() string {
+	msg := strings.TrimSpace(e.Stderr)
 	if msg != "" {
-		return fmt.Errorf("kubectl %s: %s: %w", strings.Join(args, " "), msg, err)
+		return fmt.Sprintf("kubectl %s: %s: %v", strings.Join(e.Args, " "), msg, e.Err)
 	}
-	return fmt.Errorf("kubectl %s: %w", strings.Join(args, " "), err)
+	return fmt.Sprintf("kubectl %s: %v", strings.Join(e.Args, " "), e.Err)
+}
+
+func (e *ExecError) Unwrap() error {
+	return e.Err
+}
+
+func wrapExecErr(args []string, stderr string, err error) error {
+	return &ExecError{
+		Args:   append([]string(nil), args...),
+		Stderr: strings.TrimSpace(stderr),
+		Err:    err,
+	}
+}
+
+func errorClassificationText(err error) string {
+	if err == nil {
+		return ""
+	}
+	var execErr *ExecError
+	if errors.As(err, &execErr) {
+		var parts []string
+		if s := strings.TrimSpace(execErr.Stderr); s != "" {
+			parts = append(parts, s)
+		}
+		if execErr.Err != nil {
+			parts = append(parts, execErr.Err.Error())
+		}
+		return strings.ToLower(strings.Join(parts, "\n"))
+	}
+	return strings.ToLower(err.Error())
 }
 
 // IsNotFound reports whether a kubectl error indicates a missing object or CRD.
@@ -122,10 +161,65 @@ func IsNotFound(err error) bool {
 	if err == nil {
 		return false
 	}
-	s := strings.ToLower(err.Error())
+	s := errorClassificationText(err)
 	return strings.Contains(s, "notfound") ||
 		strings.Contains(s, "not found") ||
 		strings.Contains(s, "doesn't have a resource type") ||
 		strings.Contains(s, "no matches for kind") ||
 		strings.Contains(s, "could not find the requested resource")
+}
+
+// IsWatchExpired reports whether an API error indicates an expired watch
+// stream (EOF, 410 Gone, or too-old resourceVersion).
+func IsWatchExpired(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	if IsNotFound(err) {
+		return false
+	}
+	s := errorClassificationText(err)
+	return strings.Contains(s, "410") ||
+		strings.Contains(s, "gone") ||
+		strings.Contains(s, "too old resource version") ||
+		strings.Contains(s, "expired") ||
+		strings.Contains(s, "unexpected eof") ||
+		strings.Contains(s, "response body closed")
+}
+
+// IsTransient reports whether a kubectl/API error is likely transient and safe
+// to retry while watching a workload.
+func IsTransient(err error) bool {
+	if err == nil {
+		return false
+	}
+	if IsNotFound(err) {
+		return false
+	}
+	if IsWatchExpired(err) {
+		return true
+	}
+	s := errorClassificationText(err)
+	if strings.Contains(s, "forbidden") || strings.Contains(s, "unauthorized") {
+		return false
+	}
+	return strings.Contains(s, "connection refused") ||
+		strings.Contains(s, "connection reset") ||
+		strings.Contains(s, "broken pipe") ||
+		strings.Contains(s, "i/o timeout") ||
+		strings.Contains(s, "tls handshake timeout") ||
+		strings.Contains(s, "server is currently unable to handle the request") ||
+		strings.Contains(s, "service unavailable") ||
+		strings.Contains(s, "too many requests") ||
+		strings.Contains(s, "internal server error") ||
+		strings.Contains(s, "bad gateway") ||
+		strings.Contains(s, "gateway timeout") ||
+		strings.Contains(s, "temporary failure") ||
+		strings.Contains(s, "dial tcp") ||
+		strings.Contains(s, "http2: client connection lost") ||
+		strings.Contains(s, "stream error:") ||
+		strings.Contains(s, "eof")
 }

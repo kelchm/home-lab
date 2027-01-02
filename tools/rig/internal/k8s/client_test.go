@@ -159,3 +159,136 @@ func TestCancel_ExactCascadeBackgroundArgsAndRejectsInjection(t *testing.T) {
 		t.Errorf("kubectl args = %q, want %q", got, want)
 	}
 }
+
+func TestWaitJob_Handles410StatusObjectOnStdout(t *testing.T) {
+	attempts := 0
+	mr := &mockRunner{
+		runFn: func(_ context.Context, _ io.Reader, _ []string) ([]byte, []byte, error) {
+			return []byte(`{"items":[]}`), nil, nil
+		},
+		streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+			attempts++
+			if attempts == 1 {
+				fmt.Fprintln(stdout, `{"apiVersion":"v1","kind":"Status","status":"Failure","message":"too old resource version: 100 (200)","reason":"Expired","code":410}`)
+				return nil
+			}
+			fmt.Fprintln(stdout, `{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"status-410-job","namespace":"compute"},"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}}`)
+			return nil
+		},
+	}
+
+	c := NewClient(mr)
+	c.WatchRetryDelay = 5 * time.Millisecond
+	res, err := c.WaitJob(context.Background(), "compute", "status-410-job", 5*time.Second)
+	if err != nil {
+		t.Fatalf("WaitJob failed on stdout 410 Status: %v", err)
+	}
+	if attempts != 2 || !res.OK || res.Phase != "Succeeded" {
+		t.Errorf("attempts=%d res=%+v, want attempts=2 Succeeded", attempts, res)
+	}
+}
+
+func TestWaitJob_RetriesTransientErrorsUntilSuccess(t *testing.T) {
+	attempts := 0
+	mr := &mockRunner{
+		runFn: func(_ context.Context, _ io.Reader, _ []string) ([]byte, []byte, error) {
+			return []byte(`{"items":[]}`), nil, nil
+		},
+		streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+			attempts++
+			if attempts == 1 {
+				return errors.New("Unable to connect to the server: read tcp: connection reset by peer")
+			}
+			fmt.Fprintln(stdout, `{"metadata":{"name":"retry-job","namespace":"compute"},"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}}`)
+			return nil
+		},
+	}
+
+	c := NewClient(mr)
+	c.WatchRetryDelay = 5 * time.Millisecond
+	res, err := c.WaitJob(context.Background(), "compute", "retry-job", 5*time.Second)
+	if err != nil {
+		t.Fatalf("WaitJob failed after transient error: %v", err)
+	}
+	if attempts != 2 || !res.OK {
+		t.Errorf("attempts=%d res=%+v", attempts, res)
+	}
+}
+
+func TestWaitJob_DeletedJobFailsImmediately(t *testing.T) {
+	t.Run("NotFound on reconnect", func(t *testing.T) {
+		attempts := 0
+		mr := &mockRunner{
+			streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+				attempts++
+				if attempts == 1 {
+					fmt.Fprintln(stdout, `{"metadata":{"name":"gone-job","namespace":"compute"},"status":{"active":1}}`)
+					return nil
+				}
+				return errors.New(`Error from server (NotFound): jobs.batch "gone-job" not found`)
+			},
+		}
+		c := NewClient(mr)
+		c.WatchRetryDelay = 5 * time.Millisecond
+		start := time.Now()
+		_, err := c.WaitJob(context.Background(), "compute", "gone-job", 5*time.Second)
+		if err == nil {
+			t.Fatal("expected immediate error when Job disappears, got nil")
+		}
+		if time.Since(start) > time.Second {
+			t.Errorf("expected immediate failure on NotFound, took %s", time.Since(start))
+		}
+		if !strings.Contains(err.Error(), "not found") {
+			t.Errorf("error = %q, want not found", err.Error())
+		}
+	})
+
+	t.Run("DELETED watch event", func(t *testing.T) {
+		mr := &mockRunner{
+			streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+				fmt.Fprintln(stdout, `{"type":"DELETED","object":{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"del-job","namespace":"compute"}}}`)
+				return nil
+			},
+		}
+		c := NewClient(mr)
+		c.WatchRetryDelay = 5 * time.Millisecond
+		start := time.Now()
+		_, err := c.WaitJob(context.Background(), "compute", "del-job", 5*time.Second)
+		if err == nil {
+			t.Fatal("expected immediate error on DELETED event, got nil")
+		}
+		if time.Since(start) > time.Second {
+			t.Errorf("expected immediate failure on DELETED event, took %s", time.Since(start))
+		}
+		if !strings.Contains(err.Error(), "deleted") {
+			t.Errorf("error = %q, want deleted", err.Error())
+		}
+	})
+}
+
+func TestWaitJob_EnrichmentBoundedByWaitDeadline(t *testing.T) {
+	var enrichHadDeadline bool
+	var remaining time.Duration
+	mr := &mockRunner{
+		runFn: func(ctx context.Context, _ io.Reader, _ []string) ([]byte, []byte, error) {
+			if dl, ok := ctx.Deadline(); ok {
+				enrichHadDeadline = true
+				remaining = time.Until(dl)
+			}
+			return []byte(`{"items":[]}`), nil, nil
+		},
+		streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+			fmt.Fprintln(stdout, `{"metadata":{"name":"dl-job","namespace":"compute"},"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}}`)
+			return nil
+		},
+	}
+
+	c := NewClient(mr)
+	_, err := c.WaitJob(context.Background(), "compute", "dl-job", 2*time.Second)
+	if err != nil {
+		t.Fatalf("WaitJob failed: %v", err)
+	}
+	if !enrichHadDeadline || remaining <= 0 || remaining > 2*time.Second {
+		t.Errorf("expected enrichment ctx bounded by 2s wait deadline, got hasDeadline=%v remaining=%s", enrichHadDeadline, remaining)
+	}
+}

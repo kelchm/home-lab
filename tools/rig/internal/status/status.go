@@ -191,7 +191,8 @@ func Build(snap k8s.ClusterSnapshot, now time.Time) Report {
 
 	for _, job := range snap.ComputeJobs {
 		wl := matchWorkload(job.Metadata.UID, "Job", job.Metadata.Name, workloadsByOwnerUID, workloadsByOwnerName)
-		rep.Workloads = append(rep.Workloads, summarizeJob(job, podsByJob[job.Metadata.Name], wl, now))
+		jobPods := filterJobOwnedPods(podsByJob[job.Metadata.Name], job)
+		rep.Workloads = append(rep.Workloads, summarizeJob(job, jobPods, wl, now))
 	}
 	for _, pod := range standalonePods {
 		wl := matchWorkload(pod.Metadata.UID, "Pod", pod.Metadata.Name, workloadsByOwnerUID, workloadsByOwnerName)
@@ -460,21 +461,25 @@ func deriveJobStateAndReason(job k8s.Job, pod *k8s.Pod, wl *k8s.Workload) (strin
 			return "Running", ""
 		case "Pending":
 			return "Pending", extractPodWaitReason(pod)
-		case "Succeeded":
-			return "Succeeded", ""
 		case "Failed":
-			return "Failed", extractPodWaitReason(pod)
+			// Do not mark the Job itself terminally Failed until the Job
+			// controller sets Failed=True (for example during retries).
+			if job.Status.Active > 0 {
+				return "Running", extractPodWaitReason(pod)
+			}
+			return "Pending", extractPodWaitReason(pod)
+		case "Succeeded":
+			// Do not mark the Job itself terminally Succeeded until the Job
+			// controller sets Complete=True (for example multi-completion Jobs).
+			if job.Status.Active > 0 {
+				return "Running", ""
+			}
+			return "Pending", ""
 		}
 	}
 
 	if job.Status.Active > 0 {
 		return "Running", ""
-	}
-	if job.Status.Succeeded > 0 {
-		return "Succeeded", ""
-	}
-	if job.Status.Failed > 0 {
-		return "Failed", ""
 	}
 	return "Pending", ""
 }
@@ -558,22 +563,77 @@ func matchWorkload(uid, kind, name string, byUID, byName map[string]k8s.Workload
 		}
 	}
 	if wl, ok := byName[kind+"/"+name]; ok {
+		if uid != "" && hasMismatchedOwnerUID(wl.Metadata.OwnerReferences, kind, uid) {
+			return nil
+		}
 		return &wl
 	}
 	return nil
 }
 
+func hasMismatchedOwnerUID(refs []k8s.OwnerReference, kind, uid string) bool {
+	if uid == "" {
+		return false
+	}
+	sawKindUID := false
+	for _, ref := range refs {
+		if ref.Kind == kind && ref.UID != "" {
+			if ref.UID == uid {
+				return false
+			}
+			sawKindUID = true
+		}
+	}
+	return sawKindUID
+}
+
+func filterJobOwnedPods(candidates []k8s.Pod, job k8s.Job) []k8s.Pod {
+	if len(candidates) == 0 {
+		return nil
+	}
+	out := make([]k8s.Pod, 0, len(candidates))
+	for _, p := range candidates {
+		if podBelongsToJob(p, job) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func podBelongsToJob(p k8s.Pod, job k8s.Job) bool {
+	hasJobOwnerRef := false
+	for _, ref := range p.Metadata.OwnerReferences {
+		if ref.Kind != "Job" {
+			continue
+		}
+		hasJobOwnerRef = true
+		if ref.UID != "" && job.Metadata.UID != "" {
+			if ref.UID == job.Metadata.UID {
+				return true
+			}
+			continue
+		}
+		if ref.Name == job.Metadata.Name {
+			return true
+		}
+	}
+	if hasJobOwnerRef {
+		return false
+	}
+	return ownerJobName(p) == job.Metadata.Name
+}
+
 func ownerJobName(p k8s.Pod) string {
+	for _, ref := range p.Metadata.OwnerReferences {
+		if ref.Kind == "Job" && ref.Name != "" {
+			return ref.Name
+		}
+	}
 	if name := p.Metadata.Labels["batch.kubernetes.io/job-name"]; name != "" {
 		return name
 	}
 	if name := p.Metadata.Labels["job-name"]; name != "" {
 		return name
-	}
-	for _, ref := range p.Metadata.OwnerReferences {
-		if ref.Kind == "Job" && ref.Name != "" {
-			return ref.Name
-		}
 	}
 	return ""
 }

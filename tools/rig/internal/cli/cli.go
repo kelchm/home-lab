@@ -25,17 +25,22 @@ const (
 	ExitTimeout    = 124
 )
 
-const defaultShellCleanupTimeout = 45 * time.Second
+const (
+	defaultShellCleanupTimeout   = 45 * time.Second
+	defaultShellTerminateTimeout = 15 * time.Second
+)
 
 // App holds injectable dependencies for offline testing.
 type App struct {
-	Version             string
-	Stdin               io.Reader
-	Stdout              io.Writer
-	Stderr              io.Writer
-	Now                 func() time.Time
-	ShellCleanupTimeout time.Duration
-	NewRunner           func(kubeconfig, kubeContext string) runner.Runner
+	Version               string
+	Stdin                 io.Reader
+	Stdout                io.Writer
+	Stderr                io.Writer
+	Now                   func() time.Time
+	ShellCleanupTimeout   time.Duration
+	ShellTerminateTimeout time.Duration
+	WatchRetryDelay       time.Duration
+	NewRunner             func(kubeconfig, kubeContext string) runner.Runner
 }
 
 // DefaultApp constructs an App wired to standard OS streams and kubectl.
@@ -99,7 +104,11 @@ dispatch:
 		if kctx == "" {
 			kctx = kubeContext
 		}
-		return k8s.NewClient(a.NewRunner(kc, kctx))
+		c := k8s.NewClient(a.NewRunner(kc, kctx))
+		if a.WatchRetryDelay > 0 {
+			c.WatchRetryDelay = a.WatchRetryDelay
+		}
+		return c
 	}
 
 	switch subcmd {
@@ -468,43 +477,78 @@ func (a *App) cmdShell(ctx context.Context, args []string, clientFactory func(st
 
 	attachErr := client.AttachPod(ctx, pod.Metadata.Namespace, pod.Metadata.Name, "main", a.Stdin, a.Stdout, a.Stderr)
 
-	// Inspect the remote Pod's termination status because kubectl attach exits 0
-	// even when the container process exited non-zero or hit activeDeadlineSeconds.
-	inspectCtx, inspectCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer inspectCancel()
-	if podObj, found, getErr := client.GetPodIgnoreNotFound(inspectCtx, pod.Metadata.Namespace, pod.Metadata.Name); getErr == nil && found {
-		if podObj.Status.Reason == "DeadlineExceeded" {
-			fmt.Fprintf(a.Stderr, "rig shell: pod %s/%s reached activeDeadlineSeconds (DeadlineExceeded)\n", pod.Metadata.Namespace, pod.Metadata.Name)
-			return ExitTimeout
+	// Poll boundedly for the remote Pod's termination status because kubectl
+	// attach exits 0 even when the container process exited non-zero or hit
+	// activeDeadlineSeconds, and kubelet may take a moment to flush
+	// state.terminated after the stream closes.
+	terminateTimeout := a.ShellTerminateTimeout
+	if terminateTimeout <= 0 {
+		terminateTimeout = defaultShellTerminateTimeout
+	}
+	podObj, found, waitErr := client.WaitPodTerminated(ctx, pod.Metadata.Namespace, pod.Metadata.Name, "main", terminateTimeout)
+	if waitErr != nil {
+		if attachErr != nil {
+			fmt.Fprintf(a.Stderr, "rig shell: attach: %v\n", attachErr)
 		}
-		for _, cs := range podObj.Status.ContainerStatuses {
-			if cs.Name == "main" && cs.State.Terminated != nil {
-				if cs.State.Terminated.ExitCode != 0 {
-					return int(cs.State.Terminated.ExitCode)
-				}
-				if attachErr == nil {
-					return ExitOK
-				}
-			}
+		if errors.Is(waitErr, context.DeadlineExceeded) {
+			fmt.Fprintf(a.Stderr, "rig shell: pod %s/%s did not report termination within %s\n", pod.Metadata.Namespace, pod.Metadata.Name, terminateTimeout)
+		} else {
+			fmt.Fprintf(a.Stderr, "rig shell: inspect pod %s/%s termination status: %v\n", pod.Metadata.Namespace, pod.Metadata.Name, waitErr)
 		}
-		for _, cs := range podObj.Status.InitContainerStatuses {
-			if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
+		return ExitError
+	}
+	if !found {
+		if attachErr != nil {
+			fmt.Fprintf(a.Stderr, "rig shell: attach: %v\n", attachErr)
+		} else {
+			fmt.Fprintf(a.Stderr, "rig shell: pod %s/%s disappeared before termination status was reported\n", pod.Metadata.Namespace, pod.Metadata.Name)
+		}
+		return ExitError
+	}
+
+	if podObj.Status.Reason == "DeadlineExceeded" {
+		fmt.Fprintf(a.Stderr, "rig shell: pod %s/%s reached activeDeadlineSeconds (DeadlineExceeded)\n", pod.Metadata.Namespace, pod.Metadata.Name)
+		return ExitTimeout
+	}
+	for _, cs := range podObj.Status.ContainerStatuses {
+		if cs.Name == "main" && cs.State.Terminated != nil {
+			if cs.State.Terminated.ExitCode != 0 {
 				return int(cs.State.Terminated.ExitCode)
 			}
-		}
-		if podObj.Status.Phase == "Failed" {
 			if attachErr != nil {
 				fmt.Fprintf(a.Stderr, "rig shell: attach: %v\n", attachErr)
+				return ExitError
 			}
+			return ExitOK
+		}
+	}
+	for _, cs := range podObj.Status.InitContainerStatuses {
+		if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
+			return int(cs.State.Terminated.ExitCode)
+		}
+	}
+	if podObj.Status.Phase == "Failed" {
+		if attachErr != nil {
+			fmt.Fprintf(a.Stderr, "rig shell: attach: %v\n", attachErr)
+		} else {
+			fmt.Fprintf(a.Stderr, "rig shell: pod %s/%s failed (%s)\n", pod.Metadata.Namespace, pod.Metadata.Name, podObj.Status.Reason)
+		}
+		return ExitError
+	}
+	if podObj.Status.Phase == "Succeeded" {
+		if attachErr != nil {
+			fmt.Fprintf(a.Stderr, "rig shell: attach: %v\n", attachErr)
 			return ExitError
 		}
+		return ExitOK
 	}
 
 	if attachErr != nil {
 		fmt.Fprintf(a.Stderr, "rig shell: attach: %v\n", attachErr)
-		return ExitError
+	} else {
+		fmt.Fprintf(a.Stderr, "rig shell: pod %s/%s did not reach a terminal phase (phase=%s)\n", pod.Metadata.Namespace, pod.Metadata.Name, podObj.Status.Phase)
 	}
-	return ExitOK
+	return ExitError
 }
 
 func (a *App) cmdBuild(ctx context.Context, args []string, clientFactory func(string, string) *k8s.Client) int {
@@ -557,7 +601,7 @@ func (a *App) cmdBuild(ctx context.Context, args []string, clientFactory func(st
 	fs.StringVar(&pool, "pool", "", "Target pool (default spark)")
 	fs.StringVar(&queue, "queue", "", "Kueue LocalQueue name (default spark)")
 	fs.StringVar(&priority, "priority", "", "Priority tier (default interactive -> compute-interactive)")
-	fs.StringVar(&cacheLock, "cache-lock", "", "Cache lock anti-affinity group label (default spark-buildkit)")
+	fs.StringVar(&cacheLock, "cache-lock", "", "Cache lock anti-affinity group label (default spark-1-buildkit)")
 	fs.StringVar(&cachePVC, "cache-pvc", "", "Optional existing PVC for BuildKit cache instead of Spark hostPath")
 	fs.StringVar(&scratch, "scratch", "", "Optional Spark NVMe CSI cache size (e.g. 150Gi) or 'none' for emptyDir; defaults to hostPath /var/mnt/spark-data/buildkit")
 	fs.StringVar(&buildCtx, "context", "", "Remote Git build context URL (https://... or git://...)")

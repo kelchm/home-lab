@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"path"
 	"regexp"
 	"sort"
@@ -426,9 +427,6 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 	if s.Pool == "" {
 		s.Pool = PoolSpark
 	}
-	if s.Queue == "" {
-		s.Queue = QueueSpark
-	}
 	if s.Priority == "" {
 		s.Priority = "interactive"
 	}
@@ -478,7 +476,8 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 		return nil, err
 	}
 
-	if err := ValidateDNSLabel("queue", s.Queue); err != nil {
+	queue, err := resolveQueue(s.Queue, pool, 0, scratchForPool)
+	if err != nil {
 		return nil, err
 	}
 
@@ -486,7 +485,7 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := validateQueueBounds(s.Queue, s.CPU, s.Mem, 0); err != nil {
+	if err := validateQueueBounds(queue, s.CPU, s.Mem, 0); err != nil {
 		return nil, err
 	}
 
@@ -497,16 +496,22 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 	if envCopy == nil {
 		envCopy = make(map[string]string)
 	}
+	if _, exists := envCopy["XDG_RUNTIME_DIR"]; !exists {
+		envCopy["XDG_RUNTIME_DIR"] = "/run/user/1000"
+	}
 	if _, exists := envCopy["BUILDKITD_FLAGS"]; !exists {
-		envCopy["BUILDKITD_FLAGS"] = "--oci-worker-no-process-sandbox"
+		envCopy["BUILDKITD_FLAGS"] = DefaultBuildKitFlags
 	}
 
 	var (
-		volumes       []Volume
-		podSecContext *PodSecurityContext
+		volumes                 []Volume
+		initContainers          []Container
+		podSecContext           *PodSecurityContext
+		useDefaultHostPathCache bool
 	)
 	mounts := []VolumeMount{
 		{Name: "buildkit-cache", MountPath: DefaultBuildCacheMount},
+		{Name: "buildkit-config", MountPath: DefaultBuildKitConfigDir, ReadOnly: true},
 	}
 	switch {
 	case s.CachePVC != "":
@@ -555,6 +560,7 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 		if pool == PoolCore {
 			return nil, fmt.Errorf("default Spark hostPath cache (%s) requires --pool spark; use --scratch none or --cache-pvc on core", DefaultBuildHostCachePath)
 		}
+		useDefaultHostPathCache = true
 		volumes = []Volume{
 			{
 				Name: "buildkit-cache",
@@ -564,7 +570,70 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 				},
 			},
 		}
+		// Match #2196: rootless BuildKit (UID 1000) cannot write to a freshly
+		// created hostPath directory owned by root.
+		initContainers = append(initContainers, Container{
+			Name:    "buildkit-cache-owner",
+			Image:   s.Image,
+			Command: []string{"chown", "1000:1000", "/cache"},
+			SecurityContext: &SecurityContext{
+				Privileged:               boolPtr(false),
+				RunAsUser:                int64Ptr(0),
+				AllowPrivilegeEscalation: boolPtr(false),
+			},
+			Resources: ResourceRequirements{
+				Requests: map[string]string{
+					"cpu":               "100m",
+					"memory":            "64Mi",
+					"ephemeral-storage": "256Mi",
+				},
+				Limits: map[string]string{
+					"memory":            "256Mi",
+					"ephemeral-storage": "1Gi",
+				},
+			},
+			VolumeMounts: []VolumeMount{
+				{Name: "buildkit-cache", MountPath: "/cache"},
+			},
+		})
 	}
+
+	// Self-contained 3-tier buildkitd.toml (#2174/#2196) mounted at /etc/buildkit
+	// so rig build requires zero external ConfigMap prerequisites and never
+	// prunes Talos ThinLTO / Zig cache mounts with BuildKit's 48h/512MB default.
+	volumes = append(volumes, Volume{
+		Name:     "buildkit-config",
+		EmptyDir: &EmptyDirVolumeSource{},
+	})
+	initContainers = append(initContainers, Container{
+		Name:    "init-buildkit-config",
+		Image:   s.Image,
+		Command: []string{"/bin/sh", "-eu", "-c", `printf '%s' "$BUILDKITD_TOML" > /etc/buildkit/buildkitd.toml`},
+		Env: []EnvVar{
+			{Name: "BUILDKITD_TOML", Value: DefaultBuildKitConfigTOML},
+		},
+		SecurityContext: &SecurityContext{
+			Privileged:               boolPtr(false),
+			RunAsNonRoot:             boolPtr(true),
+			RunAsUser:                int64Ptr(1000),
+			RunAsGroup:               int64Ptr(1000),
+			AllowPrivilegeEscalation: boolPtr(false),
+		},
+		Resources: ResourceRequirements{
+			Requests: map[string]string{
+				"cpu":               "100m",
+				"memory":            "64Mi",
+				"ephemeral-storage": "256Mi",
+			},
+			Limits: map[string]string{
+				"memory":            "256Mi",
+				"ephemeral-storage": "1Gi",
+			},
+		},
+		VolumeMounts: []VolumeMount{
+			{Name: "buildkit-config", MountPath: DefaultBuildKitConfigDir},
+		},
+	})
 
 	if strings.TrimSpace(s.RegistrySecret) != "" {
 		if err := ValidateDNSLabel("registry-secret", s.RegistrySecret); err != nil {
@@ -591,7 +660,7 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 
 	cmd, args := buildBuildKitCommand(s)
 
-	labels, annotations, err := buildMetadata("build", pool, s.Queue, s.VLAN25, s.Owner, s.Why)
+	labels, annotations, err := buildMetadata("build", pool, queue, s.VLAN25, s.Owner, s.Why)
 	if err != nil {
 		return nil, err
 	}
@@ -599,6 +668,15 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 	podLabels[LabelBuildCache] = s.CacheLock
 
 	nodeSelector, tolerations := buildPlacement(pool)
+	if useDefaultHostPathCache {
+		if nodeSelector == nil {
+			nodeSelector = make(map[string]string)
+		}
+		// Pin shared hostPath cache builds to spark-1 where /var/mnt/spark-data/buildkit
+		// lives, matching #2196 even after spark-2 joins Kueue in Phase 3.
+		nodeSelector["kubernetes.io/hostname"] = DefaultBuildHostNode
+		nodeSelector["kubernetes.io/arch"] = "arm64"
+	}
 
 	container := Container{
 		Name:         "buildkit",
@@ -622,19 +700,32 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 		},
 	}
 
-	affinity := &Affinity{
-		PodAntiAffinity: &PodAntiAffinity{
-			RequiredDuringSchedulingIgnoredDuringExecution: []PodAffinityTerm{
-				{
-					LabelSelector: &LabelSelector{
-						MatchLabels: map[string]string{
-							LabelBuildCache: s.CacheLock,
-						},
-					},
-					NamespaceSelector: &LabelSelector{},
-					TopologyKey:       "kubernetes.io/hostname",
+	antiAffinityTerms := []PodAffinityTerm{
+		{
+			LabelSelector: &LabelSelector{
+				MatchLabels: map[string]string{
+					LabelBuildCache: s.CacheLock,
 				},
 			},
+			NamespaceSelector: &LabelSelector{},
+			TopologyKey:       "kubernetes.io/hostname",
+		},
+	}
+	if useDefaultHostPathCache {
+		// Prevent BoltDB corruption while legacy build/spark-builder-0 is running (#2196).
+		antiAffinityTerms = append(antiAffinityTerms, PodAffinityTerm{
+			LabelSelector: &LabelSelector{
+				MatchLabels: map[string]string{
+					LabelAppName: LegacySparkBuilderName,
+				},
+			},
+			Namespaces:  []string{LegacySparkBuilderNamespace},
+			TopologyKey: "kubernetes.io/hostname",
+		})
+	}
+	affinity := &Affinity{
+		PodAntiAffinity: &PodAntiAffinity{
+			RequiredDuringSchedulingIgnoredDuringExecution: antiAffinityTerms,
 		},
 	}
 
@@ -665,6 +756,7 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 					NodeSelector:                 nodeSelector,
 					Tolerations:                  tolerations,
 					Affinity:                     affinity,
+					InitContainers:               initContainers,
 					Containers:                   []Container{container},
 					Volumes:                      volumes,
 				},
@@ -678,17 +770,21 @@ func validateBuildContext(raw string) error {
 	if ctx == "" {
 		return fmt.Errorf("--context is required and must be a remote Git URL (https://... or git://...); for local docker buildx contexts, use scripts/build/spark-buildkit-session.sh")
 	}
-	var rest string
-	switch {
-	case strings.HasPrefix(ctx, "https://"):
-		rest = strings.TrimPrefix(ctx, "https://")
-	case strings.HasPrefix(ctx, "git://"):
-		rest = strings.TrimPrefix(ctx, "git://")
-	default:
+	if strings.ContainsAny(ctx, " \t\r\n") {
+		return fmt.Errorf("invalid --context %q: expected a valid remote Git URL (https://... or git://...); for local docker buildx contexts, use scripts/build/spark-buildkit-session.sh", raw)
+	}
+	u, err := url.Parse(ctx)
+	if err != nil {
+		return fmt.Errorf("invalid --context %q: %w; for local docker buildx contexts, use scripts/build/spark-buildkit-session.sh", raw, err)
+	}
+	if u.Scheme != "https" && u.Scheme != "git" {
 		return fmt.Errorf("invalid --context %q: rig build requires a remote Git URL (https://... or git://...); for local docker buildx contexts, use scripts/build/spark-buildkit-session.sh", raw)
 	}
-	if rest == "" || strings.HasPrefix(rest, "/") || strings.ContainsAny(ctx, " \t\r\n") {
-		return fmt.Errorf("invalid --context %q: expected a valid remote Git URL (https://... or git://...)", raw)
+	if strings.TrimSpace(u.Hostname()) == "" {
+		return fmt.Errorf("invalid --context %q: remote Git URL must include a non-empty host; for local docker buildx contexts, use scripts/build/spark-buildkit-session.sh", raw)
+	}
+	if strings.Trim(u.Path, "/") == "" {
+		return fmt.Errorf("invalid --context %q: remote Git URL must include a repository path; for local docker buildx contexts, use scripts/build/spark-buildkit-session.sh", raw)
 	}
 	return nil
 }
@@ -803,7 +899,24 @@ func resolveQueue(rawQueue, resolvedPool string, gpu int, scratch string) (strin
 	if err := ValidateDNSLabel("queue", q); err != nil {
 		return "", err
 	}
+	if err := validatePoolQueue(resolvedPool, q); err != nil {
+		return "", err
+	}
 	return q, nil
+}
+
+func validatePoolQueue(resolvedPool, queue string) error {
+	switch resolvedPool {
+	case PoolSpark:
+		if queue != QueueSpark && queue != QueueSparkExclusive {
+			return fmt.Errorf("--queue %q is incompatible with --pool spark (use --queue %s or --queue %s)", queue, QueueSpark, QueueSparkExclusive)
+		}
+	case PoolCore:
+		if queue != QueueCore {
+			return fmt.Errorf("--queue %q is incompatible with --pool core (use --queue %s)", queue, QueueCore)
+		}
+	}
+	return nil
 }
 
 func validateQueueBounds(queue, cpu, mem string, gpu int) error {

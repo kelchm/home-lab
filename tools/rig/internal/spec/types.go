@@ -24,19 +24,26 @@ const (
 	DefaultBuildFor           = "2h"
 	DefaultBuildTTL           = "24h"
 	DefaultBuildScratch       = "150Gi"
-	DefaultBuildImage         = "docker.io/moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585"
-	DefaultBuildCacheLock     = "spark-buildkit"
-	DefaultBuildCacheMount    = "/home/user/.local/share/buildkit"
-	DefaultBuildHostCachePath = "/var/mnt/spark-data/buildkit"
-	DefaultBuildDockerMount   = "/home/user/.docker"
-	DefaultScratchMount       = "/scratch"
-	ScratchStorageClassName   = "spark-nvme-scratch"
+	DefaultBuildImage           = "docker.io/moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585"
+	DefaultBuildCacheLock       = "spark-1-buildkit"
+	DefaultBuildHostNode        = "k8s-prod-spark-1"
+	DefaultBuildCacheMount      = "/home/user/.local/share/buildkit"
+	DefaultBuildHostCachePath   = "/var/mnt/spark-data/buildkit"
+	DefaultBuildDockerMount     = "/home/user/.docker"
+	DefaultBuildKitConfigDir    = "/etc/buildkit"
+	DefaultBuildKitConfigPath   = "/etc/buildkit/buildkitd.toml"
+	DefaultBuildKitFlags        = "--config /etc/buildkit/buildkitd.toml --oci-worker-no-process-sandbox"
+	DefaultScratchMount         = "/scratch"
+	ScratchStorageClassName     = "spark-nvme-scratch"
+	LegacySparkBuilderName      = "spark-builder"
+	LegacySparkBuilderNamespace = "build"
 
+	LabelAppName    = "app.kubernetes.io/name"
 	LabelManagedBy  = "app.kubernetes.io/managed-by"
 	LabelPool       = "compute.home.kelch.io/pool"
 	LabelKind       = "compute.home.kelch.io/kind"
 	LabelOwner      = "compute.home.kelch.io/owner"
-	LabelBuildCache = "build.home.kelch.io/cache"
+	LabelBuildCache = "build.home.kelch.io/cache-lock"
 	LabelKueueQueue = "kueue.x-k8s.io/queue-name"
 	LabelVLAN25     = "storage.home.kelch.io/s3-direct"
 	AnnotationWhy   = "compute.home.kelch.io/why"
@@ -60,6 +67,30 @@ const (
 	SparkResidualMaxMemoryBytes int64 = 28 * GiB
 	SparkResidualMaxCPUMillis   int64 = 16 * 1000
 	SparkResidualMaxGPU         int   = 1
+
+	// DefaultBuildKitConfigTOML mirrors the exact 3-tier GC policy from
+	// sparks/build/buildkit-job-template.yaml (#2196) and
+	// kubernetes/apps/build/spark-builder/app/buildkitd.toml (#2174) so Talos
+	// ThinLTO and Zig cache mounts survive multi-day gaps instead of being
+	// pruned at 48 hours / 512 MB.
+	DefaultBuildKitConfigTOML = `[worker.oci]
+  gc = true
+  maxUsedSpace = "150GB"
+
+# Replace BuildKit's default GC rules, whose first rule prunes stale cache
+# mounts and source checkouts after 48 hours whenever total cache exceeds
+# 512 MB, regardless of worker maxUsedSpace.
+[[worker.oci.gcpolicy]]
+  keepDuration = "1440h"
+  maxUsedSpace = "150GB"
+
+[[worker.oci.gcpolicy]]
+  maxUsedSpace = "150GB"
+
+[[worker.oci.gcpolicy]]
+  all = true
+  maxUsedSpace = "150GB"
+`
 )
 
 // FlexString accepts a JSON/YAML string, number, or boolean as a string.
@@ -322,6 +353,7 @@ type PodSpec struct {
 	NodeSelector                 map[string]string   `json:"nodeSelector,omitempty"`
 	Tolerations                  []Toleration        `json:"tolerations,omitempty"`
 	Affinity                     *Affinity           `json:"affinity,omitempty"`
+	InitContainers               []Container         `json:"initContainers,omitempty"`
 	Containers                   []Container         `json:"containers"`
 	Volumes                      []Volume            `json:"volumes,omitempty"`
 }
@@ -347,6 +379,7 @@ type PodAntiAffinity struct {
 
 type PodAffinityTerm struct {
 	LabelSelector     *LabelSelector `json:"labelSelector,omitempty"`
+	Namespaces        []string       `json:"namespaces,omitempty"`
 	NamespaceSelector *LabelSelector `json:"namespaceSelector,omitempty"`
 	TopologyKey       string         `json:"topologyKey"`
 }
@@ -386,12 +419,13 @@ type VolumeMount struct {
 }
 
 type SecurityContext struct {
-	RunAsNonRoot    *bool            `json:"runAsNonRoot,omitempty"`
-	RunAsUser       *int64           `json:"runAsUser,omitempty"`
-	RunAsGroup      *int64           `json:"runAsGroup,omitempty"`
-	Privileged      *bool            `json:"privileged,omitempty"`
-	SeccompProfile  *SeccompProfile  `json:"seccompProfile,omitempty"`
-	AppArmorProfile *AppArmorProfile `json:"appArmorProfile,omitempty"`
+	RunAsNonRoot             *bool            `json:"runAsNonRoot,omitempty"`
+	RunAsUser                *int64           `json:"runAsUser,omitempty"`
+	RunAsGroup               *int64           `json:"runAsGroup,omitempty"`
+	Privileged               *bool            `json:"privileged,omitempty"`
+	AllowPrivilegeEscalation *bool            `json:"allowPrivilegeEscalation,omitempty"`
+	SeccompProfile           *SeccompProfile  `json:"seccompProfile,omitempty"`
+	AppArmorProfile          *AppArmorProfile `json:"appArmorProfile,omitempty"`
 }
 
 type SeccompProfile struct {
