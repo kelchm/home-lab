@@ -307,8 +307,8 @@ command: [atlas-worker, --shard, all]
 		t.Fatalf("ParseRigFile failed: %v", err)
 	}
 	rs := RunSpec{
-		MemLimit: "36Gi", // CLI override
-		Env:      map[string]string{"EXTRA": "1"},
+		CPU: "14", // CLI override
+		Env: map[string]string{"EXTRA": "1"},
 	}
 	MergeRunFile(rf, &rs, nil)
 
@@ -328,8 +328,8 @@ command: [atlas-worker, --shard, all]
 		t.Errorf("priority = %q, want compute-interactive", job.Spec.Template.Spec.PriorityClassName)
 	}
 	c := job.Spec.Template.Spec.Containers[0]
-	if c.Resources.Requests["memory"] != "28Gi" || c.Resources.Limits["memory"] != "36Gi" {
-		t.Errorf("expected mem=28Gi, memLimit=36Gi, got %+v", c.Resources)
+	if c.Resources.Requests["cpu"] != "14" || c.Resources.Requests["memory"] != "28Gi" || c.Resources.Limits["memory"] != "28Gi" {
+		t.Errorf("expected cpu=14, mem=28Gi, memLimit=28Gi, got %+v", c.Resources)
 	}
 	if len(c.Command) != 3 || c.Command[0] != "atlas-worker" {
 		t.Errorf("unexpected command: %+v", c.Command)
@@ -615,6 +615,87 @@ func TestCompileBuildJob_CSICacheSetsFSGroupAndRejectsLocalContext(t *testing.T)
 			t.Errorf("error for --context %q should point to spark-buildkit-session.sh, got: %v", badCtx, err)
 		}
 	}
+	trimmedJob, err := CompileBuildJob(BuildSpec{
+		Name:    "build-trimmed-ctx",
+		Context: "  https://github.com/kelchm/home-lab.git#main  ",
+	})
+	if err != nil {
+		t.Fatalf("CompileBuildJob with padded context failed: %v", err)
+	}
+	assertGuardrailCompliantJob(t, trimmedJob)
+	foundTrimmedCtx := false
+	for _, arg := range trimmedJob.Spec.Template.Spec.Containers[0].Args {
+		if arg == "context=https://github.com/kelchm/home-lab.git#main" {
+			foundTrimmedCtx = true
+		}
+	}
+	if !foundTrimmedCtx {
+		t.Errorf("expected trimmed context opt in buildkit args, got %v", trimmedJob.Spec.Template.Spec.Containers[0].Args)
+	}
+}
+
+func TestCompileBuildJob_CacheLockOnDefaultHostPath(t *testing.T) {
+	// Default shared hostPath rejects any custom --cache-lock other than "" or "spark-1-buildkit".
+	if _, err := CompileBuildJob(BuildSpec{
+		Name:      "build-bad-lock",
+		Context:   "https://github.com/kelchm/home-lab.git#main",
+		CacheLock: "custom-lock",
+	}); err == nil {
+		t.Fatal("expected error when overriding --cache-lock on default shared Spark hostPath cache, got nil")
+	}
+
+	// Explicit "spark-1-buildkit" is allowed on the default shared hostPath cache.
+	if _, err := CompileBuildJob(BuildSpec{
+		Name:      "build-default-lock",
+		Context:   "https://github.com/kelchm/home-lab.git#main",
+		CacheLock: DefaultBuildCacheLock,
+	}); err != nil {
+		t.Fatalf("expected explicit %q --cache-lock to succeed on default hostPath, got: %v", DefaultBuildCacheLock, err)
+	}
+
+	// Custom --cache-lock is allowed when cache is overridden via --cache-pvc or --scratch.
+	for _, tc := range []struct {
+		name string
+		spec BuildSpec
+	}{
+		{
+			name: "cache-pvc",
+			spec: BuildSpec{
+				Name:      "build-pvc-lock",
+				Context:   "https://github.com/kelchm/home-lab.git#main",
+				CachePVC:  "my-build-cache",
+				CacheLock: "custom-lock",
+			},
+		},
+		{
+			name: "scratch-csi",
+			spec: BuildSpec{
+				Name:      "build-csi-lock",
+				Context:   "https://github.com/kelchm/home-lab.git#main",
+				Scratch:   "150Gi",
+				CacheLock: "custom-lock",
+			},
+		},
+		{
+			name: "scratch-none",
+			spec: BuildSpec{
+				Name:      "build-empty-lock",
+				Context:   "https://github.com/kelchm/home-lab.git#main",
+				Scratch:   "none",
+				CacheLock: "custom-lock",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j, err := CompileBuildJob(tc.spec)
+			if err != nil {
+				t.Fatalf("expected custom --cache-lock to succeed with %s, got: %v", tc.name, err)
+			}
+			if got := j.Spec.Template.Metadata.Labels[LabelBuildCache]; got != "custom-lock" {
+				t.Errorf("cache-lock label = %q, want custom-lock", got)
+			}
+		})
+	}
 }
 
 func TestPoolQueueCompatibility(t *testing.T) {
@@ -702,29 +783,37 @@ func TestParseRigYAML_MidScalarQuotes(t *testing.T) {
 	rf, err := ParseRigFile([]byte(`
 name: quote-test
 image: alpine:3.21
-why: echo don't fail # trailing comment
+why: rock 'n roll # note
 env:
   SINGLE: echo don't fail # comment after plain scalar with apostrophe
+  LEADING_QUOTE_WORD: rock 'n roll # note
   DOUBLE: foo"bar # comment after plain scalar with double quote
+  SPACED_DOUBLE: rock "n" roll # note
   QUOTED: 'it''s # not a comment' # real trailing comment
-command: [sh, -c, echo don't fail, foo"bar] # comment after flow seq
+command: [sh, -c, echo don't fail, rock 'n roll, foo"bar] # comment after flow seq
 `))
 	if err != nil {
 		t.Fatalf("ParseRigFile failed: %v", err)
 	}
-	if rf.Why != "echo don't fail" {
-		t.Errorf("why = %q, want %q", rf.Why, "echo don't fail")
+	if rf.Why != "rock 'n roll" {
+		t.Errorf("why = %q, want %q", rf.Why, "rock 'n roll")
 	}
 	if rf.Env["SINGLE"] != "echo don't fail" {
 		t.Errorf("env SINGLE = %q, want %q", rf.Env["SINGLE"], "echo don't fail")
 	}
+	if rf.Env["LEADING_QUOTE_WORD"] != "rock 'n roll" {
+		t.Errorf("env LEADING_QUOTE_WORD = %q, want %q", rf.Env["LEADING_QUOTE_WORD"], "rock 'n roll")
+	}
 	if rf.Env["DOUBLE"] != `foo"bar` {
 		t.Errorf("env DOUBLE = %q, want %q", rf.Env["DOUBLE"], `foo"bar`)
+	}
+	if rf.Env["SPACED_DOUBLE"] != `rock "n" roll` {
+		t.Errorf("env SPACED_DOUBLE = %q, want %q", rf.Env["SPACED_DOUBLE"], `rock "n" roll`)
 	}
 	if rf.Env["QUOTED"] != "it's # not a comment" {
 		t.Errorf("env QUOTED = %q, want %q", rf.Env["QUOTED"], "it's # not a comment")
 	}
-	wantCmd := []string{"sh", "-c", "echo don't fail", `foo"bar`}
+	wantCmd := []string{"sh", "-c", "echo don't fail", "rock 'n roll", `foo"bar`}
 	if len(rf.Command) != len(wantCmd) {
 		t.Fatalf("command = %#v, want %#v", rf.Command, wantCmd)
 	}
@@ -756,6 +845,16 @@ func TestSparkResidualQueueBounds(t *testing.T) {
 			spec:    RunSpec{Image: "alpine:3.21", GPU: 2, Mem: "16Gi"},
 			wantErr: "use --queue spark-exclusive",
 		},
+		{
+			name:    "mem-limit above mem on spark queue",
+			spec:    RunSpec{Image: "alpine:3.21", Pool: "spark", Mem: "16Gi", MemLimit: "24Gi"},
+			wantErr: "cannot exceed --mem",
+		},
+		{
+			name:    "mem-limit above mem on spark-exclusive queue",
+			spec:    RunSpec{Image: "alpine:3.21", Pool: "spark", Queue: QueueSparkExclusive, Mem: "32Gi", MemLimit: "48Gi"},
+			wantErr: "cannot exceed --mem",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -768,6 +867,40 @@ func TestSparkResidualQueueBounds(t *testing.T) {
 			}
 		})
 	}
+
+	// Shell and Build also reject --mem-limit > --mem on Spark queues.
+	if _, err := CompileShellPod(ShellSpec{Image: "alpine:3.21", Pool: "spark", Mem: "16Gi", MemLimit: "24Gi"}); err == nil || !strings.Contains(err.Error(), "cannot exceed --mem") {
+		t.Fatalf("expected shell --mem-limit > --mem rejection on spark queue, got: %v", err)
+	}
+	if _, err := CompileBuildJob(BuildSpec{Context: "https://github.com/kelchm/home-lab.git#main", Mem: "24Gi", MemLimit: "28Gi"}); err == nil || !strings.Contains(err.Error(), "cannot exceed --mem") {
+		t.Fatalf("expected build --mem-limit > --mem rejection on spark queue, got: %v", err)
+	}
+
+	// Core queue still allows --mem-limit > --mem (within 112Gi guardrail).
+	coreJob, err := CompileRunJob(RunSpec{
+		Name:     "core-burstable",
+		Image:    "alpine:3.21",
+		Pool:     "core",
+		Mem:      "4Gi",
+		MemLimit: "8Gi",
+	})
+	if err != nil {
+		t.Fatalf("expected core queue --mem-limit > --mem to succeed, got: %v", err)
+	}
+	assertGuardrailCompliantJob(t, coreJob)
+
+	// Equal --mem-limit == --mem is allowed on Spark queues.
+	sparkEqual, err := CompileRunJob(RunSpec{
+		Name:     "spark-equal",
+		Image:    "alpine:3.21",
+		Pool:     "spark",
+		Mem:      "16Gi",
+		MemLimit: "16Gi",
+	})
+	if err != nil {
+		t.Fatalf("expected spark queue --mem-limit == --mem to succeed, got: %v", err)
+	}
+	assertGuardrailCompliantJob(t, sparkEqual)
 
 	// Explicit --queue spark-exclusive allows larger Spark allocations (within 112Gi guardrail).
 	job, err := CompileRunJob(RunSpec{

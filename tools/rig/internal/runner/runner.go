@@ -169,6 +169,24 @@ func IsNotFound(err error) bool {
 		strings.Contains(s, "could not find the requested resource")
 }
 
+// IsForbidden reports whether a kubectl/API error indicates an authorization
+// or authentication rejection (403 Forbidden / 401 Unauthorized).
+func IsForbidden(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := errorClassificationText(err)
+	return strings.Contains(s, "error from server (forbidden)") ||
+		strings.Contains(s, "error from server (unauthorized)") ||
+		strings.Contains(s, " is forbidden") ||
+		strings.Contains(s, "forbidden:") ||
+		strings.Contains(s, "(unauthorized)") ||
+		strings.Contains(s, "unauthorized:") ||
+		strings.Contains(s, "403 forbidden") ||
+		strings.Contains(s, "401 unauthorized") ||
+		strings.Contains(s, "the server has asked for the client to provide credentials")
+}
+
 // IsWatchExpired reports whether an API error indicates an expired watch
 // stream (EOF, 410 Gone, or too-old resourceVersion).
 func IsWatchExpired(err error) bool {
@@ -178,14 +196,18 @@ func IsWatchExpired(err error) bool {
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
-	if IsNotFound(err) {
+	if IsForbidden(err) || IsNotFound(err) {
 		return false
 	}
 	s := errorClassificationText(err)
-	return strings.Contains(s, "410") ||
-		strings.Contains(s, "gone") ||
-		strings.Contains(s, "too old resource version") ||
-		strings.Contains(s, "expired") ||
+	return strings.Contains(s, "too old resource version") ||
+		strings.Contains(s, "the resourceversion for the provided watch is too old") ||
+		strings.Contains(s, "error from server (expired)") ||
+		strings.Contains(s, "error from server (gone)") ||
+		strings.Contains(s, "410 gone") ||
+		strings.Contains(s, "http 410") ||
+		strings.Contains(s, "status 410") ||
+		strings.Contains(s, "status code 410") ||
 		strings.Contains(s, "unexpected eof") ||
 		strings.Contains(s, "response body closed")
 }
@@ -196,16 +218,13 @@ func IsTransient(err error) bool {
 	if err == nil {
 		return false
 	}
-	if IsNotFound(err) {
+	if IsForbidden(err) || IsNotFound(err) {
 		return false
 	}
 	if IsWatchExpired(err) {
 		return true
 	}
 	s := errorClassificationText(err)
-	if strings.Contains(s, "forbidden") || strings.Contains(s, "unauthorized") {
-		return false
-	}
 	return strings.Contains(s, "connection refused") ||
 		strings.Contains(s, "connection reset") ||
 		strings.Contains(s, "broken pipe") ||

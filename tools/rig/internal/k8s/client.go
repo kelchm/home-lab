@@ -224,10 +224,65 @@ type apiStatusObject struct {
 	Message string `json:"message"`
 }
 
-// WaitJob watches a Job via Kubernetes API streaming (`kubectl get job --watch -o json`,
-// zero polling loops), reconnecting transparently across normal API server watch
-// closures (EOF), 410 Gone Status objects, or transient API/network errors until
-// the Job reaches Complete=True or Failed=True, is deleted, or timeout expires.
+type watchEventOutcome struct {
+	objBytes      json.RawMessage
+	skip          bool
+	watchExpired  bool
+	transientStat bool
+	fatalErr      error
+	decodeErr     error
+}
+
+func unwrapWatchEvent(kind, namespace, name string, raw json.RawMessage) watchEventOutcome {
+	var env watchEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return watchEventOutcome{decodeErr: err}
+	}
+	if env.Kind == "Status" {
+		if env.Code == 410 || strings.EqualFold(env.Reason, "Expired") {
+			return watchEventOutcome{watchExpired: true}
+		}
+		if env.Code == 404 || strings.EqualFold(env.Reason, "NotFound") {
+			return watchEventOutcome{fatalErr: fmt.Errorf("%s %s/%s not found: %s", kind, namespace, name, env.Message)}
+		}
+		if env.Code >= 500 || env.Code == 429 {
+			return watchEventOutcome{transientStat: true}
+		}
+		return watchEventOutcome{fatalErr: fmt.Errorf("watch %s %s/%s failed (code=%d reason=%s): %s", kind, namespace, name, env.Code, env.Reason, env.Message)}
+	}
+	if env.Type == "" {
+		return watchEventOutcome{objBytes: raw}
+	}
+	switch strings.ToUpper(env.Type) {
+	case "DELETED":
+		return watchEventOutcome{fatalErr: fmt.Errorf("%s %s/%s was deleted while waiting", kind, namespace, name)}
+	case "BOOKMARK":
+		return watchEventOutcome{skip: true}
+	case "ERROR":
+		var st apiStatusObject
+		if err := json.Unmarshal(env.Object, &st); err != nil {
+			return watchEventOutcome{decodeErr: err}
+		}
+		if st.Code == 410 || strings.EqualFold(st.Reason, "Expired") {
+			return watchEventOutcome{watchExpired: true}
+		}
+		if st.Code == 404 || strings.EqualFold(st.Reason, "NotFound") {
+			return watchEventOutcome{fatalErr: fmt.Errorf("%s %s/%s not found: %s", kind, namespace, name, st.Message)}
+		}
+		if st.Code >= 500 || st.Code == 429 {
+			return watchEventOutcome{transientStat: true}
+		}
+		return watchEventOutcome{fatalErr: fmt.Errorf("watch %s %s/%s error (code=%d reason=%s): %s", kind, namespace, name, st.Code, st.Reason, st.Message)}
+	default:
+		return watchEventOutcome{objBytes: env.Object}
+	}
+}
+
+// WaitJob watches a Job via Kubernetes API streaming
+// (`kubectl get job --watch --output-watch-events -o json`, zero polling loops),
+// reconnecting transparently across normal API server watch closures (EOF),
+// 410 Gone Status objects, or transient API/network errors until the Job
+// reaches Complete=True or Failed=True, is deleted, or timeout expires.
 func (c *Client) WaitJob(ctx context.Context, namespace, name string, timeout time.Duration) (WaitResult, error) {
 	if err := spec.ValidateDNSLabel("namespace", namespace); err != nil {
 		return WaitResult{}, err
@@ -259,7 +314,7 @@ func (c *Client) WaitJob(ctx context.Context, namespace, name string, timeout ti
 		streamErrCh := make(chan error, 1)
 		go func() {
 			err := c.Runner.Stream(attemptCtx, nil, pw, io.Discard,
-				"get", "job", "-n", namespace, "--watch", "-o", "json", "--", name)
+				"get", "job", "-n", namespace, "--watch", "--output-watch-events", "-o", "json", "--", name)
 			_ = pw.CloseWithError(err)
 			streamErrCh <- err
 		}()
@@ -278,56 +333,20 @@ func (c *Client) WaitJob(ctx context.Context, namespace, name string, timeout ti
 				decodeErr = err
 				break
 			}
-			var env watchEnvelope
-			if err := json.Unmarshal(raw, &env); err != nil {
-				decodeErr = err
-				break
+			ev := unwrapWatchEvent("job", namespace, name, raw)
+			if ev.skip {
+				continue
 			}
-			if env.Kind == "Status" {
-				if env.Code == 410 || strings.EqualFold(env.Reason, "Expired") {
-					watchExpired = true
-					break
-				}
-				if env.Code == 404 || strings.EqualFold(env.Reason, "NotFound") {
-					fatalErr = fmt.Errorf("job %s/%s not found: %s", namespace, name, env.Message)
-					break
-				}
-				if env.Code >= 500 || env.Code == 429 {
-					transientStat = true
-					break
-				}
-				fatalErr = fmt.Errorf("watch job %s/%s failed (code=%d reason=%s): %s", namespace, name, env.Code, env.Reason, env.Message)
+			if ev.decodeErr != nil || ev.fatalErr != nil || ev.watchExpired || ev.transientStat {
+				decodeErr = ev.decodeErr
+				fatalErr = ev.fatalErr
+				watchExpired = ev.watchExpired
+				transientStat = ev.transientStat
 				break
-			}
-
-			objBytes := raw
-			if env.Type != "" {
-				switch strings.ToUpper(env.Type) {
-				case "DELETED":
-					fatalErr = fmt.Errorf("job %s/%s was deleted while waiting", namespace, name)
-				case "ERROR":
-					var st apiStatusObject
-					if err := json.Unmarshal(env.Object, &st); err != nil {
-						decodeErr = err
-					} else if st.Code == 410 || strings.EqualFold(st.Reason, "Expired") {
-						watchExpired = true
-					} else if st.Code == 404 || strings.EqualFold(st.Reason, "NotFound") {
-						fatalErr = fmt.Errorf("job %s/%s not found: %s", namespace, name, st.Message)
-					} else if st.Code >= 500 || st.Code == 429 {
-						transientStat = true
-					} else {
-						fatalErr = fmt.Errorf("watch job %s/%s error (code=%d reason=%s): %s", namespace, name, st.Code, st.Reason, st.Message)
-					}
-				default:
-					objBytes = env.Object
-				}
-				if fatalErr != nil || decodeErr != nil || watchExpired || transientStat {
-					break
-				}
 			}
 
 			var job Job
-			if err := json.Unmarshal(objBytes, &job); err != nil {
+			if err := json.Unmarshal(ev.objBytes, &job); err != nil {
 				decodeErr = err
 				break
 			}
@@ -363,6 +382,9 @@ func (c *Client) WaitJob(ctx context.Context, namespace, name string, timeout ti
 		if runner.IsNotFound(streamErr) {
 			return WaitResult{}, fmt.Errorf("job %s/%s not found (deleted): %w", namespace, name, streamErr)
 		}
+		if runner.IsForbidden(streamErr) {
+			return WaitResult{}, streamErr
+		}
 
 		if watchExpired || transientStat || isRecoverableWatchEnd(decodeErr, streamErr) {
 			if gotEvent && !transientStat {
@@ -394,7 +416,7 @@ func isRecoverableWatchEnd(decodeErr, streamErr error) bool {
 	if streamErr == nil && (errors.Is(decodeErr, io.EOF) || errors.Is(decodeErr, io.ErrUnexpectedEOF)) {
 		return true
 	}
-	if streamErr != nil && !runner.IsNotFound(streamErr) && (runner.IsWatchExpired(streamErr) || runner.IsTransient(streamErr)) {
+	if streamErr != nil && !runner.IsForbidden(streamErr) && !runner.IsNotFound(streamErr) && (runner.IsWatchExpired(streamErr) || runner.IsTransient(streamErr)) {
 		return true
 	}
 	return false
@@ -501,8 +523,10 @@ func applyContainerFailure(res *WaitResult, statuses []ContainerStatus, isInit b
 	return false
 }
 
-// WaitPodRunning watches an ephemeral shell Pod via streaming watch until it
-// reaches Running, or fails early. Reconnects across normal watch EOF / 410 Gone.
+// WaitPodRunning watches an ephemeral shell Pod via streaming watch
+// (`kubectl get pod --watch --output-watch-events -o json`) until it
+// reaches Running, is deleted, or fails early. Reconnects across normal watch
+// EOF / 410 Gone.
 func (c *Client) WaitPodRunning(ctx context.Context, namespace, name string, timeout time.Duration) (Pod, error) {
 	if err := spec.ValidateDNSLabel("namespace", namespace); err != nil {
 		return Pod{}, err
@@ -534,17 +558,39 @@ func (c *Client) WaitPodRunning(ctx context.Context, namespace, name string, tim
 		streamErrCh := make(chan error, 1)
 		go func() {
 			err := c.Runner.Stream(attemptCtx, nil, pw, io.Discard,
-				"get", "pod", "-n", namespace, "--watch", "-o", "json", "--", name)
+				"get", "pod", "-n", namespace, "--watch", "--output-watch-events", "-o", "json", "--", name)
 			_ = pw.CloseWithError(err)
 			streamErrCh <- err
 		}()
 
 		dec := json.NewDecoder(pr)
-		var decodeErr error
-		gotEvent := false
+		var (
+			decodeErr     error
+			fatalErr      error
+			watchExpired  bool
+			transientStat bool
+			gotEvent      bool
+		)
 		for {
+			var raw json.RawMessage
+			if err := dec.Decode(&raw); err != nil {
+				decodeErr = err
+				break
+			}
+			ev := unwrapWatchEvent("pod", namespace, name, raw)
+			if ev.skip {
+				continue
+			}
+			if ev.decodeErr != nil || ev.fatalErr != nil || ev.watchExpired || ev.transientStat {
+				decodeErr = ev.decodeErr
+				fatalErr = ev.fatalErr
+				watchExpired = ev.watchExpired
+				transientStat = ev.transientStat
+				break
+			}
+
 			var pod Pod
-			if err := dec.Decode(&pod); err != nil {
+			if err := json.Unmarshal(ev.objBytes, &pod); err != nil {
 				decodeErr = err
 				break
 			}
@@ -594,8 +640,17 @@ func (c *Client) WaitPodRunning(ctx context.Context, namespace, name string, tim
 		if watchCtx.Err() != nil {
 			return Pod{}, watchCtx.Err()
 		}
-		if isRecoverableWatchEnd(decodeErr, streamErr) {
-			if gotEvent {
+		if fatalErr != nil {
+			return Pod{}, fatalErr
+		}
+		if runner.IsNotFound(streamErr) {
+			return Pod{}, fmt.Errorf("pod %s/%s not found (deleted): %w", namespace, name, streamErr)
+		}
+		if runner.IsForbidden(streamErr) {
+			return Pod{}, streamErr
+		}
+		if watchExpired || transientStat || isRecoverableWatchEnd(decodeErr, streamErr) {
+			if gotEvent && !transientStat {
 				backoff = c.retryDelay()
 			}
 			if err := sleepWithContext(watchCtx, backoff); err != nil {

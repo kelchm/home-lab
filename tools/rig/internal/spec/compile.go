@@ -211,7 +211,7 @@ func CompileRunJob(in RunSpec) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := validateQueueBounds(queue, s.CPU, s.Mem, s.GPU); err != nil {
+	if err := validateQueueBounds(queue, s.CPU, s.Mem, s.MemLimit, s.GPU); err != nil {
 		return nil, err
 	}
 
@@ -340,7 +340,7 @@ func CompileShellPod(in ShellSpec) (*Pod, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := validateQueueBounds(queue, s.CPU, s.Mem, s.GPU); err != nil {
+	if err := validateQueueBounds(queue, s.CPU, s.Mem, s.MemLimit, s.GPU); err != nil {
 		return nil, err
 	}
 
@@ -442,7 +442,8 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 	if s.Push && strings.TrimSpace(s.Tag) == "" {
 		return nil, fmt.Errorf("--push requires --tag")
 	}
-	if len(s.Command) == 0 || strings.TrimSpace(s.Context) != "" {
+	s.Context = strings.TrimSpace(s.Context)
+	if len(s.Command) == 0 || s.Context != "" {
 		if err := validateBuildContext(s.Context); err != nil {
 			return nil, err
 		}
@@ -485,7 +486,7 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := validateQueueBounds(queue, s.CPU, s.Mem, 0); err != nil {
+	if err := validateQueueBounds(queue, s.CPU, s.Mem, s.MemLimit, 0); err != nil {
 		return nil, err
 	}
 
@@ -559,6 +560,9 @@ func CompileBuildJob(in BuildSpec) (*Job, error) {
 	default:
 		if pool == PoolCore {
 			return nil, fmt.Errorf("default Spark hostPath cache (%s) requires --pool spark; use --scratch none or --cache-pvc on core", DefaultBuildHostCachePath)
+		}
+		if s.CacheLock != DefaultBuildCacheLock {
+			return nil, fmt.Errorf("--cache-lock %q cannot be overridden when using the default shared Spark hostPath cache (%s); use %q or override the cache with --cache-pvc or --scratch", s.CacheLock, DefaultBuildHostCachePath, DefaultBuildCacheLock)
 		}
 		useDefaultHostPathCache = true
 		volumes = []Volume{
@@ -919,17 +923,30 @@ func validatePoolQueue(resolvedPool, queue string) error {
 	return nil
 }
 
-func validateQueueBounds(queue, cpu, mem string, gpu int) error {
+func validateQueueBounds(queue, cpu, mem, memLimit string, gpu int) error {
+	isSparkQueue := queue == QueueSpark || queue == QueueSparkExclusive || queue == "spark-residual"
+	if !isSparkQueue {
+		return nil
+	}
+	memBytes, err := ParseMemoryBytes(mem)
+	if err != nil {
+		return fmt.Errorf("invalid --mem %q: %w", mem, err)
+	}
+	if strings.TrimSpace(memLimit) != "" {
+		limBytes, err := ParseMemoryBytes(memLimit)
+		if err != nil {
+			return fmt.Errorf("invalid --mem-limit %q: %w", memLimit, err)
+		}
+		if limBytes > memBytes {
+			return fmt.Errorf("--mem-limit %q cannot exceed --mem %q on Spark queue %q (Kueue memory admission requires limits.memory == requests.memory on Spark queues; set --mem %s instead)", memLimit, mem, queue, strings.TrimSpace(memLimit))
+		}
+	}
 	if queue != QueueSpark && queue != "spark-residual" {
 		return nil
 	}
 	cpuMillis, err := ParseCPUMillis(cpu)
 	if err != nil {
 		return fmt.Errorf("invalid --cpu %q: %w", cpu, err)
-	}
-	memBytes, err := ParseMemoryBytes(mem)
-	if err != nil {
-		return fmt.Errorf("invalid --mem %q: %w", mem, err)
 	}
 	if memBytes > SparkResidualMaxMemoryBytes {
 		return fmt.Errorf("--mem %q exceeds the 28Gi spark-residual limit for queue %q; use --queue %s for larger Spark workloads", mem, queue, QueueSparkExclusive)
