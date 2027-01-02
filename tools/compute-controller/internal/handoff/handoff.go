@@ -71,9 +71,9 @@ func (b *bufferedBody) reset() {
 	if b == nil {
 		return
 	}
-	for i := range b.chunks {
-		b.chunks[i] = nil
-	}
+	// Do not mutate elements of b.chunks in place: an in-flight chunkedReader
+	// (e.g., http.Transport's writeLoop draining after an early upstream 413)
+	// shares the backing slice header and may still read cr.chunks[i].
 	b.chunks = nil
 	b.total = 0
 }
@@ -310,6 +310,21 @@ func (s *Server) tryReserveBytes(n int64) bool {
 	return true
 }
 
+func (s *Server) tryReserveUpTo(want int64) int64 {
+	if want <= 0 {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	avail := s.cfg.MaxTotalBufferedBytes - s.inFlightBufferedBytes
+	if avail <= 0 {
+		return 0
+	}
+	grant := min(want, avail)
+	s.inFlightBufferedBytes += grant
+	return grant
+}
+
 func (s *Server) releaseBytes(n int64) {
 	if n <= 0 {
 		return
@@ -421,46 +436,87 @@ func (s *Server) readBodyWithAggregateCap(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	// Chunked / unknown-length path (or trailing spill): pack reads into
-	// fixed-size 256 KiB chunks and stream directly via bufferedBody.Reader()
-	// with zero slice-doubling and zero concatenation copy (1.0x overhead).
-	chunkSize := chunkedReadBufferSize
-	if s.cfg.MaxBodyBytes > 0 && s.cfg.MaxBodyBytes+1 < chunkSize {
-		chunkSize = s.cfg.MaxBodyBytes + 1
-	}
-	if s.cfg.MaxTotalBufferedBytes > 0 && s.cfg.MaxTotalBufferedBytes+1 < chunkSize {
-		chunkSize = s.cfg.MaxTotalBufferedBytes + 1
-	}
-	if chunkSize < 4096 {
-		chunkSize = 4096
-	}
-
+	// Chunked / unknown-length path (or trailing spill): reserve each chunk's
+	// capacity against the aggregate buffer cap BEFORE allocating so concurrent
+	// slow chunked readers cannot exceed MaxTotalBufferedBytes even mid-read,
+	// and release any unused tail bytes back to the pool on short read/EOF/error.
 	for {
-		chunk := make([]byte, chunkSize)
+		remainingBody := s.cfg.MaxBodyBytes - totalRead
+		if remainingBody <= 0 {
+			var probe [1]byte
+			var pn int
+			var probeErr error
+			for attempts := 0; pn == 0 && probeErr == nil && attempts < 100; attempts++ {
+				pn, probeErr = limited.Read(probe[:])
+			}
+			if pn == 0 && errors.Is(probeErr, io.EOF) {
+				break
+			}
+			s.releaseBytes(reserved)
+			if probeErr != nil {
+				return nil, noop, probeErr
+			}
+			if pn > 0 {
+				return nil, noop, &http.MaxBytesError{Limit: s.cfg.MaxBodyBytes}
+			}
+			return nil, noop, io.ErrNoProgress
+		}
+
+		want := min(chunkedReadBufferSize, remainingBody)
+		grant := s.tryReserveUpTo(want)
+		if grant == 0 {
+			if totalRead == 0 {
+				s.releaseBytes(reserved)
+				return nil, noop, errAggregateBufferExceeded
+			}
+			// We already filled the exact remaining aggregate budget on a prior
+			// chunk; probe 1 byte on the stack to distinguish clean EOF right at
+			// the cap from additional bytes exceeding MaxTotalBufferedBytes.
+			var probe [1]byte
+			var pn int
+			var probeErr error
+			for attempts := 0; pn == 0 && probeErr == nil && attempts < 100; attempts++ {
+				pn, probeErr = limited.Read(probe[:])
+			}
+			if pn == 0 && errors.Is(probeErr, io.EOF) {
+				break
+			}
+			s.releaseBytes(reserved)
+			if pn == 0 && probeErr != nil {
+				return nil, noop, probeErr
+			}
+			if pn > 0 {
+				return nil, noop, errAggregateBufferExceeded
+			}
+			return nil, noop, io.ErrNoProgress
+		}
+
+		reserved += grant
+		chunk := make([]byte, grant)
 		filled := 0
 		var readErr error
 		for filled < len(chunk) {
 			var n int
 			n, readErr = limited.Read(chunk[filled:])
 			if n > 0 {
-				totalRead += int64(n)
-				if totalRead > reserved {
-					delta := totalRead - reserved
-					if !s.tryReserveBytes(delta) {
-						s.releaseBytes(reserved)
-						return nil, noop, errAggregateBufferExceeded
-					}
-					reserved += delta
-				}
 				filled += n
 			}
 			if readErr != nil {
 				break
 			}
 		}
+		if unused := grant - int64(filled); unused > 0 {
+			s.releaseBytes(unused)
+			reserved -= unused
+		}
+		totalRead += int64(filled)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			s.releaseBytes(reserved)
+			return nil, noop, readErr
+		}
 		if filled > 0 {
-			// Shrink a small final chunk so tiny requests do not retain 256 KiB
-			// while held in memory.
+			// Shrink a small final chunk so tiny requests do not retain up to
+			// 256 KiB while held in memory.
 			if readErr != nil && filled < len(chunk)/2 {
 				trimmed := make([]byte, filled)
 				copy(trimmed, chunk[:filled])
@@ -470,11 +526,7 @@ func (s *Server) readBodyWithAggregateCap(w http.ResponseWriter, r *http.Request
 			}
 		}
 		if readErr != nil {
-			if errors.Is(readErr, io.EOF) {
-				break
-			}
-			s.releaseBytes(reserved)
-			return nil, noop, readErr
+			break
 		}
 	}
 

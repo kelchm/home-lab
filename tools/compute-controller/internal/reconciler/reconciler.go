@@ -1789,25 +1789,15 @@ func podBelongsToQueue(pod PodSummary, localQueue, clusterQueue string) bool {
 	return false
 }
 
-func podManagedByKueue(pod PodSummary) bool {
-	if len(pod.Labels) == 0 {
-		return false
-	}
-	return pod.Labels[KueueQueueNameLabel] != "" ||
-		pod.Labels[KueueLocalQueueNameLabel] != "" ||
-		pod.Labels[KueueClusterQueueNameLabel] != ""
-}
-
 // isKueueAdmissionGated reports whether an unassigned Pending pod is currently
 // held by Kueue's own admission scheduling gate (kueue.x-k8s.io/admission).
-// Only Kueue-admission-gated pods are guaranteed not to bind while the
-// ClusterQueue stopPolicy is Hold/HoldAndDrain; pods with no gates or only
-// non-Kueue scheduling gates may still bind and must block spark-exclusive.
+// Only pods whose explicit SchedulingGates list includes
+// kueue.x-k8s.io/admission are guaranteed not to bind while the ClusterQueue
+// stopPolicy is Hold/HoldAndDrain; pods with no gates, unnamed/empty gate
+// lists, or only non-Kueue scheduling gates may still bind and must block
+// spark-exclusive.
 func isKueueAdmissionGated(p PodSummary) bool {
-	if slices.Contains(p.SchedulingGates, KueueAdmissionGateName) {
-		return true
-	}
-	return len(p.SchedulingGates) == 0 && p.HasSchedulingGates && podManagedByKueue(p)
+	return len(p.SchedulingGates) > 0 && slices.Contains(p.SchedulingGates, KueueAdmissionGateName)
 }
 
 // filterActiveResidualPods returns active/non-terminal borrower pods that could
