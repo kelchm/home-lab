@@ -4,35 +4,30 @@ kind: Kustomization
 metadata:
   name: headlamp
 spec:
-  # Staged suspended until Kubernetes API authentication mode and RBAC are
-  # chosen and configured. Traefik perimeter dependencies are already wired
-  # (`traefik-admin` egress to `observability/headlamp:4466` in
+  # Active under Option A (Kanidm OIDC perimeter + least-privilege read-only
+  # bearer token login). Traefik perimeter dependencies are wired via
+  # `traefik-admin` egress to `observability/headlamp:4466` in
   # `network/traefik/app/networkpolicy.yaml` and the OIDC callback
   # `https://headlamp.home.kelch.io/oidc/callback` in
-  # `network/traefik/app/oauth2-ops-suite.yaml`).
+  # `network/traefik/app/oauth2-ops-suite.yaml`.
   #
-  # Note that `kanidm-oidc` (`traefik-oidc-auth`) authenticates only the HTTP
-  # perimeter at `gateway-admin` and does not forward a Kubernetes API
-  # credential to Headlamp. Because Headlamp runs in-cluster without a pod
+  # Because `kanidm-oidc` (`traefik-oidc-auth`) authenticates only the HTTP
+  # perimeter at `gateway-admin` and Headlamp runs without a pod
   # ClusterRoleBinding (`clusterRoleBinding.create: false`,
-  # `unsafeUseServiceAccountToken: false`), operators still authenticate to
-  # `kube-apiserver` via one of two paths once unsuspended:
-  # 1. Option A (Kanidm OIDC perimeter + bearer token login, ready as staged):
-  #    After passing `kanidm-oidc` (`ops-admins@auth.home.kelch.io`), sign into
-  #    Headlamp with a short-lived ServiceAccount bearer token
-  #    (`kubectl create token ...`) bound to an explicit read-only (or scoped)
-  #    RBAC role.
-  # 2. Option B (Native Kanidm OIDC directly in Headlamp -> kube-apiserver):
-  #    Add a dedicated `KanidmOAuth2Client` (like `grafana/app/oauth2-client.yaml`),
-  #    configure `kube-apiserver` OIDC authentication and RBAC for Kanidm
-  #    groups, wire `config.oidc.externalSecret` in `app/helmrelease.yaml`,
-  #    allow egress to `traefik-services:8443` in `app/networkpolicy.yaml`, and
-  #    optionally drop the `kanidm-oidc` middleware on `app/httproute.yaml`
-  #    (removing the callback from `network/traefik/app/oauth2-ops-suite.yaml`).
+  # `unsafeUseServiceAccountToken: false`), operators sign in via:
+  # 1. Visit https://headlamp.home.kelch.io (gated by `kanidm-oidc`
+  #    `ops-admins@auth.home.kelch.io`).
+  # 2. Generate a short-lived read-only bearer token:
+  #      kubectl -n observability create token headlamp-viewer --duration=1h
+  # 3. Paste the bearer token into the Headlamp login screen.
   #
-  # Activation: remove `suspend: true` here and in `app/helmrepository.yaml`
-  # once the desired Kubernetes API login path and RBAC are ready.
-  suspend: true
+  # Optional future upgrade (Option B — native Kanidm OIDC on kube-apiserver):
+  # add a dedicated `KanidmOAuth2Client` (like `grafana/app/oauth2-client.yaml`),
+  # configure `kube-apiserver` OIDC authentication and RBAC for Kanidm groups,
+  # wire `config.oidc.externalSecret` in `app/helmrelease.yaml`, allow egress to
+  # `traefik-services:8443` in `app/networkpolicy.yaml`, and optionally drop the
+  # `kanidm-oidc` middleware on `app/httproute.yaml` if direct OIDC login
+  # without bearer tokens is desired later.
   healthChecks:
     - apiVersion: helm.toolkit.fluxcd.io/v2
       kind: HelmRelease
