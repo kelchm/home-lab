@@ -1,0 +1,13 @@
+---
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: local.csi.scylladb.com
+spec:
+  attachRequired: false
+  storageCapacity: true
+  # Generic Ephemeral Volumes (ephemeral.volumeClaimTemplate) create PVCs and
+  # use the Persistent lifecycle mode; local-csi-driver does not implement CSI
+  # inline ephemeral volumes.
+  volumeLifecycleModes:
+    - Persistent
