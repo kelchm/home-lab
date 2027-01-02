@@ -162,8 +162,8 @@ func TestClientCRUDScalingSubresourceFinalizerRVAndMemguardReadiness(t *testing.
 	if allPods[0].NodeName != "" || allPods[0].HasSchedulingGates || allPods[0].NodeSelector["lab.kelch.io/pool"] != "spark" {
 		t.Fatalf("unexpected pending-residual pod summary: %+v", allPods[0])
 	}
-	if !allPods[1].HasSchedulingGates {
-		t.Fatalf("expected gated-exclusive HasSchedulingGates=true: %+v", allPods[1])
+	if !allPods[1].HasSchedulingGates || len(allPods[1].SchedulingGates) != 1 || allPods[1].SchedulingGates[0] != "kueue.x-k8s.io/admission" {
+		t.Fatalf("expected gated-exclusive SchedulingGates=[kueue.x-k8s.io/admission]: %+v", allPods[1])
 	}
 
 	// DiscoverMemguardPodIP skips terminating and NotReady pods, returning only the healthy Ready=True pod.

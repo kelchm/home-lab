@@ -24,9 +24,12 @@ const (
 	ControllerAppLabelKey   = "app.kubernetes.io/name"
 	ControllerAppLabelValue = "compute-controller"
 
-	KueueQueueNameLabel = "kueue.x-k8s.io/queue-name"
-	ReservationLabelKey = "compute.home.kelch.io/reservation"
-	LocalQueueSpark     = "spark"
+	KueueQueueNameLabel        = "kueue.x-k8s.io/queue-name"
+	KueueLocalQueueNameLabel   = "kueue.x-k8s.io/local-queue-name"
+	KueueClusterQueueNameLabel = "kueue.x-k8s.io/cluster-queue-name"
+	KueueAdmissionGateName     = "kueue.x-k8s.io/admission"
+	ReservationLabelKey        = "compute.home.kelch.io/reservation"
+	LocalQueueSpark            = "spark"
 
 	DefaultReleaseTimeout = 5 * time.Minute
 )
@@ -53,6 +56,7 @@ type PodSummary struct {
 	Labels             map[string]string
 	DeletionTimestamp  *time.Time
 	HasSchedulingGates bool
+	SchedulingGates    []string
 }
 
 // ClusterClient abstracts Kubernetes API interactions for testability.
@@ -711,13 +715,21 @@ func (r *Reconciler) reconcileDraining(ctx context.Context, now time.Time, cr *t
 		}
 	}
 
-	// High H4 pre-check: verify spark-memguard is reachable, Ready, and fresh
-	// on ALL target Sparks BEFORE scaling down any inference workload.
-	if !alreadyScaled {
+	// High H4 pre-check: ALWAYS verify spark-memguard is reachable, Ready, and
+	// fresh on ALL target Sparks BEFORE scaling down any remaining inference
+	// workload (including GLM during partial teardown recovery after a restart
+	// when Glimmer is already at 0).
+	needsScaleDown := ((cr.Spec.Mode == types.ModeGlimmerOff || cr.Spec.Mode == types.ModeGLMOff) && glimmerDesired > 0) ||
+		(cr.Spec.Mode == types.ModeGLMOff && glmDesired > 0)
+	if needsScaleDown {
 		for _, target := range cr.Spec.Targets {
 			if _, mgErr := r.metrics.GetEffectiveAvailableBytes(ctx, target); mgErr != nil {
 				detail := fmt.Sprintf("spark-memguard pre-check failed on %s: %v", target, mgErr)
 				if now.Sub(drainStart) >= drainTimeout {
+					if alreadyScaled {
+						return r.enterAbortRestoring(ctx, now, cr, all, "DrainTimeout",
+							fmt.Sprintf("spark-memguard pre-check timed out after partial scale-down (%s); routing through Restoring to recover inference", detail))
+					}
 					return r.abortDrainTimeout(ctx, now, cr, all, detail)
 				}
 				return r.updateStatusOnly(ctx, now, cr, "waiting for healthy spark-memguard before teardown: "+detail,
@@ -785,12 +797,16 @@ func (r *Reconciler) reconcileVerifyingRelease(ctx context.Context, now time.Tim
 	if releaseStart.IsZero() {
 		releaseStart = now
 	}
-	checkReleaseTimeout := func(detail string) (bool, error) {
-		if r.cfg.ReleaseTimeout > 0 && now.Sub(releaseStart) >= r.cfg.ReleaseTimeout {
-			return true, r.enterAbortRestoring(ctx, now, cr, all, "ReleaseTimeout",
-				fmt.Sprintf("physical memory release timed out after %s (%s); routing through Restoring to recover inference", r.cfg.ReleaseTimeout, detail))
+	// Enforce releaseTimeout FIRST, before any ClusterQueue / ListPods /
+	// memguard API calls, so persistent API or pod-list errors cannot trap
+	// inference at 0 replicas past ReleaseTimeout (default 5m).
+	if r.cfg.ReleaseTimeout > 0 && now.Sub(releaseStart) >= r.cfg.ReleaseTimeout {
+		detail := "release verification exceeded timeout"
+		if cond := cr.Status.FindCondition(types.ConditionReleased); cond != nil && cond.Message != "" {
+			detail = cond.Message
 		}
-		return false, nil
+		return r.enterAbortRestoring(ctx, now, cr, all, "ReleaseTimeout",
+			fmt.Sprintf("physical memory release timed out after %s (%s); routing through Restoring to recover inference", r.cfg.ReleaseTimeout, detail))
 	}
 
 	// Ensure spark-residual stays held/draining throughout release verification.
@@ -809,9 +825,6 @@ func (r *Reconciler) reconcileVerifyingRelease(ctx context.Context, now time.Tim
 	remaining := countTargetInferencePods(cr.Spec.Mode, infPods)
 	if remaining > 0 {
 		msg := fmt.Sprintf("waiting for %d target inference pod(s) to terminate before checking memory release", remaining)
-		if timedOut, tErr := checkReleaseTimeout(msg); timedOut {
-			return tErr
-		}
 		return r.updateStatusOnly(ctx, now, cr, msg,
 			types.Condition{Type: types.ConditionReleased, Status: types.ConditionFalse, Reason: "WaitingForPodTermination", Message: msg})
 	}
@@ -824,13 +837,10 @@ func (r *Reconciler) reconcileVerifyingRelease(ctx context.Context, now time.Tim
 		if err != nil {
 			return fmt.Errorf("list borrower pods for residual drain check: %w", err)
 		}
-		activeResidual := filterActiveResidualPods(allBorrowerPods, r.cfg.ResidualQueue, r.cfg.ExclusiveQueue, targetNodes)
+		activeResidual := filterActiveResidualPods(allBorrowerPods, r.cfg.ResidualQueue, r.cfg.ExclusiveQueue, "", targetNodes)
 		if len(activeResidual) > 0 {
 			msg := fmt.Sprintf("waiting for %d active spark-residual pod(s) to drain before opening %s",
 				len(activeResidual), r.cfg.ExclusiveQueue)
-			if timedOut, tErr := checkReleaseTimeout(msg); timedOut {
-				return tErr
-			}
 			return r.updateStatusOnly(ctx, now, cr, msg,
 				types.Condition{Type: types.ConditionReleased, Status: types.ConditionFalse, Reason: "WaitingForResidualDrain", Message: msg})
 		}
@@ -843,9 +853,6 @@ func (r *Reconciler) reconcileVerifyingRelease(ctx context.Context, now time.Tim
 		avail, err := r.metrics.GetEffectiveAvailableBytes(ctx, target)
 		if err != nil {
 			msg := fmt.Sprintf("waiting for spark-memguard effective_available_bytes on %s: %v", target, err)
-			if timedOut, tErr := checkReleaseTimeout(msg); timedOut {
-				return tErr
-			}
 			return r.updateStatusOnly(ctx, now, cr, msg,
 				types.Condition{Type: types.ConditionReleased, Status: types.ConditionFalse, Reason: "MemguardScrapeFailed", Message: msg})
 		}
@@ -855,9 +862,6 @@ func (r *Reconciler) reconcileVerifyingRelease(ctx context.Context, now time.Tim
 		if avail < threshold {
 			msg := fmt.Sprintf("waiting for physical memory release on %s: effective_available=%d bytes < threshold=%d bytes",
 				target, avail, threshold)
-			if timedOut, tErr := checkReleaseTimeout(msg); timedOut {
-				return tErr
-			}
 			return r.updateStatusOnly(ctx, now, cr, msg,
 				types.Condition{Type: types.ConditionReleased, Status: types.ConditionFalse, Reason: "WaitingForMemoryRelease", Message: msg})
 		}
@@ -901,15 +905,34 @@ func (r *Reconciler) reconcileActive(ctx context.Context, now time.Time, cr *typ
 	if r.shouldRestore(now, cr) {
 		return r.enterRestoring(ctx, now, cr, all)
 	}
-	// High H1: Re-assert spark-residual BEFORE spark-exclusive on every active
-	// tick so external Flux reconciles of clusterqueues.yaml cannot silently
-	// re-hold spark-exclusive or double-book spark-residual during an active lease.
+	// High H1 + Active drift safety: Re-assert spark-residual BEFORE checking
+	// or opening spark-exclusive on every active tick so external Flux
+	// reconciles of clusterqueues.yaml cannot silently re-hold spark-exclusive
+	// or double-book spark-residual during an active lease.
 	if r.requiresResidualHold(cr) {
 		if err := r.setClusterQueueStopPolicy(ctx, r.cfg.ResidualQueue, r.desiredResidualStopPolicy(cr)); err != nil {
 			return err
 		}
 	}
 	if cr.Spec.Mode == types.ModeGLMOff {
+		targetNodes := targetNodeNames(cr.Spec.Targets)
+		allBorrowerPods, err := r.cluster.ListPodsOnNodes(ctx, r.cfg.BorrowerNamespaces, nil)
+		if err != nil {
+			return fmt.Errorf("list borrower pods during active drift check: %w", err)
+		}
+		activeResidual := filterActiveResidualPods(allBorrowerPods, r.cfg.ResidualQueue, r.cfg.ExclusiveQueue, cr.Metadata.Name, targetNodes)
+		if len(activeResidual) > 0 {
+			// Residual pods appeared during a drift window: hold spark-exclusive
+			// (without draining already-running exclusive pods) until they clear
+			// so 28 GiB residual + 96 GiB exclusive can never double-book.
+			if err := r.setClusterQueueStopPolicy(ctx, r.cfg.ExclusiveQueue, StopPolicyHold); err != nil {
+				return err
+			}
+			r.applyGatewayNotice(cr, types.PhaseActive)
+			msg := fmt.Sprintf("holding %s until %d active/pending spark-residual pod(s) drain after queue drift",
+				r.cfg.ExclusiveQueue, len(activeResidual))
+			return r.updateStatusOnly(ctx, now, cr, msg)
+		}
 		if err := r.setClusterQueueStopPolicy(ctx, r.cfg.ExclusiveQueue, StopPolicyNone); err != nil {
 			return err
 		}
@@ -957,11 +980,19 @@ func (r *Reconciler) reconcileRestoring(ctx context.Context, now time.Time, cr *
 			expired := r.isExpired(now, cr)
 			if expired {
 				for _, pod := range activeExclusive {
-					// Kueue HoldAndDrain cleanly evicts spark-exclusive workloads
-					// without fighting Job controllers; only directly evict bare
-					// non-Kueue pods explicitly bound to this reservation label.
+					// In glm-off, Kueue HoldAndDrain on spark-exclusive cleanly
+					// evicts spark-exclusive workloads without fighting Job
+					// controllers. Directly evict pods explicitly labeled with
+					// this reservation whenever they are NOT already drained by
+					// spark-exclusive HoldAndDrain (bare reservation pods in
+					// glm-off, and any explicitly reservation-owned pod in
+					// glimmer-off where spark-residual is never HoldAndDrain).
+					// Unrelated residual pods are never included in
+					// activeExclusive and are never deleted.
+					handledByExclusiveDrain := cr.Spec.Mode == types.ModeGLMOff &&
+						podBelongsToQueue(pod, r.cfg.ExclusiveQueue, r.cfg.ExclusiveQueue)
 					if pod.DeletionTimestamp == nil &&
-						pod.Labels[KueueQueueNameLabel] == "" &&
+						!handledByExclusiveDrain &&
 						pod.Labels[ReservationLabelKey] == cr.Metadata.Name {
 						if delErr := r.deletePod(ctx, pod.Namespace, pod.Name); delErr != nil {
 							return delErr
@@ -1405,14 +1436,14 @@ func (r *Reconciler) restoreGlimmerTarget(cr *types.ComputeReservation) int32 {
 	if cr.Status.SavedReplicas != nil && cr.Status.SavedReplicas.Glimmer != nil {
 		return *cr.Status.SavedReplicas.Glimmer
 	}
-	return 1
+	return 0
 }
 
 func (r *Reconciler) restoreGLMTarget(cr *types.ComputeReservation) int32 {
 	if cr.Status.SavedReplicas != nil && cr.Status.SavedReplicas.GLM != nil {
 		return *cr.Status.SavedReplicas.GLM
 	}
-	return 1
+	return 0
 }
 
 func (r *Reconciler) applyGatewayNotice(cr *types.ComputeReservation, phase string) {
@@ -1733,10 +1764,61 @@ func countTargetInferencePods(mode string, pods []PodSummary) int {
 	return count
 }
 
+// podBelongsToQueue reports whether pod belongs to the given Kueue LocalQueue
+// or ClusterQueue. Kueue v0.21.2 stamps batch/v1 Job pods with
+// kueue.x-k8s.io/local-queue-name and kueue.x-k8s.io/cluster-queue-name (not
+// kueue.x-k8s.io/queue-name, which is used on standalone Pod workloads), so all
+// three labels are recognized consistently across residual filtering, exclusive
+// filtering, and eviction checks.
+func podBelongsToQueue(pod PodSummary, localQueue, clusterQueue string) bool {
+	if len(pod.Labels) == 0 {
+		return false
+	}
+	if q := pod.Labels[KueueQueueNameLabel]; q != "" &&
+		((localQueue != "" && q == localQueue) || (clusterQueue != "" && q == clusterQueue)) {
+		return true
+	}
+	if lq := pod.Labels[KueueLocalQueueNameLabel]; lq != "" &&
+		((localQueue != "" && lq == localQueue) || (clusterQueue != "" && lq == clusterQueue)) {
+		return true
+	}
+	if cq := pod.Labels[KueueClusterQueueNameLabel]; cq != "" &&
+		clusterQueue != "" && cq == clusterQueue {
+		return true
+	}
+	return false
+}
+
+func podManagedByKueue(pod PodSummary) bool {
+	if len(pod.Labels) == 0 {
+		return false
+	}
+	return pod.Labels[KueueQueueNameLabel] != "" ||
+		pod.Labels[KueueLocalQueueNameLabel] != "" ||
+		pod.Labels[KueueClusterQueueNameLabel] != ""
+}
+
+// isKueueAdmissionGated reports whether an unassigned Pending pod is currently
+// held by Kueue's own admission scheduling gate (kueue.x-k8s.io/admission).
+// Only Kueue-admission-gated pods are guaranteed not to bind while the
+// ClusterQueue stopPolicy is Hold/HoldAndDrain; pods with no gates or only
+// non-Kueue scheduling gates may still bind and must block spark-exclusive.
+func isKueueAdmissionGated(p PodSummary) bool {
+	if slices.Contains(p.SchedulingGates, KueueAdmissionGateName) {
+		return true
+	}
+	return len(p.SchedulingGates) == 0 && p.HasSchedulingGates && podManagedByKueue(p)
+}
+
 // filterActiveResidualPods returns active/non-terminal borrower pods that could
 // consume Spark residual capacity (including Pending unassigned pods queued on
-// spark) so spark-exclusive is never opened while residual workloads remain.
-func filterActiveResidualPods(pods []PodSummary, residualQueue, exclusiveQueue string, targetNodes []string) []PodSummary {
+// spark unless held by Kueue's admission gate) so spark-exclusive is never
+// opened or re-opened while residual workloads remain.
+// When activeReservationName is empty (VerifyingRelease), already-scheduled
+// spark-exclusive pods on targetNodes also block opening. When non-empty
+// (Active drift recovery), pods owned by spark-exclusive or explicitly labeled
+// for activeReservationName are excluded as legitimate lease consumers.
+func filterActiveResidualPods(pods []PodSummary, residualQueue, exclusiveQueue, activeReservationName string, targetNodes []string) []PodSummary {
 	var out []PodSummary
 	for _, p := range pods {
 		if p.Phase == "Succeeded" || p.Phase == "Failed" {
@@ -1745,12 +1827,11 @@ func filterActiveResidualPods(pods []PodSummary, residualQueue, exclusiveQueue s
 		if p.Labels[ControllerAppLabelKey] == ControllerAppLabelValue {
 			continue
 		}
-		queueName := p.Labels[KueueQueueNameLabel]
-		if queueName == LocalQueueSpark || queueName == residualQueue {
+		if podBelongsToQueue(p, LocalQueueSpark, residualQueue) {
 			// Include both Spark-scheduled residual pods and Pending unassigned
-			// pods (NodeName == "") queued on spark unless scheduling-gated.
+			// pods (NodeName == "") unless held by Kueue's admission gate.
 			if p.NodeName == "" {
-				if !p.HasSchedulingGates {
+				if !isKueueAdmissionGated(p) {
 					out = append(out, p)
 				}
 				continue
@@ -1760,10 +1841,15 @@ func filterActiveResidualPods(pods []PodSummary, residualQueue, exclusiveQueue s
 			}
 			continue
 		}
-		if queueName == exclusiveQueue {
+		if podBelongsToQueue(p, exclusiveQueue, exclusiveQueue) {
+			// During Active drift recovery, running spark-exclusive pods belong
+			// to this active lease and must not block re-opening spark-exclusive.
+			if activeReservationName != "" {
+				continue
+			}
 			// Never block opening spark-exclusive on a Pending unassigned exclusive
 			// pod waiting for spark-exclusive itself to open, but do still block if
-			// an already-scheduled pod occupies a target Spark.
+			// an already-scheduled pod occupies a target Spark during VerifyingRelease.
 			if p.NodeName == "" {
 				continue
 			}
@@ -1772,13 +1858,16 @@ func filterActiveResidualPods(pods []PodSummary, residualQueue, exclusiveQueue s
 			}
 			continue
 		}
+		if activeReservationName != "" && p.Labels[ReservationLabelKey] == activeReservationName {
+			continue
+		}
 		if p.NodeName != "" {
 			if slices.Contains(targetNodes, p.NodeName) {
 				out = append(out, p)
 			}
 			continue
 		}
-		if !p.HasSchedulingGates && targetsSparkBySelector(p.NodeSelector, targetNodes) {
+		if !isKueueAdmissionGated(p) && targetsSparkBySelector(p.NodeSelector, targetNodes) {
 			out = append(out, p)
 		}
 	}
@@ -1807,11 +1896,10 @@ func filterExclusiveBorrowerPods(pods []PodSummary, mode, exclusiveQueue, reserv
 		if p.Labels[ControllerAppLabelKey] == ControllerAppLabelValue {
 			continue
 		}
-		if p.HasSchedulingGates {
+		if p.NodeName == "" && isKueueAdmissionGated(p) {
 			continue
 		}
-		queueName := p.Labels[KueueQueueNameLabel]
-		ownedByExclusive := mode == types.ModeGLMOff && queueName == exclusiveQueue
+		ownedByExclusive := mode == types.ModeGLMOff && podBelongsToQueue(p, exclusiveQueue, exclusiveQueue)
 		ownedByReservation := reservationName != "" && p.Labels[ReservationLabelKey] == reservationName
 		if !ownedByExclusive && !ownedByReservation {
 			continue

@@ -48,6 +48,11 @@ spec:
             - --metrics-addr=:9465
             - --handoff-addr=:8081
             - --health-addr=:8082
+          env:
+            # Keep Go heap + GC pacing well below the 512Mi container limit so
+            # sequential 64 MiB Transition Holder bursts never trigger OOMKill.
+            - name: GOMEMLIMIT
+              value: "384MiB"
           ports:
             - name: handoff
               containerPort: 8081
@@ -74,13 +79,13 @@ spec:
             failureThreshold: 3
           # Burstable QoS (no limits.cpu) fitting compute-safe-defaults Pod
           # LimitRange (min memory 64Mi) with headroom for the 64 MiB aggregate
-          # Transition Holder buffer cap plus Go runtime overhead.
+          # Transition Holder buffer cap, GOMEMLIMIT=384MiB, and Go runtime overhead.
           resources:
             requests:
               cpu: 50m
               memory: 64Mi
             limits:
-              memory: 256Mi
+              memory: 512Mi
           securityContext:
             runAsNonRoot: true
             readOnlyRootFilesystem: true

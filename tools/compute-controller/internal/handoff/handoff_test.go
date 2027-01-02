@@ -3,6 +3,7 @@ package handoff
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -620,5 +621,227 @@ func TestConnectionNominatedHopByHopHeadersStripped(t *testing.T) {
 	}
 	if rec.Header().Get("X-Preserved-Resp") != "keep-me" {
 		t.Fatalf("expected X-Preserved-Resp preserved, got %q", rec.Header().Get("X-Preserved-Resp"))
+	}
+}
+
+type smallPacketReader struct {
+	data  []byte
+	off   int
+	chunk int
+}
+
+func (s *smallPacketReader) Read(p []byte) (int, error) {
+	if s.off >= len(s.data) {
+		return 0, io.EOF
+	}
+	n := min(len(p), s.chunk, len(s.data)-s.off)
+	copy(p[:n], s.data[s.off:s.off+n])
+	s.off += n
+	return n, nil
+}
+
+// Regression test for Opus High #2: verify exact Content-Length preallocation,
+// fixed-chunk streaming (no slice-doubling, no concatenation copy) for unknown-
+// length chunked bodies across small TCP reads, byte-for-byte upstream fidelity,
+// and clean sequential 20/40/63 MiB held bursts returning to zero buffered bytes.
+func TestBufferedBodyPreallocChunkedFidelityAndLargeSequentialBursts(t *testing.T) {
+	var lastDigest [32]byte
+	var lastLen int64
+	var lastContentLength int64
+	var mu sync.Mutex
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := sha256.New()
+		n, err := io.Copy(h, r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		mu.Lock()
+		copy(lastDigest[:], h.Sum(nil))
+		lastLen = n
+		lastContentLength = r.ContentLength
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	reg := metrics.NewRegistry(false)
+	srv, err := NewServer(Config{
+		Upstreams: map[string]string{
+			types.ModelGlimmer: upstream.URL,
+		},
+		Metrics: reg,
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	makePayload := func(size int) ([]byte, [32]byte) {
+		prefix := []byte(`{"model":"Muse-Glimmer-1.5","prompt":"`)
+		suffix := []byte(`"}`)
+		buf := make([]byte, size)
+		copy(buf, prefix)
+		fillEnd := size - len(suffix)
+		for i := len(prefix); i < fillEnd; i++ {
+			buf[i] = byte('a' + (i % 26))
+		}
+		copy(buf[fillEnd:], suffix)
+		return buf, sha256.Sum256(buf)
+	}
+
+	// 1. Direct unit check of readBodyWithAggregateCap chunk packing on both
+	// known-length and slow-packet chunked bodies (2 MiB).
+	payload2M, digest2M := makePayload(2 << 20)
+	knownReq := httptest.NewRequest(http.MethodPost, "/models/Muse-Glimmer-1.5/v1/chat/completions", bytes.NewReader(payload2M))
+	bodyKnown, releaseKnown, err := srv.readBodyWithAggregateCap(httptest.NewRecorder(), knownReq)
+	if err != nil {
+		t.Fatalf("readBody known-length: %v", err)
+	}
+	if len(bodyKnown.chunks) != 1 || bodyKnown.Len() != int64(len(payload2M)) {
+		t.Fatalf("known-length expected 1 exact chunk of %d bytes, got %d chunks / %d bytes",
+			len(payload2M), len(bodyKnown.chunks), bodyKnown.Len())
+	}
+	gotKnown, _ := io.ReadAll(bodyKnown.Reader())
+	if sha256.Sum256(gotKnown) != digest2M {
+		t.Fatal("known-length bufferedBody digest mismatch")
+	}
+	releaseKnown()
+
+	chunkedReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", &smallPacketReader{data: payload2M, chunk: 7 * 1024})
+	chunkedReq.ContentLength = -1
+	bodyChunked, releaseChunked, err := srv.readBodyWithAggregateCap(httptest.NewRecorder(), chunkedReq)
+	if err != nil {
+		t.Fatalf("readBody chunked: %v", err)
+	}
+	wantChunks := int((int64(len(payload2M)) + chunkedReadBufferSize - 1) / chunkedReadBufferSize)
+	if len(bodyChunked.chunks) != wantChunks || bodyChunked.Len() != int64(len(payload2M)) {
+		t.Fatalf("chunked expected %d packed 256KiB chunks of %d bytes, got %d chunks / %d bytes",
+			wantChunks, len(payload2M), len(bodyChunked.chunks), bodyChunked.Len())
+	}
+	// Verify model extraction streams cleanly over chunks without consuming Reader state.
+	if gotModel := extractModelFromBody(bodyChunked); gotModel != types.ModelGlimmer {
+		t.Fatalf("extractModelFromBody(chunked) = %q, want %q", gotModel, types.ModelGlimmer)
+	}
+	gotChunked, _ := io.ReadAll(bodyChunked.Reader())
+	if sha256.Sum256(gotChunked) != digest2M {
+		t.Fatal("chunked bufferedBody digest mismatch")
+	}
+	releaseChunked()
+
+	if bytesInFlight, held := srv.InFlightStats(); bytesInFlight != 0 || held != 0 {
+		t.Fatalf("expected (0, 0) stats after direct buffer release, got (%d, %d)", bytesInFlight, held)
+	}
+
+	// 2. End-to-end sequential 20 MiB, 40 MiB, and 63 MiB held requests (covering
+	// both known Content-Length and chunked transfer encoding on fallback path).
+	cases := []struct {
+		name    string
+		sizeMiB int
+		chunked bool
+		path    string
+	}{
+		{name: "20MiB_known", sizeMiB: 20, chunked: false, path: "/models/Muse-Glimmer-1.5/v1/chat/completions"},
+		{name: "40MiB_chunked_fallback", sizeMiB: 40, chunked: true, path: "/v1/chat/completions"},
+		{name: "63MiB_known", sizeMiB: 63, chunked: false, path: "/models/Muse-Glimmer-1.5/v1/chat/completions"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv.SetState(types.ModelGlimmer, ModelState{
+				Mode:            ModeHold,
+				ReservationName: "burst-" + tc.name,
+				HoldTTL:         5 * time.Second,
+			})
+
+			size := tc.sizeMiB << 20
+			payload, wantDigest := makePayload(size)
+			var reader io.Reader = bytes.NewReader(payload)
+			if tc.chunked {
+				reader = &smallPacketReader{data: payload, chunk: 32 * 1024}
+			}
+			req := httptest.NewRequest(http.MethodPost, tc.path, reader)
+			if tc.chunked {
+				req.ContentLength = -1
+			}
+			rec := httptest.NewRecorder()
+
+			done := make(chan struct{})
+			go func() {
+				srv.ServeHTTP(rec, req)
+				close(done)
+			}()
+
+			deadline := time.Now().Add(5 * time.Second)
+			for reg.HandoffHeld(types.ModelGlimmer) != 1 {
+				if time.Now().After(deadline) {
+					t.Fatalf("timed out waiting for %s to enter Hold", tc.name)
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+
+			srv.SetState(types.ModelGlimmer, ModelState{Mode: ModePassThrough})
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("timed out waiting for %s forward", tc.name)
+			}
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s status = %d, want 200 (%s)", tc.name, rec.Code, rec.Body.String())
+			}
+			mu.Lock()
+			gotLen, gotCL, gotDigest := lastLen, lastContentLength, lastDigest
+			mu.Unlock()
+			if gotLen != int64(size) || gotCL != int64(size) || gotDigest != wantDigest {
+				t.Fatalf("%s upstream mismatch: len=%d cl=%d (want %d), digestMatch=%t",
+					tc.name, gotLen, gotCL, size, gotDigest == wantDigest)
+			}
+			if bytesInFlight, held := srv.InFlightStats(); bytesInFlight != 0 || held != 0 {
+				t.Fatalf("%s leaked stats: (%d, %d)", tc.name, bytesInFlight, held)
+			}
+		})
+	}
+}
+
+func TestExtractModelFromReaderEdgeCases(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "model at start",
+			body: `{"model":"spark","messages":[{"role":"user","content":"hi"}]}`,
+			want: types.ModelGLM,
+		},
+		{
+			name: "model after nested objects arrays and escaped quotes",
+			body: `{"messages":[{"role":"user","content":"{\"model\":\"wrong\"}","meta":{"model":"also-wrong"}}],"temperature":0.1,"stream":false,"extra":null,"model":"Muse-Glimmer-1.5"}`,
+			want: types.ModelGlimmer,
+		},
+		{
+			name: "unicode escaped key and value",
+			body: `{"\u006dodel":"\u0047LM-5.3-Flash"}`,
+			want: types.ModelGLM,
+		},
+		{
+			name: "non-string model skipped until valid or empty",
+			body: `{"model":null,"messages":[]}`,
+			want: "",
+		},
+		{
+			name: "non-object JSON",
+			body: `["GLM-5.3-Flash"]`,
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := extractModelFromReader(strings.NewReader(tc.body)); got != tc.want {
+				t.Fatalf("extractModelFromReader = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

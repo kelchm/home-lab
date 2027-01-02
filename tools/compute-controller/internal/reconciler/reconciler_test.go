@@ -46,6 +46,7 @@ type fakeCluster struct {
 	queueOps        []string // "name=policy" in exact call order
 	mutations       int
 	statusUpdateFn  func(cr *types.ComputeReservation) error
+	listPodsErrFn   func(namespaces []string) error
 	scaleDeployErr  error
 	scaleLWSErr     error
 	scaleDeployOps  int
@@ -170,6 +171,11 @@ func (f *fakeCluster) ScaleLeaderWorkerSet(_ context.Context, ns, name string, r
 func (f *fakeCluster) ListPodsOnNodes(_ context.Context, namespaces, nodeNames []string) ([]PodSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.listPodsErrFn != nil {
+		if err := f.listPodsErrFn(namespaces); err != nil {
+			return nil, err
+		}
+	}
 	var out []PodSummary
 	for _, p := range f.pods {
 		if len(namespaces) > 0 && !slices.Contains(namespaces, p.Namespace) {
@@ -1748,5 +1754,665 @@ func TestPerModelRestorationLockKeepsBlockedAcrossQuietRestore(t *testing.T) {
 	}
 	if fc.getReservation("pending-blocked").Status.Phase != types.PhaseDraining {
 		t.Fatalf("expected pending-blocked admitted after Glimmer recovered, got %q", fc.getReservation("pending-blocked").Status.Phase)
+	}
+}
+
+// Regression test for Opus Blocker #1: Kueue v0.21.2 batch/v1 Job pods carry
+// kueue.x-k8s.io/local-queue-name + kueue.x-k8s.io/cluster-queue-name (NOT
+// kueue.x-k8s.io/queue-name). GLM MUST NOT restore while such an exclusive Job
+// pod is still Running, and spark-exclusive MUST NOT open while a Pending
+// residual Job pod carries only those labels.
+func TestKueueV021JobPodLabelsBlockGLMRestoreAndResidualDrain(t *testing.T) {
+	// Unit-check podBelongsToQueue across all three Kueue label variants.
+	jobExclusivePod := PodSummary{
+		Namespace: "compute",
+		Name:      "train-job-0",
+		NodeName:  types.NodeSpark1,
+		Phase:     "Running",
+		Labels: map[string]string{
+			KueueLocalQueueNameLabel:   "spark-exclusive",
+			KueueClusterQueueNameLabel: "spark-exclusive",
+		},
+	}
+	jobResidualPod := PodSummary{
+		Namespace: "build-jobs",
+		Name:      "nix-job-0",
+		NodeName:  "",
+		Phase:     "Pending",
+		Labels: map[string]string{
+			KueueLocalQueueNameLabel:   "spark",
+			KueueClusterQueueNameLabel: "spark-residual",
+		},
+	}
+	corePod := PodSummary{
+		Namespace: "compute",
+		Name:      "core-job-0",
+		NodeName:  "k8s-prod-1",
+		Phase:     "Running",
+		Labels: map[string]string{
+			KueueLocalQueueNameLabel:   "core",
+			KueueClusterQueueNameLabel: "core-general",
+		},
+	}
+	if !podBelongsToQueue(jobExclusivePod, "spark-exclusive", "spark-exclusive") {
+		t.Fatal("expected jobExclusivePod to match spark-exclusive via local/cluster queue labels")
+	}
+	if podBelongsToQueue(jobExclusivePod, LocalQueueSpark, "spark-residual") {
+		t.Fatal("jobExclusivePod must not match spark-residual")
+	}
+	if !podBelongsToQueue(jobResidualPod, LocalQueueSpark, "spark-residual") {
+		t.Fatal("expected jobResidualPod to match spark-residual via local/cluster queue labels")
+	}
+	if podBelongsToQueue(corePod, LocalQueueSpark, "spark-residual") || podBelongsToQueue(corePod, "spark-exclusive", "spark-exclusive") {
+		t.Fatal("core-general pod must not match Spark queues")
+	}
+
+	// Subtest 1: Running Kueue v0.21.2 batch/v1 Job pod on spark-exclusive
+	// (NO queue-name label) MUST block GLM restore AND be left to Kueue HoldAndDrain
+	// rather than directly deleted, even if it also carries the reservation label.
+	t.Run("exclusive job pod blocks GLM restore", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.DryRun = false
+		r, fc, _, _, _, clk, _ := newTestReconciler(cfg)
+		ctx := context.Background()
+
+		one := int32(1)
+		exp := clk.Now().Add(-time.Minute)
+		fc.deployments["inference/glimmer15-mia"] = [2]int32{0, 0}
+		fc.lws["inference/glm53-native-tp2"] = [2]int32{0, 0}
+		fc.queues["spark-residual"] = StopPolicyHoldAndDrain
+		fc.queues["spark-exclusive"] = StopPolicyNone
+
+		podWithResLabel := jobExclusivePod
+		podWithResLabel.Labels = map[string]string{
+			KueueLocalQueueNameLabel:   "spark-exclusive",
+			KueueClusterQueueNameLabel: "spark-exclusive",
+			ReservationLabelKey:        "kueue-v021-restore",
+		}
+		fc.pods = []PodSummary{podWithResLabel}
+
+		fc.putReservation(&types.ComputeReservation{
+			Metadata: types.ObjectMeta{
+				Name:              "kueue-v021-restore",
+				Namespace:         "compute",
+				CreationTimestamp: clk.Now().Add(-time.Hour),
+				Finalizers:        []string{types.FinalizerName},
+			},
+			Spec: types.ComputeReservationSpec{
+				Mode:    types.ModeGLMOff,
+				Targets: []string{types.TargetSpark1, types.TargetSpark2},
+				TTL:     "30m",
+				Reason:  "kueue v0.21.2 job pod test",
+			},
+			Status: types.ComputeReservationStatus{
+				Phase:         types.PhaseActive,
+				ExpiresAt:     &exp,
+				SavedReplicas: &types.SavedReplicas{Glimmer: &one, GLM: &one},
+			},
+		})
+
+		if err := r.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("tick 1: %v", err)
+		}
+		if fc.queues["spark-exclusive"] != StopPolicyHoldAndDrain {
+			t.Fatalf("expected spark-exclusive=HoldAndDrain, got %q", fc.queues["spark-exclusive"])
+		}
+		if fc.lws["inference/glm53-native-tp2"][0] != 0 {
+			t.Fatal("GLM MUST NOT restore while Kueue v0.21.2 spark-exclusive Job pod is still Running")
+		}
+		if len(fc.deletedPods) != 0 {
+			t.Fatalf("Kueue spark-exclusive Job pod should be evicted by HoldAndDrain, not directly deleted: %v", fc.deletedPods)
+		}
+
+		// Once Kueue finishes draining the Job pod, GLM scales back to 1.
+		fc.pods = nil
+		if err := r.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("tick 2: %v", err)
+		}
+		if fc.lws["inference/glm53-native-tp2"][0] != 1 {
+			t.Fatal("expected GLM scaled back to 1 once exclusive Job pod terminated")
+		}
+	})
+
+	// Subtest 2: Pending unassigned Kueue v0.21.2 residual Job pod (NO queue-name,
+	// NO nodeSelector) MUST block opening spark-exclusive during VerifyingRelease.
+	t.Run("pending residual job pod blocks opening spark-exclusive", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.DryRun = false
+		r, fc, fm, _, _, clk, _ := newTestReconciler(cfg)
+		ctx := context.Background()
+
+		one := int32(1)
+		exp := clk.Now().Add(time.Hour)
+		fc.deployments["inference/glimmer15-mia"] = [2]int32{0, 0}
+		fc.lws["inference/glm53-native-tp2"] = [2]int32{0, 0}
+		fm.availBytes[types.TargetSpark1] = 100 << 30
+		fm.availBytes[types.TargetSpark2] = 100 << 30
+		fc.pods = []PodSummary{jobResidualPod}
+
+		fc.putReservation(&types.ComputeReservation{
+			Metadata: types.ObjectMeta{
+				Name:              "kueue-v021-residual",
+				Namespace:         "compute",
+				CreationTimestamp: clk.Now(),
+				Finalizers:        []string{types.FinalizerName},
+			},
+			Spec: types.ComputeReservationSpec{
+				Mode:    types.ModeGLMOff,
+				Targets: []string{types.TargetSpark1, types.TargetSpark2},
+				TTL:     "1h",
+				Reason:  "residual job pod check",
+			},
+			Status: types.ComputeReservationStatus{
+				Phase:         types.PhaseVerifyingRelease,
+				ExpiresAt:     &exp,
+				SavedReplicas: &types.SavedReplicas{Glimmer: &one, GLM: &one},
+				Conditions: []types.Condition{
+					{Type: types.ConditionReleased, Status: types.ConditionFalse, LastTransitionTime: clk.Now(), Reason: "VerifyingRelease", Message: "waiting"},
+				},
+			},
+		})
+
+		if err := r.ReconcileOnce(ctx); err != nil {
+			t.Fatalf("tick 1: %v", err)
+		}
+		if fc.queues["spark-exclusive"] != StopPolicyHold {
+			t.Fatalf("MUST NOT open spark-exclusive while Pending Kueue v0.21.2 residual Job pod exists, got %q", fc.queues["spark-exclusive"])
+		}
+		if fc.getReservation("kueue-v021-residual").Status.Phase != types.PhaseVerifyingRelease {
+			t.Fatal("reservation must remain in VerifyingRelease")
+		}
+	})
+}
+
+// Regression test for Astra Blocker: during PhaseActive, if Flux drift reverts
+// spark-residual back to None and a residual pod starts (or is Pending ungated /
+// non-Kueue-gated), reconcileActive MUST re-patch spark-residual to HoldAndDrain
+// and hold spark-exclusive until zero active/pending residual pods remain
+// before re-opening spark-exclusive, without being deadlocked by Kueue
+// admission-gated pods or legitimate running spark-exclusive pods.
+func TestActiveFluxDriftWithResidualPodHoldsExclusiveUntilDrained(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DryRun = false
+	r, fc, _, _, fh, clk, _ := newTestReconciler(cfg)
+	ctx := context.Background()
+
+	exp := clk.Now().Add(time.Hour)
+	// Simulate Flux hourly reconcile reverting both ClusterQueues during Active,
+	// and a residual pod sneaking onto spark-1 during the drift window alongside
+	// a legitimate running spark-exclusive pod on spark-2.
+	fc.queues["spark-residual"] = StopPolicyNone
+	fc.queues["spark-exclusive"] = StopPolicyHold
+	fc.pods = []PodSummary{
+		{
+			Namespace: "compute",
+			Name:      "drifted-residual-0",
+			NodeName:  types.NodeSpark1,
+			Phase:     "Running",
+			Labels: map[string]string{
+				KueueLocalQueueNameLabel:   "spark",
+				KueueClusterQueueNameLabel: "spark-residual",
+			},
+		},
+		{
+			Namespace: "compute",
+			Name:      "legit-exclusive-0",
+			NodeName:  types.NodeSpark2,
+			Phase:     "Running",
+			Labels: map[string]string{
+				KueueLocalQueueNameLabel:   "spark-exclusive",
+				KueueClusterQueueNameLabel: "spark-exclusive",
+			},
+		},
+	}
+
+	fc.putReservation(&types.ComputeReservation{
+		Metadata: types.ObjectMeta{
+			Name:              "active-drift-residual",
+			Namespace:         "compute",
+			CreationTimestamp: clk.Now(),
+			Finalizers:        []string{types.FinalizerName},
+		},
+		Spec: types.ComputeReservationSpec{
+			Mode:    types.ModeGLMOff,
+			Targets: []string{types.TargetSpark1, types.TargetSpark2},
+			TTL:     "2h",
+			Reason:  "drift with residual pod test",
+		},
+		Status: types.ComputeReservationStatus{
+			Phase:     types.PhaseActive,
+			ExpiresAt: &exp,
+		},
+	})
+
+	// Tick 1: Re-patches spark-residual=HoldAndDrain, MUST keep spark-exclusive=Hold!
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+	if fc.queues["spark-residual"] != StopPolicyHoldAndDrain {
+		t.Fatalf("expected spark-residual=HoldAndDrain, got %q", fc.queues["spark-residual"])
+	}
+	if fc.queues["spark-exclusive"] != StopPolicyHold {
+		t.Fatalf("MUST NOT re-open spark-exclusive while residual pod runs on spark-1, got %q", fc.queues["spark-exclusive"])
+	}
+	if fh.GetState(types.ModelGLM).Mode != handoff.ModeRefuse {
+		t.Fatal("gateway notice must remain Refuse while holding spark-exclusive")
+	}
+
+	// Tick 2: Even when spark-residual is already HoldAndDrain on subsequent ticks,
+	// a Pending residual pod with a NON-Kueue scheduling gate (already admitted by
+	// Kueue, custom gate could lift any time) MUST still keep spark-exclusive Held!
+	fc.pods = []PodSummary{
+		{
+			Namespace:          "compute",
+			Name:               "custom-gated-residual",
+			NodeName:           "",
+			Phase:              "Pending",
+			HasSchedulingGates: true,
+			SchedulingGates:    []string{"custom.io/wait-for-cache"},
+			Labels: map[string]string{
+				KueueQueueNameLabel: "spark",
+			},
+		},
+		{
+			Namespace: "compute",
+			Name:      "legit-exclusive-0",
+			NodeName:  types.NodeSpark2,
+			Phase:     "Running",
+			Labels: map[string]string{
+				KueueLocalQueueNameLabel:   "spark-exclusive",
+				KueueClusterQueueNameLabel: "spark-exclusive",
+			},
+		},
+	}
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("tick 2: %v", err)
+	}
+	if fc.queues["spark-exclusive"] != StopPolicyHold {
+		t.Fatalf("MUST keep spark-exclusive=Hold for non-Kueue-gated Pending residual pod, got %q", fc.queues["spark-exclusive"])
+	}
+
+	// Tick 3: If spark-exclusive had remained None while spark-residual drifted
+	// and a residual pod appeared, reconcileActive actively holds spark-exclusive.
+	fc.queues["spark-exclusive"] = StopPolicyNone
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("tick 3: %v", err)
+	}
+	if fc.queues["spark-exclusive"] != StopPolicyHold {
+		t.Fatalf("expected spark-exclusive held to prevent double-booking, got %q", fc.queues["spark-exclusive"])
+	}
+
+	// Tick 4: Residual pod drains; only a Kueue admission-gated Pending residual pod
+	// (held by HoldAndDrain) + the legitimate running spark-exclusive pod remain ->
+	// spark-exclusive cleanly re-opens to None without deadlock!
+	fc.pods = []PodSummary{
+		{
+			Namespace:          "compute",
+			Name:               "kueue-gated-residual",
+			NodeName:           "",
+			Phase:              "Pending",
+			HasSchedulingGates: true,
+			SchedulingGates:    []string{KueueAdmissionGateName},
+			Labels: map[string]string{
+				KueueQueueNameLabel: "spark",
+			},
+		},
+		{
+			Namespace: "compute",
+			Name:      "legit-exclusive-0",
+			NodeName:  types.NodeSpark2,
+			Phase:     "Running",
+			Labels: map[string]string{
+				KueueLocalQueueNameLabel:   "spark-exclusive",
+				KueueClusterQueueNameLabel: "spark-exclusive",
+			},
+		},
+	}
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("tick 4: %v", err)
+	}
+	if fc.queues["spark-exclusive"] != StopPolicyNone {
+		t.Fatalf("expected spark-exclusive re-opened to None once active residual drained, got %q", fc.queues["spark-exclusive"])
+	}
+}
+
+// Regression test for Astra High #2: even during partial teardown recovery after
+// a controller restart (when Glimmer is already at 0), Draining MUST verify
+// spark-memguard freshness on all target Sparks BEFORE scaling GLM down.
+func TestPartialTeardownRecoveryChecksMemguardBeforeScalingGLM(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DryRun = false
+	r, fc, fm, _, _, clk, _ := newTestReconciler(cfg)
+	ctx := context.Background()
+
+	one := int32(1)
+	exp := clk.Now().Add(time.Hour)
+	// Glimmer already scaled down to 0 before controller restart; GLM still at 1.
+	fc.deployments["inference/glimmer15-mia"] = [2]int32{0, 0}
+	fc.lws["inference/glm53-native-tp2"] = [2]int32{1, 1}
+	fm.availErr[types.TargetSpark2] = errors.New("spark-memguard on spark-2 is stale (42s old)")
+
+	fc.putReservation(&types.ComputeReservation{
+		Metadata: types.ObjectMeta{
+			Name:              "partial-teardown-memguard",
+			Namespace:         "compute",
+			CreationTimestamp: clk.Now(),
+			Finalizers:        []string{types.FinalizerName},
+		},
+		Spec: types.ComputeReservationSpec{
+			Mode:         types.ModeGLMOff,
+			Targets:      []string{types.TargetSpark1, types.TargetSpark2},
+			TTL:          "1h",
+			DrainTimeout: "30s",
+			Reason:       "partial teardown memguard check",
+		},
+		Status: types.ComputeReservationStatus{
+			Phase:         types.PhaseDraining,
+			ExpiresAt:     &exp,
+			SavedReplicas: &types.SavedReplicas{Glimmer: &one, GLM: &one},
+			Conditions: []types.Condition{
+				{Type: types.ConditionDrained, Status: types.ConditionFalse, LastTransitionTime: clk.Now(), Reason: "Draining", Message: "draining"},
+			},
+		},
+	})
+
+	// Tick 1: Memguard stale -> MUST NOT scale GLM down to 0!
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+	if fc.lws["inference/glm53-native-tp2"][0] != 1 {
+		t.Fatal("GLM MUST NOT scale to 0 when spark-memguard is stale during partial teardown recovery")
+	}
+	cr := fc.getReservation("partial-teardown-memguard")
+	if cr.Status.Phase != types.PhaseDraining {
+		t.Fatalf("phase = %q, want Draining", cr.Status.Phase)
+	}
+	if cond := cr.Status.FindCondition(types.ConditionDrained); cond == nil || cond.Reason != "MemguardUnavailable" {
+		t.Fatalf("expected MemguardUnavailable condition, got %+v", cond)
+	}
+
+	// Tick 2: Past drainTimeout while memguard stays stale -> because Glimmer was
+	// already scaled down, MUST route through Restoring to recover Glimmer!
+	clk.Advance(35 * time.Second)
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("tick 2 (timeout -> restoring): %v", err)
+	}
+	cr = fc.getReservation("partial-teardown-memguard")
+	if cr.Status.Phase != types.PhaseRestoring {
+		t.Fatalf("phase after timeout = %q, want Restoring", cr.Status.Phase)
+	}
+	if fc.lws["inference/glm53-native-tp2"][0] != 1 {
+		t.Fatal("GLM must have stayed at 1 throughout")
+	}
+	if fc.deployments["inference/glimmer15-mia"][0] != 1 {
+		t.Fatal("expected Glimmer scaled back up to 1 via Restoring")
+	}
+}
+
+// Regression test for Astra High #3: VerifyingRelease MUST enforce
+// releaseTimeout BEFORE calling ListPods / memguard APIs so continuous API
+// errors cannot trap both models at 0 past 5 minutes.
+func TestVerifyingReleaseEnforcesTimeoutBeforeListPodsErrors(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DryRun = false
+	cfg.ReleaseTimeout = 5 * time.Minute
+	r, fc, _, _, _, clk, _ := newTestReconciler(cfg)
+	ctx := context.Background()
+
+	one := int32(1)
+	exp := clk.Now().Add(8 * time.Hour)
+	fc.deployments["inference/glimmer15-mia"] = [2]int32{0, 0}
+	fc.lws["inference/glm53-native-tp2"] = [2]int32{0, 0}
+	fc.listPodsErrFn = func(_ []string) error {
+		return errors.New("apiserver 503: pod list temporarily unavailable")
+	}
+
+	fc.putReservation(&types.ComputeReservation{
+		Metadata: types.ObjectMeta{
+			Name:              "listpods-timeout",
+			Namespace:         "compute",
+			CreationTimestamp: clk.Now(),
+			Finalizers:        []string{types.FinalizerName},
+		},
+		Spec: types.ComputeReservationSpec{
+			Mode:    types.ModeGLMOff,
+			Targets: []string{types.TargetSpark1, types.TargetSpark2},
+			TTL:     "8h",
+			Reason:  "continuous ListPods error past releaseTimeout",
+		},
+		Status: types.ComputeReservationStatus{
+			Phase:         types.PhaseVerifyingRelease,
+			ExpiresAt:     &exp,
+			SavedReplicas: &types.SavedReplicas{Glimmer: &one, GLM: &one},
+			Conditions: []types.Condition{
+				{Type: types.ConditionReleased, Status: types.ConditionFalse, LastTransitionTime: clk.Now(), Reason: "VerifyingRelease", Message: "waiting"},
+			},
+		},
+	})
+
+	// Before releaseTimeout: ListPods error surfaces and reservation stays VerifyingRelease.
+	clk.Advance(4 * time.Minute)
+	if err := r.ReconcileOnce(ctx); err == nil {
+		t.Fatal("expected ListPods error before releaseTimeout")
+	}
+	if fc.getReservation("listpods-timeout").Status.Phase != types.PhaseVerifyingRelease {
+		t.Fatal("expected VerifyingRelease before releaseTimeout")
+	}
+
+	// Past releaseTimeout with continuous ListPods errors: MUST transition cleanly
+	// to Restoring BEFORE returning on ListPods error!
+	clk.Advance(2 * time.Minute)
+	_ = r.ReconcileOnce(ctx)
+	cr := fc.getReservation("listpods-timeout")
+	if cr.Status.Phase != types.PhaseRestoring {
+		t.Fatalf("phase past releaseTimeout = %q, want Restoring even while ListPods errors persist", cr.Status.Phase)
+	}
+	if cond := cr.Status.FindCondition(types.ConditionReleased); cond == nil || cond.Reason != "ReleaseTimeout" {
+		t.Fatalf("expected Released Reason=ReleaseTimeout, got %+v", cond)
+	}
+
+	// Once ListPods recovers, Restoring scales GLM and Glimmer back up and finishes Failed.
+	fc.listPodsErrFn = nil
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("restore tick 1: %v", err)
+	}
+	if fc.lws["inference/glm53-native-tp2"][0] != 1 {
+		t.Fatal("expected GLM scaled back to 1")
+	}
+	fc.lws["inference/glm53-native-tp2"] = [2]int32{1, 1}
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("restore tick 2: %v", err)
+	}
+	fc.deployments["inference/glimmer15-mia"] = [2]int32{1, 1}
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("restore tick 3: %v", err)
+	}
+	cr = fc.getReservation("listpods-timeout")
+	if cr.Status.Phase != types.PhaseFailed || cr.HasFinalizer(types.FinalizerName) {
+		t.Fatalf("expected Failed without finalizer, got phase=%q finalizers=%v", cr.Status.Phase, cr.Metadata.Finalizers)
+	}
+}
+
+// Regression test for Astra High #4 + Opus Low #4: nil savedReplicas MUST NEVER
+// default to 1 (e.g. Glimmer initially at 0 + early cancel before replica
+// capture must restore 0 workloads and claim 0 smoke probes).
+func TestNilSavedReplicasRestoresNothingOnEarlyCancel(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DryRun = false
+	r, fc, _, fp, fh, clk, _ := newTestReconciler(cfg)
+	ctx := context.Background()
+
+	// Glimmer is intentionally disabled (0/0) before the reservation is created.
+	fc.deployments["inference/glimmer15-mia"] = [2]int32{0, 0}
+
+	fc.putReservation(&types.ComputeReservation{
+		Metadata: types.ObjectMeta{
+			Name:              "early-cancel-nil-saved",
+			Namespace:         "compute",
+			CreationTimestamp: clk.Now(),
+		},
+		Spec: types.ComputeReservationSpec{
+			Mode:    types.ModeGlimmerOff,
+			Targets: []string{types.TargetSpark2},
+			TTL:     "30m",
+			Reason:  "canceled before savedReplicas captured",
+		},
+	})
+
+	// Tick 1: Admits Pending -> Draining (SavedReplicas is still nil!).
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+	cr := fc.getReservation("early-cancel-nil-saved")
+	if cr.Status.Phase != types.PhaseDraining || cr.Status.SavedReplicas != nil {
+		t.Fatalf("expected Draining with nil SavedReplicas, got phase=%q saved=%+v", cr.Status.Phase, cr.Status.SavedReplicas)
+	}
+
+	// User cancels immediately before reconcileDraining runs replica capture.
+	cr.Spec.Canceled = true
+	fc.putReservation(cr)
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("tick 2 (early cancel): %v", err)
+	}
+
+	if fc.scaleDeployOps != 0 {
+		t.Fatalf("MUST NOT scale previously disabled Glimmer up on nil savedReplicas, scaleDeployOps=%d", fc.scaleDeployOps)
+	}
+	if fc.deployments["inference/glimmer15-mia"][0] != 0 {
+		t.Fatalf("Glimmer desired replicas = %d, want 0", fc.deployments["inference/glimmer15-mia"][0])
+	}
+	if len(fp.calls) != 0 {
+		t.Fatalf("expected 0 smoke probes on nil savedReplicas, got %v", fp.calls)
+	}
+	cr = fc.getReservation("early-cancel-nil-saved")
+	if cr.Status.Phase != types.PhaseCompleted || cr.HasFinalizer(types.FinalizerName) {
+		t.Fatalf("expected Completed without finalizer, got phase=%q finalizers=%v", cr.Status.Phase, cr.Metadata.Finalizers)
+	}
+	cond := cr.Status.FindCondition(types.ConditionRestored)
+	if cond == nil || cond.Status != types.ConditionTrue || strings.Contains(cond.Message, "verified via real-token smoke test") {
+		t.Fatalf("unexpected Restored condition: %+v", cond)
+	}
+	if fh.GetState(types.ModelGlimmer).Mode != handoff.ModePassThrough {
+		t.Fatal("expected Glimmer handoff restored to PassThrough")
+	}
+}
+
+// Regression test for Opus Medium #3: at glimmer-off expiry (now >= expiresAt),
+// where spark-residual is NOT HoldAndDrain, delete ONLY pods explicitly labeled
+// with compute.home.kelch.io/reservation == res.Name (never unrelated residual
+// pods!) so a glimmer-off lease can never outlive its TTL.
+func TestGlimmerOffExpiryEvictsOnlyReservationOwnedPods(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DryRun = false
+	r, fc, _, fp, fh, clk, _ := newTestReconciler(cfg)
+	ctx := context.Background()
+
+	one := int32(1)
+	exp := clk.Now().Add(-time.Minute)
+	fc.deployments["inference/glimmer15-mia"] = [2]int32{0, 0}
+
+	// Both a Kueue-submitted and a bare borrower pod carry this reservation label,
+	// alongside an unrelated spark-residual pod and a pod for a different reservation.
+	fc.pods = []PodSummary{
+		{
+			Namespace: "compute",
+			Name:      "glimmer-borrower-kueue",
+			NodeName:  types.NodeSpark2,
+			Phase:     "Running",
+			Labels: map[string]string{
+				ReservationLabelKey:        "glimmer-ttl-expiry",
+				KueueLocalQueueNameLabel:   "spark",
+				KueueClusterQueueNameLabel: "spark-residual",
+			},
+		},
+		{
+			Namespace: "compute",
+			Name:      "glimmer-borrower-bare",
+			NodeName:  types.NodeSpark2,
+			Phase:     "Running",
+			Labels: map[string]string{
+				ReservationLabelKey: "glimmer-ttl-expiry",
+			},
+		},
+		{
+			Namespace: "build-jobs",
+			Name:      "unrelated-residual-0",
+			NodeName:  types.NodeSpark2,
+			Phase:     "Running",
+			Labels: map[string]string{
+				KueueLocalQueueNameLabel:   "spark",
+				KueueClusterQueueNameLabel: "spark-residual",
+			},
+		},
+		{
+			Namespace: "compute",
+			Name:      "other-reservation-pod",
+			NodeName:  types.NodeSpark2,
+			Phase:     "Running",
+			Labels: map[string]string{
+				ReservationLabelKey: "some-other-reservation",
+			},
+		},
+	}
+
+	fc.putReservation(&types.ComputeReservation{
+		Metadata: types.ObjectMeta{
+			Name:              "glimmer-ttl-expiry",
+			Namespace:         "compute",
+			CreationTimestamp: clk.Now().Add(-time.Hour),
+			Finalizers:        []string{types.FinalizerName},
+		},
+		Spec: types.ComputeReservationSpec{
+			Mode:    types.ModeGlimmerOff,
+			Targets: []string{types.TargetSpark2},
+			TTL:     "30m",
+			Reason:  "glimmer-off expiry eviction test",
+		},
+		Status: types.ComputeReservationStatus{
+			Phase:         types.PhaseActive,
+			ExpiresAt:     &exp,
+			SavedReplicas: &types.SavedReplicas{Glimmer: &one},
+		},
+	})
+
+	// Tick 1 (at expiry): enters Restoring, deletes ONLY the two explicitly
+	// reservation-owned pods, NEVER touches unrelated residual or other-res pods!
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+	if !slices.Contains(fc.deletedPods, "compute/glimmer-borrower-kueue") ||
+		!slices.Contains(fc.deletedPods, "compute/glimmer-borrower-bare") {
+		t.Fatalf("expected both explicitly reservation-owned pods deleted, got %v", fc.deletedPods)
+	}
+	if slices.Contains(fc.deletedPods, "build-jobs/unrelated-residual-0") ||
+		slices.Contains(fc.deletedPods, "compute/other-reservation-pod") {
+		t.Fatalf("MUST NEVER delete unrelated residual or other-reservation pods, got %v", fc.deletedPods)
+	}
+	if fc.queues["spark-residual"] != StopPolicyNone {
+		t.Fatalf("glimmer-off on spark-2 must not alter spark-residual stopPolicy, got %q", fc.queues["spark-residual"])
+	}
+
+	// Tick 2: reservation-owned pods gone -> scales Glimmer back to 1 (unrelated pods still running!).
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("tick 2: %v", err)
+	}
+	if fc.deployments["inference/glimmer15-mia"][0] != 1 {
+		t.Fatal("expected Glimmer scaled back to 1")
+	}
+
+	// Tick 3: Glimmer Ready -> smoke test passes -> Expired, finalizer removed, PassThrough.
+	fc.deployments["inference/glimmer15-mia"] = [2]int32{1, 1}
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("tick 3: %v", err)
+	}
+	cr := fc.getReservation("glimmer-ttl-expiry")
+	if cr.Status.Phase != types.PhaseExpired || cr.HasFinalizer(types.FinalizerName) {
+		t.Fatalf("expected Expired without finalizer, got phase=%q finalizers=%v", cr.Status.Phase, cr.Metadata.Finalizers)
+	}
+	if !slices.Contains(fp.calls, types.ModelGlimmer) {
+		t.Fatalf("expected Glimmer smoke test executed, calls=%v", fp.calls)
+	}
+	if fh.GetState(types.ModelGlimmer).Mode != handoff.ModePassThrough {
+		t.Fatal("expected Glimmer restored to PassThrough")
 	}
 }

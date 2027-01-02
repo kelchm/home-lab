@@ -225,6 +225,7 @@ EOF
         .spec.template.spec.securityContext.seccompProfile.type == "RuntimeDefault" and
         ([.spec.template.spec.containers[0].args[] | select(. == "--dry-run=true")] | length) == 1 and
         ([.spec.template.spec.containers[0].args[] | select(contains("allow-glm-shrink"))] | length) == 0 and
+        ([.spec.template.spec.containers[0].env[] | select(.name == "GOMEMLIMIT" and .value == "384MiB")] | length) == 1 and
         .spec.template.spec.containers[0].securityContext.runAsNonRoot == true and
         .spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem == true and
         .spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation == false and
@@ -232,7 +233,7 @@ EOF
         .spec.template.spec.containers[0].securityContext.seccompProfile.type == "RuntimeDefault" and
         .spec.template.spec.containers[0].resources.requests.cpu == "50m" and
         .spec.template.spec.containers[0].resources.requests.memory == "64Mi" and
-        .spec.template.spec.containers[0].resources.limits.memory == "256Mi" and
+        .spec.template.spec.containers[0].resources.limits.memory == "512Mi" and
         (.spec.template.spec.containers[0].resources.limits | has("cpu") | not)
     ' "${tmpdir}/rendered.yaml" > /dev/null
 
