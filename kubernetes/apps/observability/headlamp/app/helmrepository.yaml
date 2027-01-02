@@ -1,0 +1,10 @@
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: headlamp
+spec:
+  # Suspended alongside ../ks.yaml while Headlamp is staged; remove when activating.
+  suspend: true
+  interval: 15m
+  url: https://kubernetes-sigs.github.io/headlamp/

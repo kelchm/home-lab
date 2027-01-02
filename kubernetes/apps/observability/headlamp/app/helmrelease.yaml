@@ -1,0 +1,80 @@
+---
+# Headlamp Kubernetes web UI — staged suspended in ../ks.yaml until OIDC or
+# bearer-token authentication is finalized. Uses the official multi-arch
+# (amd64/arm64) upstream chart and container image (`ghcr.io/headlamp-k8s/headlamp`).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: headlamp
+spec:
+  chart:
+    spec:
+      chart: headlamp
+      version: 0.47.0
+      sourceRef:
+        kind: HelmRepository
+        name: headlamp
+  interval: 1h
+  values:
+    replicaCount: 1
+
+    podAnnotations:
+      resource.opentelemetry.io/service.name: headlamp
+
+    config:
+      inCluster: true
+      inClusterContextName: k8s-prod
+      # Never authenticate browser sessions using the pod's ServiceAccount.
+      unsafeUseServiceAccountToken: false
+      # Keep UI read-oriented by disabling in-browser Helm mutations and
+      # Kubernetes Service proxying.
+      enableHelm: false
+      enableServiceProxy: false
+      # Do not emit an empty Secret named "oidc" while OIDC is unconfigured.
+      oidc:
+        secret:
+          create: false
+
+    # Explicitly disable the chart's default cluster-admin ClusterRoleBinding.
+    # Operators authenticate to kube-apiserver with their own bearer token or
+    # OIDC identity, so the pod ServiceAccount requires no cluster-wide RBAC.
+    clusterRoleBinding:
+      create: false
+
+    podSecurityContext:
+      runAsNonRoot: true
+      runAsUser: 100
+      runAsGroup: 101
+      fsGroup: 101
+      seccompProfile:
+        type: RuntimeDefault
+
+    securityContext:
+      allowPrivilegeEscalation: false
+      privileged: false
+      readOnlyRootFilesystem: true
+      runAsNonRoot: true
+      runAsUser: 100
+      runAsGroup: 101
+      capabilities:
+        drop:
+          - ALL
+      seccompProfile:
+        type: RuntimeDefault
+
+    service:
+      type: ClusterIP
+      port: 80
+
+    ingress:
+      enabled: false
+
+    httpRoute:
+      enabled: false
+
+    resources:
+      requests:
+        cpu: 25m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
