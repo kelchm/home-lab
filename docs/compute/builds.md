@@ -8,34 +8,34 @@ Today's [`spark-builder`](../../kubernetes/apps/build/spark-builder/app/stateful
 
 - **Invisible 24 GiB build bursts collide with Ritornel Atlas:** Because `kube-scheduler` and Kueue see only `64Mi` booked on `spark-1`, a `28Gi` Ritornel Atlas run can schedule onto `k8s-prod-spark-1` at the same time as an `18Gi` Talos kernel build or a `23.1Gi` Zig/CUDA link ([`sparks/README.md`](../../sparks/README.md#limits)). Together with GLM's `~78Gi` unified-memory footprint, combined demand hits `~124–129Gi` against `~123Gi` usable RAM, forcing MemGuard evictions or kernel OOM kills.
 - **Persistent booking would starve Atlas while idle:** Simply raising `spark-builder-0` to an honest `24Gi` request while leaving `replicas: 1` permanently on would block `28Gi` Ritornel Atlas jobs on `spark-1` even during the vast majority of the day when nothing is building.
-- **Coupled privilege boundary and footprint mismatch:** Putting `privileged: true` Nix (`~2Gi` peak for a NixOS system build) inside the same pod as rootless BuildKit (`18–23.1Gi` peak) forces the whole `build` namespace to `pod-security.kubernetes.io/enforce: privileged`, leaves a privileged container resident 24/7, and couples tiny Nix builds to heavy BuildKit capacity.
+- **Coupled privilege boundary and footprint mismatch:** Putting `privileged: true` Nix (`~2Gi` peak for a NixOS system build) inside the same pod as rootless BuildKit (`18–23.1Gi` peak) leaves a privileged container resident 24/7 and couples tiny Nix builds to heavy BuildKit capacity, while running BuildKit directly in `compute` would require weakening `compute`'s `pod-security.kubernetes.io/enforce: baseline` boundary.
 
 ## Unified Budget Against the `28Gi` `spark-residual` Kueue Pool
 
-After the batched GLM-5.3-Flash restart applies honest `requests.memory: 84Gi` (Burstable, no `limits.memory`) and lowers `MEMGUARD_OOM_SCORE_ADJ` to `400` ([`glm53-native-tp2.yaml`](../../sparks/inference/k8s/glm53-native-tp2.yaml), [sharing evaluation](../evaluations/spark-workload-sharing.md)), `k8s-prod-spark-1` exposes a `28Gi` `spark-residual` Kueue pool for secondary non-GLM work. Both build templates submit to `kueue.x-k8s.io/queue-name: spark` with `priorityClassName: compute-interactive`, honest Burstable memory bookings, and **no `limits.cpu`** so kubelet never assigns `Guaranteed` QoS (`oom_score_adj: -997`, which would outrank GLM at `+400`):
+After the batched GLM-5.3-Flash restart applies honest `requests.memory: 84Gi` (Burstable, no `limits.memory`) and lowers `MEMGUARD_OOM_SCORE_ADJ` to `400` ([`glm53-native-tp2.yaml`](../../sparks/inference/k8s/glm53-native-tp2.yaml), [sharing evaluation](../evaluations/spark-workload-sharing.md)), sibling PR [#2195](https://github.com/kelchm/home-lab/pull/2195) creates the dedicated `build-jobs` namespace (`pod-security.kubernetes.io/enforce: privileged`, `kueue.x-k8s.io/managed: "true"`, `LocalQueue/spark` targeting `ClusterQueue/spark-residual`) so `compute` stays strictly `baseline` PSA and legacy `build/spark-builder-0` stays outside Kueue. PR `#2195` also parks `spark-2` quota in `spark-residual` at `0` until Phase 3 Glimmer `0↔1`, guaranteeing strict `spark-1` serialization between Ritornel Atlas and BuildKit against `k8s-prod-spark-1`'s `28Gi` residual pool. Both build templates submit to `build-jobs/LocalQueue/spark` (`kueue.x-k8s.io/queue-name: spark`) with `priorityClassName: compute-interactive`, honest Burstable memory bookings, and **no `limits.cpu`** so kubelet never assigns `Guaranteed` QoS (`oom_score_adj: -997`, which would outrank GLM at `+400`):
 
 | Workload | Namespace | CPU Req | Memory Req / Lim | QoS (`oom_score_adj` on ~124.8 GiB Spark) | Idle Footprint |
 |---|---|---|---|---|---|
-| Queued BuildKit (`buildkit-job` / `spark-buildkit-session`) | `compute` | `8` | `24Gi` / `24Gi` | Burstable (`~808`, strictly above GLM `400`) | `0Gi` |
-| Separated `spark-nix` (`spark-nix-session`) | `build` | `2` | `4Gi` / `4Gi` | Burstable (`~968`, strictly above GLM `400`) | `0Gi` |
+| Queued BuildKit (`buildkit-job` / `spark-buildkit-session`) | `build-jobs` | `8` | `24Gi` / `24Gi` | Burstable (`~808`, strictly above GLM `400`) | `0Gi` |
+| Separated `spark-nix` (`spark-nix-session`) | `build-jobs` | `2` | `4Gi` / `4Gi` | Burstable (`~968`, strictly above GLM `400`) | `0Gi` |
 | Ritornel Atlas (batch) | `compute` | `12–16` | `28Gi` / `28Gi` | Burstable (`~776`, strictly above GLM `400`) | `0Gi` |
 
-Against the `28Gi` `spark-residual` pool, Kueue enforces clean serialization automatically:
+Against the `28Gi` `spark-residual` pool (with `spark-2` quota parked at `0` in `#2195`), Kueue enforces clean serialization on `k8s-prod-spark-1` automatically:
 
 - **Ritornel Atlas (`28Gi`) + BuildKit (`24Gi`) = `52Gi > 28Gi`:** Never co-admitted; Kueue queues the second submission cleanly until the first releases memory.
 - **BuildKit (`24Gi`) + `spark-nix` (`4Gi`) = `28Gi <= 28Gi`:** Can run concurrently when Atlas is idle without exceeding the pool.
 - **Ritornel Atlas (`28Gi`) + `spark-nix` (`4Gi`) = `32Gi > 28Gi`:** Serialized safely instead of spilling over into GLM's headroom.
-- **Nothing building = `0Gi`:** Both BuildKit and `spark-nix` exit automatically via in-pod idle watchdogs (`IDLE_TIMEOUT_SECONDS=900`), `activeDeadlineSeconds: 7200`, and `ttlSecondsAfterFinished: 1800`.
+- **Nothing building = `0Gi`:** Both BuildKit and `spark-nix` exit automatically via in-pod pure POSIX `/proc` idle watchdogs (`IDLE_TIMEOUT_SECONDS=900`, zero `pgrep` dependency), `activeDeadlineSeconds: 7200`, and `ttlSecondsAfterFinished: 1800`.
 
 ## Artifacts and Design Guarantees
 
 | File | Purpose |
 |---|---|
-| [`sparks/build/buildkit-job-template.yaml`](../../sparks/build/buildkit-job-template.yaml) | Reusable Kueue-queued `batch/v1` `Job` running rootless `moby/buildkit:v0.35.2-rootless` via `buildctl-daemonless.sh` with the `#2174` 3-tier `buildkitd.toml` GC policy (`1440h` / `150GB`). |
-| [`sparks/build/spark-buildkit-session-template.yaml`](../../sparks/build/spark-buildkit-session-template.yaml) | Scale-to-zero interactive `buildkitd` session `Job` listening on loopback `127.0.0.1:1234` and unix socket with a 15-minute idle watchdog (`IDLE_TIMEOUT_SECONDS`) so abandoned macOS sessions flush BoltDB cleanly and release `24Gi`. |
-| [`sparks/build/spark-nix-session-template.yaml`](../../sparks/build/spark-nix-session-template.yaml) | Separated `4Gi` NixOS remote-build `Job` in `namespace: build` (`privileged: true` isolated from `compute` and rootless BuildKit) with `sshd -i` over `kubectl exec` and an idle watchdog. |
-| [`scripts/build/spark-buildkit-session.sh`](../../scripts/build/spark-buildkit-session.sh) | Shell wrapper that renders and submits the interactive BuildKit session `Job`, reports Kueue queueing, waits for `Ready`, forwards `127.0.0.1:1234`, and deletes the `Job` on exit/`SIGINT` (supports `--dry-run`, `--s3-direct`, and one-shot `-- <cmd>` mode). |
-| [`scripts/ci/test-spark-build-templates.sh`](../../scripts/ci/test-spark-build-templates.sh) | Offline CI check verifying `kubeconform -strict` (Kubernetes `1.36.0`), `compute` `LimitRange` bounds (`64Mi`–`112Gi` memory, `<= 100Gi` ephemeral-storage), Burstable QoS, image/GC parity with `spark-builder`, and `--dry-run` rendering. |
+| [`sparks/build/buildkit-job-template.yaml`](../../sparks/build/buildkit-job-template.yaml) | Reusable Kueue-queued `batch/v1` `Job` in `namespace: build-jobs` running rootless `moby/buildkit:v0.35.2-rootless` via `buildctl-daemonless.sh` against a parameterized Git context (`BUILD_CONTEXT_URL` / `BUILD_DOCKERFILE`) with the `#2174` 3-tier `buildkitd.toml` GC policy (`1440h` / `150GB`). |
+| [`sparks/build/spark-buildkit-session-template.yaml`](../../sparks/build/spark-buildkit-session-template.yaml) | Scale-to-zero interactive `buildkitd` session `Job` in `namespace: build-jobs` listening on loopback `127.0.0.1:1234` and unix socket with a 15-minute idle watchdog (`IDLE_TIMEOUT_SECONDS`) checking established TCP sessions on `127.0.0.1:1234` and exact `/proc/[0-9]*/comm` (`buildkit-runc` / `runc`) so the unix-socket readiness probe never resets the idle timer. |
+| [`sparks/build/spark-nix-session-template.yaml`](../../sparks/build/spark-nix-session-template.yaml) | Separated `4Gi` NixOS remote-build `Job` in `namespace: build-jobs` (`privileged: true` isolated in its own pod away from rootless BuildKit and `baseline`-PSA `compute`) with `sshd -i` over `kubectl exec` and a pure POSIX `/proc` + `/proc/net/tcp` idle watchdog (zero `pgrep` dependency). |
+| [`scripts/build/spark-buildkit-session.sh`](../../scripts/build/spark-buildkit-session.sh) | Shell wrapper targeting `build-jobs` by default that validates local port availability upfront, registers cleanup before `kubectl apply`, fails fast on `FailedCreate`/admission or container startup errors, forwards `127.0.0.1:<port> -> pod:1234`, and deletes the `Job` with `--cascade=background` on exit/`SIGINT` (supports `--dry-run`, `--s3-direct`, and one-shot `-- <cmd>` mode). |
+| [`scripts/ci/test-spark-build-templates.sh`](../../scripts/ci/test-spark-build-templates.sh) | Offline CI check verifying `kubeconform -strict` (Kubernetes `1.36.0`), `compute` `LimitRange` bounds (`64Mi`–`112Gi` memory, `<= 100Gi` ephemeral-storage), `namespace: build-jobs`, `--cascade=background`, non-empty `BUILD_CONTEXT_URL`, zero `pgrep` usage, Burstable QoS, image/GC parity with `spark-builder`, and `--dry-run` rendering. |
 
 Every template enforces three additional safety invariants:
 
@@ -51,7 +51,7 @@ Inspect the rendered manifest offline without touching the cluster:
 scripts/build/spark-buildkit-session.sh --dry-run
 ```
 
-Once Kueue is active and cutover is complete, configure a one-time `remote` buildx driver pointing at the forwarded loopback port:
+Once Kueue and `build-jobs` (`#2195`) are active and cutover is complete, configure a one-time `remote` buildx driver pointing at the forwarded loopback port:
 
 ```sh
 docker buildx create --name spark-ephemeral --driver remote tcp://127.0.0.1:1234
@@ -73,13 +73,11 @@ scripts/build/spark-buildkit-session.sh -- docker buildx build --builder spark-e
 
 ## Prerequisites Before Cutover
 
-Do not scale down `build/spark-builder` or submit these templates live until all three prerequisites are satisfied:
+Do not retire or suspend `build/spark-builder` or submit these templates live until all three prerequisites are satisfied:
 
 1. **Batched GLM restart complete:** `glm53-native-tp2` is running with `requests.memory: 84Gi` (no `limits.memory`), `MEMGUARD_OOM_SCORE_ADJ: "400"`, and Spark-only Talos `OOMConfig` disabled (`triggerExpression: "false"`).
-2. **Kueue unsuspended (`#2130`):** The `spark-residual` `ClusterQueue` (`28Gi` on `k8s-prod-spark-1`) is active, with a `LocalQueue` named `spark` in `compute` (for BuildKit) and a `LocalQueue` named `spark` in `build` (for separated `spark-nix`).
-3. **PSA and `compute-pod-guardrails` alignment:** [`kubernetes/apps/compute/namespace.yaml`](../../kubernetes/apps/compute/namespace.yaml) currently enforces `pod-security.kubernetes.io/enforce: baseline`, which rejects `hostPath` volumes and `Unconfined` seccomp/AppArmor profiles, and [`validating-admission-policies.yaml`](../../kubernetes/apps/compute/guardrails/app/validating-admission-policies.yaml) (`compute-pod-guardrails` Rules 5b/5c, currently in `[Warn, Audit]` soak) only allowlists `build/spark-builder`. Before live cutover, choose one of two clean paths:
-   - **Path A (keep `compute` strictly `baseline`):** Replace the `hostPath` cache volume on BuildKit with a static `local` `PersistentVolume`/`PVC` bound to `/var/mnt/spark-data/buildkit` plus a node-installed `Localhost` seccomp profile for `rootlesskit`, keeping privileged `spark-nix` in `build` with an allowlist update in `compute-pod-guardrails` before promoting VAPs to `Deny`.
-   - **Path B (zero-PV immediate cutover):** Pass `--namespace build` to `spark-buildkit-session.sh` (which already carries `pod-security.kubernetes.io/enforce: privileged` in [`kubernetes/apps/build/namespace.yaml`](../../kubernetes/apps/build/namespace.yaml)) while still queueing both separated BuildKit (`24Gi`) and `spark-nix` (`4Gi`) pods through `build/LocalQueue/spark` into the same `28Gi` `spark-residual` `ClusterQueue`, and update `compute-pod-guardrails` to allowlist `build/spark-buildkit` and `build/spark-nix` alongside `build/spark-builder`.
+2. **Kueue and `build-jobs` active (`#2195`, `#2130`):** Sibling PR [#2195](https://github.com/kelchm/home-lab/pull/2195) is merged and unsuspended so the dedicated `build-jobs` namespace (`pod-security.kubernetes.io/enforce: privileged`, `kueue.x-k8s.io/managed: "true"`) and `build-jobs/LocalQueue/spark` exist and route into `ClusterQueue/spark-residual` (`28Gi` on `k8s-prod-spark-1`, with `spark-2` quota parked at `0` until Phase 3 Glimmer `0↔1`), keeping `compute` strictly `baseline` PSA and keeping legacy `build/spark-builder-0` outside Kueue.
+3. **`compute-pod-guardrails` VAP allowlist updated for `build-jobs` before `Deny`:** [`validating-admission-policies.yaml`](../../kubernetes/apps/compute/guardrails/app/validating-admission-policies.yaml) (`compute-pod-guardrails` Rules 5b and 5c, currently in `[Warn, Audit]` soak) only exempts `build/spark-builder` for `privileged: true` containers and `hostPath` volumes (plus `inference`/`media` for `hostPath`). Update the `compute-pod-guardrails` allowlist to explicitly permit `build-jobs` (`spark-buildkit` `hostPath` cache and `spark-nix` `privileged: true` + `hostPath` store) before promoting the VAP binding from `[Warn, Audit]` to `Deny`.
 
 ## Step-by-Step Cutover From `spark-builder-0`
 
@@ -87,25 +85,24 @@ Perform cutover only when no `docker buildx` or `nixos-rebuild` job is running o
 
 1. Verify offline template validation passes on the current revision: `scripts/ci/test-spark-build-templates.sh`.
 2. Confirm all three prerequisites above are live and verify no active `buildkit` or `nix` child processes are running inside `build/spark-builder-0`.
-3. Scale the legacy StatefulSet to zero and wait for full pod termination so BoltDB and the Nix SQLite DB have zero open writers:
+3. Suspend or scale `spark-builder` to zero **via Git** (do not rely on a standalone `kubectl scale`, which Flux reconciles back to `replicas: 1` from [`kubernetes/apps/build/spark-builder/ks.yaml`](../../kubernetes/apps/build/spark-builder/ks.yaml)). Commit either `spec.replicas: 0` in [`kubernetes/apps/build/spark-builder/app/statefulset.yaml`](../../kubernetes/apps/build/spark-builder/app/statefulset.yaml) or `spec.suspend: true` in [`kubernetes/apps/build/spark-builder/ks.yaml`](../../kubernetes/apps/build/spark-builder/ks.yaml) (and if suspending `ks.yaml`, scale the suspended StatefulSet to `0` once Flux reports suspended), then wait for full pod deletion so BoltDB and the Nix SQLite DB have zero open writers:
 
 ```sh
-kubectl -n build scale statefulset spark-builder --replicas=0
+# After merging spec.replicas: 0 (or suspending ks.yaml in Git and scaling to 0):
 kubectl -n build wait --for=delete pod/spark-builder-0 --timeout=120s
 ```
 
-4. Launch a test BuildKit session with `scripts/build/spark-buildkit-session.sh` (or `--namespace build` under Path B), run a warm repeat build against `/var/mnt/spark-data/buildkit`, confirm cache hits and truthful `24Gi` booking in `kubectl describe node k8s-prod-spark-1`, then press Ctrl-C and verify the pod terminates cleanly and returns `24Gi` to Kueue.
-5. Submit [`sparks/build/spark-nix-session-template.yaml`](../../sparks/build/spark-nix-session-template.yaml), wait for `Ready`, test `kubectl -n build exec -i <pod> -- /usr/sbin/sshd -i -e -f /etc/builder/sshd_config` against a warm NixOS evaluation, and verify the pod exits cleanly after `IDLE_TIMEOUT_SECONDS`.
-6. Verify contention handling by confirming a queued `24Gi` BuildKit session waits cleanly (`spec.suspend: true`) while a `28Gi` job holds `spark-residual`, then starts immediately when the slot frees.
+4. Launch a test BuildKit session with `scripts/build/spark-buildkit-session.sh`, run a warm repeat build against `/var/mnt/spark-data/buildkit`, confirm cache hits and truthful `24Gi` booking in `kubectl describe node k8s-prod-spark-1`, then press Ctrl-C and verify the pod terminates cleanly and returns `24Gi` to Kueue.
+5. Submit [`sparks/build/spark-nix-session-template.yaml`](../../sparks/build/spark-nix-session-template.yaml), wait for `Ready`, test `kubectl -n build-jobs exec -i <pod> -- /root/.nix-profile/bin/sshd -i -e -f /etc/builder/sshd_config` against a warm NixOS evaluation, and verify the pod exits cleanly after `IDLE_TIMEOUT_SECONDS`.
+6. Verify contention handling by confirming a queued `24Gi` BuildKit session in `build-jobs` waits cleanly (`spec.suspend: true`) while a `28Gi` Ritornel Atlas job holds `spark-residual` on `k8s-prod-spark-1`, then starts immediately when the slot frees.
 7. Update `kelchm/dotfiles` (`spark` buildx remote builder and `spark-nix` SSH `ProxyCommand`) and retire `kubernetes/apps/build/spark-builder/` in a separate follow-up PR (`#2131`, `#2139`).
 
 ## Rollback
 
-Because `/var/mnt/spark-data/buildkit` and `/var/mnt/spark-data/nix` are preserved in place and `kubernetes/apps/build/spark-builder/` remains untouched during qualification, rolling back requires only stopping active session Jobs and scaling `spark-builder` back up:
+Because `/var/mnt/spark-data/buildkit` and `/var/mnt/spark-data/nix` are preserved in place and `kubernetes/apps/build/spark-builder/` remains in Git during qualification, rolling back requires only stopping active `build-jobs` session Jobs and reverting the Git change to [`kubernetes/apps/build/spark-builder/ks.yaml`](../../kubernetes/apps/build/spark-builder/ks.yaml) (or [`statefulset.yaml`](../../kubernetes/apps/build/spark-builder/app/statefulset.yaml)) so Flux reconciles `build/spark-builder-0` back to `replicas: 1`:
 
 ```sh
-kubectl -n compute delete job -l app.kubernetes.io/part-of=spark-build --ignore-not-found
-kubectl -n build delete job -l app.kubernetes.io/part-of=spark-build --ignore-not-found
-kubectl -n build scale statefulset spark-builder --replicas=1
+kubectl -n build-jobs delete job -l app.kubernetes.io/part-of=spark-build --ignore-not-found
+# Revert the Git commit that set replicas: 0 or spec.suspend: true on spark-builder, then wait:
 kubectl -n build wait --for=condition=Ready pod/spark-builder-0 --timeout=120s
 ```

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Launch a scale-to-zero Kueue-queued BuildKit session Job on k8s-prod-spark-1,
-# wait for admission and readiness, port-forward 127.0.0.1:<port> -> pod:1234
-# for docker buildx, and clean up the Job on exit/SIGINT.
+# Launch a scale-to-zero Kueue-queued BuildKit session Job on k8s-prod-spark-1
+# in the build-jobs namespace (#2195), wait for admission and readiness,
+# port-forward 127.0.0.1:<port> -> pod:1234 for docker buildx, and clean up the
+# Job on exit/SIGINT.
 #
 # Use --dry-run to render the ConfigMap + Job manifest cleanly without touching
 # any Kubernetes cluster.
@@ -10,11 +11,13 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
-readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-readonly ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
+ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+readonly ROOT_DIR
 readonly TEMPLATE_PATH="${ROOT_DIR}/sparks/build/spark-buildkit-session-template.yaml"
 
-NAMESPACE="compute"
+NAMESPACE="build-jobs"
 QUEUE_NAME="spark"
 LOCAL_PORT="1234"
 IDLE_TIMEOUT="900"
@@ -26,20 +29,22 @@ KEEP_JOB="0"
 DRY_RUN="0"
 EXEC_CMD=()
 
-JOB_CREATED="0"
+CLEANUP_JOB_NAME=""
 PF_PID=""
+PF_LOG=""
 
 function usage() {
     cat <<'EOF'
 Usage: spark-buildkit-session.sh [options] [-- command [args...]]
 
-Launch an ephemeral, Kueue-queued rootless BuildKit session Job in compute
-(24Gi Burstable memory in the spark queue), wait for Ready, and forward
-127.0.0.1:<port> to buildkitd's loopback TCP listener inside the pod.
+Launch an ephemeral, Kueue-queued rootless BuildKit session Job in build-jobs
+(24Gi Burstable memory in the spark queue; requires the #2195 build-jobs
+namespace and LocalQueue/spark), wait for Ready, and forward 127.0.0.1:<port>
+to buildkitd's loopback TCP listener inside the pod.
 
 Options:
   --name <name>              Job name (default: spark-buildkit-session-<utc>-<pid>)
-  --namespace <ns>           Target namespace (default: compute)
+  --namespace <ns>           Target namespace (default: build-jobs)
   --queue <queue>            Kueue LocalQueue name (default: spark)
   --port <port>              Local TCP port to forward to 1234 (default: 1234)
   --idle-timeout <seconds>   In-pod idle watchdog timeout in seconds (default: 900)
@@ -222,20 +227,32 @@ function cleanup() {
         wait "${PF_PID}" 2>/dev/null || true
     fi
 
-    if [[ "${JOB_CREATED}" == "1" && "${KEEP_JOB}" == "0" ]]; then
-        echo "spark-buildkit-session: releasing job ${NAMESPACE}/${SESSION_NAME}..." >&2
-        kubectl -n "${NAMESPACE}" delete job "${SESSION_NAME}" \
+    if [[ -n "${PF_LOG}" && -f "${PF_LOG}" ]]; then
+        rm -f "${PF_LOG}"
+    fi
+
+    if [[ -n "${CLEANUP_JOB_NAME}" && "${KEEP_JOB}" == "0" ]]; then
+        echo "spark-buildkit-session: releasing job ${NAMESPACE}/${CLEANUP_JOB_NAME}..." >&2
+        if ! kubectl -n "${NAMESPACE}" delete job "${CLEANUP_JOB_NAME}" \
             --ignore-not-found \
-            --propagation-policy=Background \
-            --wait=false >/dev/null 2>&1 || true
+            --cascade=background \
+            --wait=false >/dev/null; then
+            echo "spark-buildkit-session: warning: failed to delete job ${NAMESPACE}/${CLEANUP_JOB_NAME}; delete it manually with: kubectl -n ${NAMESPACE} delete job ${CLEANUP_JOB_NAME}" >&2
+        fi
     fi
 
     exit "${exit_code}"
 }
 
+function ensure_local_port_free() {
+    local port="$1"
+    if (exec 3<>"/dev/tcp/127.0.0.1/${port}" && exec 3>&- 3<&-) 2>/dev/null; then
+        die "local port 127.0.0.1:${port} is already bound; stop the existing listener or pass --port <port>"
+    fi
+}
+
 function wait_for_session_pod() {
-    local timeout_secs="$1"
-    local deadline=$(($(date +%s) + timeout_secs))
+    local deadline="$1"
     local reported_queued="0"
     local pod_name=""
 
@@ -244,6 +261,26 @@ function wait_for_session_pod() {
         failed="$(kubectl -n "${NAMESPACE}" get job "${SESSION_NAME}" -o jsonpath='{.status.failed}' 2>/dev/null || true)"
         if [[ -n "${failed}" && "${failed}" != "0" ]]; then
             die "job ${NAMESPACE}/${SESSION_NAME} failed before a Ready pod appeared; inspect with: kubectl -n ${NAMESPACE} describe job/${SESSION_NAME}"
+        fi
+
+        local failed_cond
+        failed_cond="$(kubectl -n "${NAMESPACE}" get job "${SESSION_NAME}" \
+            -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' 2>/dev/null || true)"
+        if [[ "${failed_cond}" == "True" ]]; then
+            local failed_msg
+            failed_msg="$(kubectl -n "${NAMESPACE}" get job "${SESSION_NAME}" \
+                -o jsonpath='{.status.conditions[?(@.type=="Failed")].message}' 2>/dev/null || true)"
+            die "job ${NAMESPACE}/${SESSION_NAME} failed (${failed_msg}); inspect with: kubectl -n ${NAMESPACE} describe job/${SESSION_NAME}"
+        fi
+
+        # Fail fast if PSA, ValidatingAdmissionPolicy, LimitRange, or quota
+        # rejects Pod creation instead of waiting the full --wait-timeout.
+        local failed_create
+        failed_create="$(kubectl -n "${NAMESPACE}" get events \
+            --field-selector "involvedObject.kind=Job,involvedObject.name=${SESSION_NAME},reason=FailedCreate" \
+            -o jsonpath='{.items[-1].message}' 2>/dev/null || true)"
+        if [[ -n "${failed_create}" ]]; then
+            die "pod creation for job ${NAMESPACE}/${SESSION_NAME} was rejected (FailedCreate): ${failed_create}"
         fi
 
         pod_name="$(kubectl -n "${NAMESPACE}" get pods \
@@ -266,17 +303,81 @@ function wait_for_session_pod() {
     die "timed out after ${WAIT_TIMEOUT} waiting for Kueue admission of job ${NAMESPACE}/${SESSION_NAME}"
 }
 
+function wait_for_pod_ready() {
+    local pod_name="$1"
+    local deadline="$2"
+    local reported_unschedulable="0"
+
+    while (($(date +%s) < deadline)); do
+        local ready_status
+        ready_status="$(kubectl -n "${NAMESPACE}" get pod "${pod_name}" \
+            -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
+        if [[ "${ready_status}" == "True" ]]; then
+            return 0
+        fi
+
+        local phase
+        phase="$(kubectl -n "${NAMESPACE}" get pod "${pod_name}" \
+            -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+        if [[ "${phase}" == "Failed" || "${phase}" == "Succeeded" ]]; then
+            local phase_msg
+            phase_msg="$(kubectl -n "${NAMESPACE}" get pod "${pod_name}" \
+                -o jsonpath='{.status.reason}: {.status.message}' 2>/dev/null || true)"
+            die "pod ${NAMESPACE}/${pod_name} entered terminal phase ${phase} before Ready (${phase_msg}); inspect with: kubectl -n ${NAMESPACE} describe pod/${pod_name}"
+        fi
+
+        local waiting_statuses
+        waiting_statuses="$(kubectl -n "${NAMESPACE}" get pod "${pod_name}" \
+            -o jsonpath='{range .status.initContainerStatuses[*]}{.name}{"\t"}{.state.waiting.reason}{"\t"}{.state.waiting.message}{"\n"}{end}{range .status.containerStatuses[*]}{.name}{"\t"}{.state.waiting.reason}{"\t"}{.state.waiting.message}{"\n"}{end}' 2>/dev/null || true)"
+        if [[ -n "${waiting_statuses}" ]]; then
+            local cname wreason wmsg
+            while IFS=$'\t' read -r cname wreason wmsg; do
+                case "${wreason}" in
+                    ErrImagePull|ImagePullBackOff|CreateContainerConfigError|CreateContainerError|InvalidImageName|CrashLoopBackOff|RunContainerError)
+                        die "pod ${NAMESPACE}/${pod_name} container '${cname}' failed (${wreason}): ${wmsg}"
+                        ;;
+                esac
+            done <<< "${waiting_statuses}"
+        fi
+
+        local sched_reason
+        sched_reason="$(kubectl -n "${NAMESPACE}" get pod "${pod_name}" \
+            -o jsonpath='{.status.conditions[?(@.type=="PodScheduled")].reason}' 2>/dev/null || true)"
+        if [[ "${sched_reason}" == "Unschedulable" && "${reported_unschedulable}" == "0" ]]; then
+            local sched_msg
+            sched_msg="$(kubectl -n "${NAMESPACE}" get pod "${pod_name}" \
+                -o jsonpath='{.status.conditions[?(@.type=="PodScheduled")].message}' 2>/dev/null || true)"
+            echo "spark-buildkit-session: pod ${NAMESPACE}/${pod_name} is Unschedulable: ${sched_msg}" >&2
+            reported_unschedulable="1"
+        fi
+
+        sleep 2
+    done
+
+    die "timed out after ${WAIT_TIMEOUT} waiting for pod ${NAMESPACE}/${pod_name} Ready"
+}
+
 function wait_for_local_port() {
     local port="$1"
     local tries=30
     local i
     for ((i = 0; i < tries; i++)); do
         if ! kill -0 "${PF_PID}" 2>/dev/null; then
-            die "kubectl port-forward exited unexpectedly"
+            local pf_err=""
+            if [[ -n "${PF_LOG}" && -s "${PF_LOG}" ]]; then
+                pf_err=": $(tr '\n' ' ' < "${PF_LOG}")"
+            fi
+            die "kubectl port-forward exited unexpectedly${pf_err}"
         fi
-        if (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null; then
-            exec 3>&-
-            exec 3<&-
+        if (exec 3<>"/dev/tcp/127.0.0.1/${port}" && exec 3>&- 3<&-) 2>/dev/null; then
+            sleep 0.2
+            if ! kill -0 "${PF_PID}" 2>/dev/null; then
+                local pf_err=""
+                if [[ -n "${PF_LOG}" && -s "${PF_LOG}" ]]; then
+                    pf_err=": $(tr '\n' ' ' < "${PF_LOG}")"
+                fi
+                die "kubectl port-forward exited after local port 127.0.0.1:${port} responded${pf_err}"
+            fi
             return 0
         fi
         sleep 0.25
@@ -294,28 +395,36 @@ function main() {
 
     command -v kubectl >/dev/null 2>&1 || die "kubectl is required"
 
+    ensure_local_port_free "${LOCAL_PORT}"
+
     local wait_secs
     wait_secs="$(parse_duration_seconds "${WAIT_TIMEOUT}")"
+    local deadline=$(($(date +%s) + wait_secs))
 
-    trap cleanup EXIT INT TERM
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap cleanup EXIT
+
+    # Register cleanup target before kubectl apply so Ctrl-C mid-apply never
+    # leaks an orphaned Job holding 24Gi in Kueue.
+    CLEANUP_JOB_NAME="${SESSION_NAME}"
 
     echo "spark-buildkit-session: submitting job ${NAMESPACE}/${SESSION_NAME} to queue '${QUEUE_NAME}'..." >&2
     render_manifest | kubectl apply -f - >/dev/null
-    JOB_CREATED="1"
 
     local pod_name
-    pod_name="$(wait_for_session_pod "${wait_secs}")"
+    pod_name="$(wait_for_session_pod "${deadline}")"
     echo "spark-buildkit-session: admitted as pod ${NAMESPACE}/${pod_name}; waiting for buildkitd Ready..." >&2
 
-    kubectl -n "${NAMESPACE}" wait \
-        --for=condition=Ready \
-        "pod/${pod_name}" \
-        --timeout="${WAIT_TIMEOUT}" >/dev/null
+    wait_for_pod_ready "${pod_name}" "${deadline}"
 
+    ensure_local_port_free "${LOCAL_PORT}"
+
+    PF_LOG="$(mktemp)"
     kubectl -n "${NAMESPACE}" port-forward \
         --address 127.0.0.1 \
         "pod/${pod_name}" \
-        "${LOCAL_PORT}:1234" >/dev/null 2>&1 &
+        "${LOCAL_PORT}:1234" >"${PF_LOG}" 2>&1 &
     PF_PID=$!
 
     wait_for_local_port "${LOCAL_PORT}"

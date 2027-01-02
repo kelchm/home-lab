@@ -1,5 +1,5 @@
 ---
-# Shared BuildKit daemon configuration for queued Spark builds in compute.
+# Shared BuildKit daemon configuration for queued Spark builds in build-jobs.
 # Mirrors the 3-tier GC policy from kubernetes/apps/build/spark-builder/app/buildkitd.toml
 # (#2174) so Talos ThinLTO and Zig cache mounts survive multi-day gaps instead
 # of being pruned at 48 hours / 512 MB.
@@ -7,7 +7,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: spark-buildkit-config
-  namespace: compute
+  namespace: build-jobs
   labels:
     app.kubernetes.io/name: spark-buildkit
     app.kubernetes.io/part-of: spark-build
@@ -32,6 +32,10 @@ data:
       maxUsedSpace = "150GB"
 ---
 # Reusable Kueue-queued rootless BuildKit batch Job for DGX Spark 1.
+# - Runs in the dedicated build-jobs namespace created by #2195 (privileged PSA,
+#   kueue.x-k8s.io/managed: "true", LocalQueue/spark -> spark-residual on
+#   k8s-prod-spark-1) so compute stays strictly baseline PSA and legacy
+#   build/spark-builder-0 stays outside Kueue.
 # - Books an honest 24Gi Burstable memory slice (NO limits.cpu -> never
 #   Guaranteed QoS -997) inside the 28Gi spark-residual Kueue pool so heavy
 #   builds strictly serialize with 28Gi Ritornel Atlas runs.
@@ -40,13 +44,14 @@ data:
 #   build/spark-builder StatefulSet during cutover.
 # - Image pin matches the Renovate-tracked pin in
 #   kubernetes/apps/build/spark-builder/app/statefulset.yaml.
-# - See docs/compute/builds.md for PSA/VAP cutover prerequisites before
-#   submitting directly to compute.
+# - Builds from a parameterized Git URL (BUILD_CONTEXT_URL / BUILD_DOCKERFILE).
+# - See docs/compute/builds.md for #2195 build-jobs and compute-pod-guardrails
+#   VAP allowlist prerequisites before live submission.
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: spark-buildkit-job
-  namespace: compute
+  namespace: build-jobs
   labels:
     kueue.x-k8s.io/queue-name: spark
     app.kubernetes.io/name: spark-buildkit
@@ -120,25 +125,30 @@ spec:
       containers:
         - name: buildkit
           image: docker.io/moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
-          command: ["buildctl-daemonless.sh"]
           env:
             - name: XDG_RUNTIME_DIR
               value: /run/user/1000
             - name: BUILDKITD_FLAGS
               value: --config=/etc/buildkit/buildkitd.toml --oci-worker-no-process-sandbox
-          args:
-            - build
-            - --frontend
-            - dockerfile.v0
-            - --local
-            - context=/workspace
-            - --local
-            - dockerfile=/workspace
-            # Example remote cache via Athena S3 (requires storage.home.kelch.io/s3-direct: "true"):
-            # - --import-cache
-            # - type=s3,region=us-east-1,bucket=buildkit-cache,endpoint_url=https://s3-storage.home.kelch.io:9000,use_path_style=true,name=example
-            # - --export-cache
-            # - type=s3,region=us-east-1,bucket=buildkit-cache,endpoint_url=https://s3-storage.home.kelch.io:9000,use_path_style=true,name=example,mode=max
+            # Override BUILD_CONTEXT_URL and BUILD_DOCKERFILE per submission to
+            # point BuildKit at the target Git ref and Dockerfile path.
+            - name: BUILD_CONTEXT_URL
+              value: https://github.com/kelchm/home-lab.git#main
+            - name: BUILD_DOCKERFILE
+              value: Dockerfile
+          # Append --output or Athena S3 --import-cache/--export-cache flags
+          # (with storage.home.kelch.io/s3-direct: "true" enabled) when pushing
+          # built images or sharing remote caches at https://s3-storage.home.kelch.io:9000.
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              : "${BUILD_CONTEXT_URL:?BUILD_CONTEXT_URL must be set to a Git context URL}"
+              exec buildctl-daemonless.sh build \
+                --frontend dockerfile.v0 \
+                --opt context="${BUILD_CONTEXT_URL}" \
+                --opt filename="${BUILD_DOCKERFILE:-Dockerfile}"
           securityContext:
             privileged: false
             runAsNonRoot: true
@@ -164,8 +174,6 @@ spec:
             - name: buildkit-config
               mountPath: /etc/buildkit
               readOnly: true
-            - name: workspace
-              mountPath: /workspace
       volumes:
         - name: buildkit-cache
           hostPath:
@@ -174,6 +182,3 @@ spec:
         - name: buildkit-config
           configMap:
             name: spark-buildkit-config
-        - name: workspace
-          emptyDir:
-            sizeLimit: 16Gi
