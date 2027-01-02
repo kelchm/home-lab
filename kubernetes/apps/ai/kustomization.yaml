@@ -10,6 +10,7 @@ resources:
   - ./namespace.yaml
   - ./networkpolicy.yaml
   - ./digikey-mcp/ks.yaml
+  # - ./ebay-mcp/ks.yaml # off until its eBay keys and image exist: ./ebay-mcp/README.md#turn-it-on
   - ./flux-operator-mcp/ks.yaml
   - ./grafana-mcp/ks.yaml
   - ./hackernews-mcp/ks.yaml

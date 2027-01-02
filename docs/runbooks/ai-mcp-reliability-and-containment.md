@@ -11,13 +11,14 @@ MetaMCP and MarkItDown were retired in September 2026. MCPHub is the remaining g
 | Source | Allowed destination | Ports | Reason |
 | --- | --- | --- | --- |
 | All AI workloads | CoreDNS pods | UDP/TCP 53 | Cluster DNS |
-| MCPHub | Nine exact MCP pod identities | Each backend's MCP port | Tool aggregation |
+| MCPHub | Ten exact MCP pod identities | Each backend's MCP port | Tool aggregation |
 | Grafana MCP | Grafana pods in `observability` | TCP 3000 | Read-only Grafana API |
 | LEMON manuals MCP | `lemon-website` pods in `lemon-manuals` | TCP 8080 | Self-hosted manual page retrieval |
 | Kubernetes/Flux MCP | Cilium `kube-apiserver` entity | API server ports | Read-only cluster APIs |
 | Grafana functional probe | Admin Traefik pods in `network` | TCP 8443 (Service 443) | HTTPS gateway, scoped bearer auth, tool call and session cleanup |
 | Weather, news, and parts MCPs | Public IPv4 only | TCP 80/443 | Untrusted web/API fetches |
 | X Search MCP | `auth.x.ai`, `api.x.ai`, `cli-chat-proxy.grok.com` (FQDN) | TCP 443 | X Subscription OAuth, xAI Responses API (`x_search`), and billing status |
+| eBay MCP (off until its [turn-on steps](../../kubernetes/apps/ai/ebay-mcp/README.md#turn-it-on) are done) | `api.ebay.com` (FQDN) | TCP 443 | App token and read-only Browse API |
 
 The public-egress rule explicitly excludes pod/Service space, all RFC 1918
 space, loopback, link-local, CGNAT, benchmarking, documentation, multicast, and
