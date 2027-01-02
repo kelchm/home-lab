@@ -20,14 +20,14 @@ If any of those gaps grow load-bearing, layer Velero on top — the BackupTarget
 - BackupTarget URL: `nfs://10.32.25.5:/volume1/backups-k8s-prod/longhorn`
 - Path on NAS: `/volume1/backups-k8s-prod/longhorn/` (Longhorn writes `backupstore/{volumes,backups}/...` underneath)
 - Network path: instance-manager pods reach `10.32.25.5` via the `lhnet1` storage-network attachment. Longhorn peers use `10.32.25.128/28`, with an explicit `10.32.25.5/32` route to the NAS; backup transfer rides the 2.5GbE storage NIC. This filtered path completed an on-demand backup on 2026-10-29; see [storage-interface isolation](longhorn-storage-network-cutover.md#storage-interface-isolation-1120).
-- Synology NFS export rules (verified against DSM 2026-08-02):
+- Synology NFS export rules (verified against DSM 2027-01-02):
 
   | Client | Privilege | Squash | Async | Non-priv ports | Cross-mount |
   |---|---|---|---|---|---|
   | `10.32.25.128/28` | Read/Write | Map root to admin | Yes | Allowed | Denied |
-  | `10.32.25.11`, `.12`, `.13`, `.14` | Read/Write | Map root to admin | Yes | Allowed | Denied |
+  | `10.32.25.11`, `.12`, `.13` | Read/Write | Map root to admin | Yes | Allowed | Denied |
 
-  - The `/28` admits the Longhorn instance-manager pods, which mount the target from their Multus storage-VLAN IPs. `.11`–`.13` are the node storage NICs (longhorn-manager traffic SNATs to these); `.14` is from the host-expansion reservation (`architecture.md`).
+  - The `/28` admits the Longhorn instance-manager pods, which mount the target from their Multus storage-VLAN IPs. `.11`–`.13` are the x86 node storage NICs (longhorn-manager traffic SNATs to these); the historical `.14` reservation was removed on 2027-01-02 because `.14`–`.15` are now the `arm64` DGX Spark workers (`k8s-prod-spark-{1,2}`), which do not run Longhorn or `csi-driver-nfs`.
   - Root squashes to admin because Longhorn writes as root in-pod; admin holds rights on the share ACL. Non-root UIDs pass through unmapped.
   - Contrast with the read-only `lemon-manuals-k8s-prod` share (all users → admin, reserved ports only): that share serves kubelet-initiated read-only mounts, this one takes root writes from in-pod clients.
 
