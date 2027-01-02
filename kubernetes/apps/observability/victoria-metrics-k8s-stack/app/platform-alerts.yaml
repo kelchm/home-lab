@@ -365,11 +365,12 @@ spec:
       labels:
         cluster: k8s-prod
       rules:
-        # Talos OOMConfig is disabled on DGX Sparks, making spark-memguard the
-        # sole userspace unified-memory guard protecting primary inference.
-        # Ending in MetricsMissing and preserving (cluster, instance) lets
-        # one-alert-per-machine hold this back under KubeNodeDown and
-        # KubeNodeCordoned during Spark outages or planned maintenance.
+        # Talos OOMConfig is disabled on DGX Sparks; spark-memguard provides
+        # PriorityClass-aware unified-memory telemetry (dry-run soak) and
+        # node-level shedding once armed, alongside GLM's own MemGuard and
+        # kernel OOM fallback. Ending in MetricsMissing and preserving
+        # (cluster, instance) lets one-alert-per-machine hold this back under
+        # KubeNodeDown and KubeNodeCordoned during Spark outages or maintenance.
         - alert: SparkMemGuardMetricsMissing
           expr: |
             group by (cluster, instance) (
@@ -382,10 +383,11 @@ spec:
             severity: warning
           annotations:
             summary: spark-memguard metrics are missing on {{ $labels.instance }}
-            description: No healthy spark-memguard scrape target has answered on {{ $labels.instance }} for five minutes. With Talos OOMConfig disabled on DGX Sparks, spark-memguard is the sole userspace unified-memory guard protecting primary inference. Check the kube-system/spark-memguard DaemonSet pod, /healthz, and vmagent scraping.
+            description: No healthy spark-memguard scrape target has answered on {{ $labels.instance }} for five minutes. With Talos OOMConfig disabled on DGX Sparks, check the kube-system/spark-memguard DaemonSet pod, /healthz, and vmagent scraping so unified-memory monitoring and shedding stay available.
 
-        # Catches a wedged guard loop even if the HTTP /metrics server still
-        # responds 200. Normal tick interval is 250ms and scrape interval is 15s.
+        # Secondary backstop behind the 5s /healthz liveness probe (which
+        # normally restarts a wedged pod within ~30s); fires if the guard loop
+        # freezes while /metrics still answers and kubelet cannot restart it.
         - alert: SparkMemGuardStaleTick
           expr: |
             (
@@ -401,8 +403,10 @@ spec:
             summary: spark-memguard sampling loop is stale on {{ $labels.instance }}
             description: 'spark-memguard on {{ $labels.instance }} has not completed a memory sampling tick in {{ printf "%.0f" $value }} seconds (threshold: 30s). The /metrics endpoint may still answer while the guard loop is blocked or failing to read /proc memory telemetry.'
 
-        # Without a synced Pod cache, spark-memguard skips policy evaluation
-        # because it cannot classify PriorityClasses or protect primary inference.
+        # Catches initial startup pod-cache sync failure (pod_cache_synced
+        # latches to 1 after the first successful list; subsequent watch errors
+        # retain the last known cache). Without initial sync, spark-memguard
+        # skips PriorityClass classification.
         - alert: SparkMemGuardPodCacheUnsynced
           expr: |
             min by (cluster, instance) (
@@ -413,11 +417,15 @@ spec:
             severity: warning
           annotations:
             summary: spark-memguard pod cache is unsynced on {{ $labels.instance }}
-            description: spark-memguard on {{ $labels.instance }} has reported spark_memguard_pod_cache_synced=0 for five minutes. Without a synced local Pod cache, spark-memguard cannot classify PriorityClasses or enforce unified-memory shedding. Inspect pod logs, kube-apiserver connectivity, and spark-memguard RBAC.
+            description: spark-memguard on {{ $labels.instance }} has reported spark_memguard_pod_cache_synced=0 for five minutes after startup. Without initial Pod cache sync, spark-memguard cannot classify PriorityClasses or enforce unified-memory shedding. Inspect pod logs, kube-apiserver connectivity, and spark-memguard RBAC.
 
         # Dual-severity split by exact mode label emitted in tools/spark-memguard:
         # armed enforcement (mode="enforce") notifies as warning; soak decisions
         # (mode="dry_run") surface as info without paging Pushover.
+        # First-shed detection on on-demand counter tuples relies on
+        # VictoriaMetrics increase() semantics (promtool tests seed 0 first);
+        # note a long scrape outage can replay a prior non-zero counter until a
+        # future spark-memguard release adds a last_shed_timestamp_seconds gauge.
         - alert: SparkMemGuardShedTriggered
           expr: |
             sum by (cluster, instance, mode, tier, priority_class) (
