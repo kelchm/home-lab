@@ -93,6 +93,10 @@ spec:
 
     prometheus-node-exporter:
       enabled: true
+      # Protect node-exporter from the Linux OOM killer on unified-memory GPU
+      # nodes (oom_score_adj: -997 instead of BestEffort 1000) so host memory
+      # telemetry stays alive under pressure.
+      priorityClassName: system-node-critical
       podAnnotations:
         resource.opentelemetry.io/service.name: prometheus-node-exporter
       # Chart 6.x renders defaultArgs and extraArgs together. Keep the existing

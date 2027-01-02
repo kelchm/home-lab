@@ -1,0 +1,60 @@
+---
+# Cluster-wide scheduling priorities for shared compute, inference, and general
+# workloads. All values stay below Kubernetes built-in system-cluster-critical
+# (2000000000) and system-node-critical (2000001000).
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: compute-reservation-control
+value: 1000000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: Authorized reservation and busy-mark pods that may cleanly displace inference workloads.
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: inference-primary
+value: 500000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: Always-on primary inference (GLM-5.3-Flash TP2).
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: inference-secondary
+value: 200000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: Wake-on-demand secondary inference (Muse-Glimmer-1.5).
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: compute-interactive
+value: 50000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: Interactive builds, compiles (Atlas), dev shells, and short GPU experiments.
+---
+# globalDefault avoids the Kubernetes #134215 Priority vs MutatingAdmissionPolicy
+# conflict on bare Pods; only newly created Pods inherit it, leaving running
+# Pods untouched.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: workload-default
+value: 1000
+globalDefault: true
+preemptionPolicy: PreemptLowerPriority
+description: Cluster-wide default priority for workloads that do not specify a priorityClassName.
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: compute-batch
+value: 100
+globalDefault: false
+preemptionPolicy: Never
+description: Opportunistic CI runners and background batch backfill.
