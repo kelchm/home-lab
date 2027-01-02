@@ -4,12 +4,13 @@
 #   with kustomize build.
 # - Validate every rendered resource with kubeconform -strict against Kubernetes
 #   1.36.0 schemas (with zero skipped schemas inside guardrails/app).
-# - Assert safety invariants: LimitRange bounds without container default /
-#   defaultRequest (preventing LimitRanger reinvocation and pod-level
-#   spec.resources conflicts), spark-nvme-scratch storage ResourceQuota,
-#   opt-in MAP binding scope, [Warn, Audit] soak mode, UPDATE/resize/ephemeral
-#   VAP matchConstraints, system namespace exclusions, matching policyName
-#   references, and cluster-scoped metadata hygiene.
+# - Assert safety invariants: Pod-only LimitRange bounds with zero type:
+#   Container entries and no default/defaultRequest (preventing K8s
+#   SetDefaults_LimitRangeItem 100Gi auto-defaulting, LimitRanger reinvocation,
+#   and pod-level spec.resources conflicts), spark-nvme-scratch storage
+#   ResourceQuota, opt-in MAP binding scope, [Warn, Audit] soak mode,
+#   UPDATE/resize/ephemeral VAP matchConstraints, system namespace exclusions,
+#   matching policyName references, and cluster-scoped metadata hygiene.
 
 set -o errexit
 set -o nounset
@@ -62,16 +63,24 @@ function main() {
         .spec.hard["spark-nvme-scratch.storageclass.storage.k8s.io/requests.storage"] == "1Ti"
     ' "${tmpdir}/compute.yaml" > /dev/null
 
-    # Verify LimitRange sets Pod min/max memory and Container max ephemeral-storage
-    # with NO default or defaultRequest entries (defaults live in MAP
-    # compute-resource-defaults to prevent LimitRanger reinvocation and KEP-2837
-    # pod-level spec.resources conflicts).
+    # Verify LimitRange has NO type: Container entry (Kubernetes
+    # SetDefaults_LimitRangeItem copies Container max into default and
+    # defaultRequest when unset) and sets Pod min/max memory plus Pod max
+    # ephemeral-storage with no default or defaultRequest entries.
+    if yq eval --exit-status '
+        select(.kind == "LimitRange") |
+        .spec.limits[] | select(.type == "Container")
+    ' "${tmpdir}/guardrails.yaml" >/dev/null 2>&1; then
+        echo "LimitRange must not contain any type: Container entry (Kubernetes SetDefaults_LimitRangeItem auto-populates default/defaultRequest from max)." >&2
+        return 1
+    fi
+
     yq eval --exit-status '
         select(.kind == "LimitRange" and .metadata.name == "compute-safe-defaults") |
         .metadata.namespace == "compute" and
         ([.spec.limits[] | select(has("default") or has("defaultRequest"))] | length) == 0 and
-        ([.spec.limits[] | select(.type == "Pod" and .min.memory == "64Mi" and .max.memory == "112Gi")] | length) == 1 and
-        ([.spec.limits[] | select(.type == "Container" and .max["ephemeral-storage"] == "100Gi")] | length) == 1
+        ([.spec.limits[] | select(.type == "Container")] | length) == 0 and
+        ([.spec.limits[] | select(.type == "Pod" and .min.memory == "64Mi" and .max.memory == "112Gi" and .max["ephemeral-storage"] == "100Gi")] | length) == 1
     ' "${tmpdir}/guardrails.yaml" > /dev/null
 
     # Verify all cluster-scoped admission resources omit metadata.namespace.
