@@ -6,3 +6,4 @@ resources:
   - ./clusterqueues.yaml
   - ./localqueues.yaml
   - ./workloadpriorityclasses.yaml
+  - ./job-requests-policy.yaml

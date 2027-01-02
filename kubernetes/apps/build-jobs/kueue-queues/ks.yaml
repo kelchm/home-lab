@@ -1,0 +1,23 @@
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: build-jobs-kueue-queues
+spec:
+  # Staged suspended for safe rollout. Before flipping suspend to false:
+  # 1. Unsuspend kube-system/kueue and compute/compute-kueue-queues and confirm
+  #    ClusterQueue/spark-residual is Ready.
+  suspend: true
+  dependsOn:
+    - name: kueue
+      namespace: kube-system
+    - name: compute-kueue-queues
+      namespace: compute
+  interval: 1h
+  path: ./kubernetes/apps/build-jobs/kueue-queues/app
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+    namespace: flux-system
+  wait: true

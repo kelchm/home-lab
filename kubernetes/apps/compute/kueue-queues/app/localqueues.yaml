@@ -1,8 +1,11 @@
 ---
+# Named "core" rather than "default": Kueue's pod_webhook.go automatically
+# captures unlabeled pods whenever a LocalQueue named "default" exists in a
+# managed namespace, even with manageJobsWithoutQueueName: false.
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: LocalQueue
 metadata:
-  name: default
+  name: core
   namespace: compute
 spec:
   clusterQueue: core-general

@@ -11,8 +11,12 @@ spec:
   #    k8s-prod-1..3 via task talos:apply-node so the core-x86 ResourceFlavor
   #    matches the x86 control-plane nodes.
   # 3. Keep ClusterQueue/spark-exclusive at stopPolicy: Hold until Phase 3
-  #    attaches the ComputeReservation AdmissionCheck to park/fence GLM before
-  #    admitting 96 GiB exclusive Spark workloads.
+  #    attaches the ComputeReservation AdmissionCheck to park/fence GLM and
+  #    holds/drains spark-residual simultaneously before admitting 96 GiB
+  #    exclusive Spark workloads.
+  # 4. Once compute-kueue-queues is Ready, unsuspend
+  #    build-jobs/build-jobs-kueue-queues to expose LocalQueue/spark for
+  #    scale-to-zero BuildKit and spark-nix jobs.
   suspend: true
   dependsOn:
     - name: kueue
