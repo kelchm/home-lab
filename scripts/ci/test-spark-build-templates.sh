@@ -117,6 +117,24 @@ assert "--propagation-policy" not in session_script_text, (
 assert "FailedCreate" in session_script_text, (
     "spark-buildkit-session.sh must inspect FailedCreate admission events to fail fast"
 )
+assert "involvedObject.uid=" in session_script_text, (
+    "spark-buildkit-session.sh must scope FailedCreate event lookups by Job UID"
+)
+assert "render_resource ConfigMap | kubectl apply -f -" in session_script_text, (
+    "spark-buildkit-session.sh must apply only the shared ConfigMap with kubectl apply"
+)
+assert "render_resource Job | kubectl create -f -" in session_script_text, (
+    "spark-buildkit-session.sh must create the Job with kubectl create (not kubectl apply)"
+)
+assert "render_manifest | kubectl apply" not in session_script_text, (
+    "spark-buildkit-session.sh must not submit the Job with kubectl apply"
+)
+assert 'build.home.kelch.io/session-owner' in session_script_text, (
+    "spark-buildkit-session.sh must stamp build.home.kelch.io/session-owner on rendered Jobs"
+)
+assert r'build\.home\.kelch\.io/session-owner' in session_script_text, (
+    "spark-buildkit-session.sh cleanup must verify build.home.kelch.io/session-owner before deleting"
+)
 assert "pgrep" not in session_script_text, (
     "spark-buildkit-session.sh must not depend on pgrep"
 )
@@ -331,7 +349,7 @@ assert "/proc/net/tcp" in sess_script and "/proc/[0-9]*/comm" in sess_script, (
 )
 
 # Validate rendered --dry-run defaults and custom overrides.
-check_buildkit_bundle(load_docs("rendered-default.json"), "rendered-default", expected_ns="build-jobs")
+default_job = check_buildkit_bundle(load_docs("rendered-default.json"), "rendered-default", expected_ns="build-jobs")
 custom_docs = load_docs("rendered-custom.json")
 custom_job = check_buildkit_bundle(custom_docs, "rendered-custom", expected_ns="build-jobs")
 assert custom_job["metadata"]["name"] == "test-bk-session"
@@ -339,6 +357,13 @@ assert custom_job["spec"]["activeDeadlineSeconds"] == 3600
 assert custom_job["spec"]["template"]["metadata"]["labels"]["storage.home.kelch.io/s3-direct"] == "true"
 custom_env = {e["name"]: e["value"] for e in custom_job["spec"]["template"]["spec"]["containers"][0]["env"]}
 assert custom_env["IDLE_TIMEOUT_SECONDS"] == "600"
+
+owner_label_re = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+default_owner = default_job["metadata"]["labels"].get("build.home.kelch.io/session-owner", "")
+custom_owner = custom_job["metadata"]["labels"].get("build.home.kelch.io/session-owner", "")
+assert owner_label_re.fullmatch(default_owner), f"rendered-default: invalid session-owner label: {default_owner!r}"
+assert owner_label_re.fullmatch(custom_owner), f"rendered-custom: invalid session-owner label: {custom_owner!r}"
+assert default_owner != custom_owner, "expected distinct per-invocation session-owner tokens"
 
 # Validate separated spark-nix session template.
 nix_docs = load_docs("nix-session.json")
@@ -370,6 +395,142 @@ assert bk_mem + nix_mem == parse_qty("28Gi"), "BuildKit (24Gi) + Nix (4Gi) shoul
 
 print("All Spark BuildKit and Nix templates and dry-run renders passed schema, guardrail, and pool invariants.")
 PY
+
+    # 5. Offline stub-kubectl behavioral tests for colliding --name safety and
+    #    UID-scoped FailedCreate handling + owned-Job cleanup.
+    local free_port
+    free_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+
+    mkdir -p "${tmpdir}/stub-bin"
+    cat > "${tmpdir}/stub-bin/kubectl" <<'STUB'
+#!/usr/bin/env bash
+set -o errexit
+set -o nounset
+set -o pipefail
+
+printf '%s\n' "$*" >> "${STUB_KUBECTL_LOG}"
+
+if [[ "$1" == "apply" ]]; then
+    payload="$(cat)"
+    if [[ "${payload}" != *"kind: ConfigMap"* ]] || [[ "${payload}" == *"kind: Job"* ]]; then
+        echo "stub-kubectl: expected ConfigMap-only payload on apply" >&2
+        exit 91
+    fi
+    exit 0
+fi
+
+if [[ "$1" == "create" ]]; then
+    payload="$(cat)"
+    if [[ "${payload}" != *"kind: Job"* ]] || [[ "${payload}" == *"kind: ConfigMap"* ]]; then
+        echo "stub-kubectl: expected Job-only payload on create" >&2
+        exit 92
+    fi
+    if [[ "${payload}" != *"build.home.kelch.io/session-owner:"* ]]; then
+        echo "stub-kubectl: missing session-owner label on created Job" >&2
+        exit 93
+    fi
+    if [[ "${STUB_KUBECTL_MODE}" == "collision-other-owner" || "${STUB_KUBECTL_MODE}" == "collision-no-owner" ]]; then
+        echo 'Error from server (AlreadyExists): jobs.batch "existing-job" already exists' >&2
+        exit 1
+    fi
+    printf '%s\n' "${payload}" | yq eval '.metadata.labels["build.home.kelch.io/session-owner"]' - > "${STUB_KUBECTL_OWNER_FILE}"
+    printf '%s' "${STUB_KUBECTL_JOB_UID}"
+    exit 0
+fi
+
+if [[ "$*" == *"get job "* && "$*" == *"session-owner"* ]]; then
+    case "${STUB_KUBECTL_MODE}" in
+        collision-other-owner)
+            printf 'other-session-owner-token'
+            exit 0
+            ;;
+        collision-no-owner)
+            printf ''
+            exit 0
+            ;;
+        owned-failed-create)
+            cat "${STUB_KUBECTL_OWNER_FILE}"
+            exit 0
+            ;;
+    esac
+fi
+
+if [[ "$*" == *"get events"* ]]; then
+    if [[ "${STUB_KUBECTL_MODE}" == "owned-failed-create" ]]; then
+        if [[ "$*" == *"involvedObject.uid=${STUB_KUBECTL_JOB_UID}"* ]]; then
+            printf 'pods "owned-job-" is forbidden: exceeded quota'
+        fi
+    fi
+    exit 0
+fi
+
+if [[ "$*" == *"delete job "* ]]; then
+    exit 0
+fi
+
+exit 0
+STUB
+    chmod +x "${tmpdir}/stub-bin/kubectl"
+
+    # 5a. Colliding --name against a pre-existing Job owned by another session:
+    #     must exit non-zero and must NEVER call kubectl delete job.
+    local mode
+    for mode in collision-other-owner collision-no-owner; do
+        local log_file="${tmpdir}/kubectl-${mode}.log"
+        : > "${log_file}"
+        if PATH="${tmpdir}/stub-bin:${PATH}" \
+            STUB_KUBECTL_MODE="${mode}" \
+            STUB_KUBECTL_LOG="${log_file}" \
+            STUB_KUBECTL_OWNER_FILE="${tmpdir}/owner-${mode}" \
+            STUB_KUBECTL_JOB_UID="unused-uid" \
+            "${SESSION_SCRIPT}" --name existing-job --port "${free_port}" >/dev/null 2>&1; then
+            echo "FAIL: expected non-zero exit on colliding --name (${mode})" >&2
+            exit 1
+        fi
+        if grep -q "delete job" "${log_file}"; then
+            echo "FAIL: colliding --name (${mode}) unexpectedly called kubectl delete job:" >&2
+            cat "${log_file}" >&2
+            exit 1
+        fi
+        if ! grep -q "^apply -f -" "${log_file}" || ! grep -q "^create -f -" "${log_file}"; then
+            echo "FAIL: expected ConfigMap apply + Job create calls (${mode}):" >&2
+            cat "${log_file}" >&2
+            exit 1
+        fi
+        if ! grep -q "get job existing-job" "${log_file}"; then
+            echo "FAIL: expected session-owner lookup in cleanup (${mode}):" >&2
+            cat "${log_file}" >&2
+            exit 1
+        fi
+    done
+
+    # 5b. Owned Job that fails with FailedCreate:
+    #     must query FailedCreate events by involvedObject.uid=<JOB_UID> and
+    #     must delete the owned Job once session-owner matches.
+    local owned_log="${tmpdir}/kubectl-owned.log"
+    local owned_uid="11111111-2222-3333-4444-555555555555"
+    : > "${owned_log}"
+    if PATH="${tmpdir}/stub-bin:${PATH}" \
+        STUB_KUBECTL_MODE="owned-failed-create" \
+        STUB_KUBECTL_LOG="${owned_log}" \
+        STUB_KUBECTL_OWNER_FILE="${tmpdir}/owner-owned" \
+        STUB_KUBECTL_JOB_UID="${owned_uid}" \
+        "${SESSION_SCRIPT}" --name owned-job --port "${free_port}" >/dev/null 2>&1; then
+        echo "FAIL: expected non-zero exit on UID-matched FailedCreate event" >&2
+        exit 1
+    fi
+    if ! grep -q "involvedObject.uid=${owned_uid}" "${owned_log}"; then
+        echo "FAIL: expected FailedCreate lookup to filter by involvedObject.uid=${owned_uid}:" >&2
+        cat "${owned_log}" >&2
+        exit 1
+    fi
+    if ! grep -q "delete job owned-job --ignore-not-found --cascade=background --wait=false" "${owned_log}"; then
+        echo "FAIL: expected owned Job cleanup to delete owned-job after session-owner verification:" >&2
+        cat "${owned_log}" >&2
+        exit 1
+    fi
+
+    echo "All stub-kubectl ownership, collision-protection, and UID-scoped event tests passed."
 }
 
 main "$@"
