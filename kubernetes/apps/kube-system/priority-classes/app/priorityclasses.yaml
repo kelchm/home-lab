@@ -39,22 +39,22 @@ preemptionPolicy: PreemptLowerPriority
 description: Interactive builds, compiles (Atlas), dev shells, and short GPU experiments.
 ---
 # globalDefault avoids the Kubernetes #134215 Priority vs MutatingAdmissionPolicy
-# conflict on bare Pods; only newly created Pods inherit it, leaving running
-# Pods untouched.
+# conflict on bare Pods; value 0 with preemptionPolicy Never matches existing
+# priority-0 Pods and prevents newly created default Pods from preempting them.
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
 metadata:
   name: workload-default
-value: 1000
+value: 0
 globalDefault: true
-preemptionPolicy: PreemptLowerPriority
+preemptionPolicy: Never
 description: Cluster-wide default priority for workloads that do not specify a priorityClassName.
 ---
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
 metadata:
   name: compute-batch
-value: 100
+value: -100
 globalDefault: false
 preemptionPolicy: Never
 description: Opportunistic CI runners and background batch backfill.
