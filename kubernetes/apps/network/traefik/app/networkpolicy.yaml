@@ -271,6 +271,17 @@ spec:
         - ports:
             - port: "3000"
               protocol: TCP
+    # Headlamp backend.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: observability
+            app.kubernetes.io/name: headlamp
+            app.kubernetes.io/instance: headlamp
+            io.cilium.k8s.policy.serviceaccount: headlamp
+      toPorts:
+        - ports:
+            - port: "4466"
+              protocol: TCP
     # VMAgent backend.
     - toEndpoints:
         - matchLabels:

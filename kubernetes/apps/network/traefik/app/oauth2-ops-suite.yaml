@@ -28,6 +28,7 @@ spec:
     - https://vmalert.home.kelch.io/oidc/callback
     - https://vlogs.home.kelch.io/oidc/callback
     - https://longhorn.home.kelch.io/oidc/callback
+    - https://headlamp.home.kelch.io/oidc/callback
   scopeMap:
     - group: ops-admins
       scopes:
