@@ -5,27 +5,46 @@ metadata:
   name: compute-controller
 spec:
   # Staged suspended for safe Phase 3 rollout. Before flipping suspend to false:
-  # 1. Publish ghcr.io/kelchm/home-lab/compute-controller:0.1.0 from main via
-  #    .github/workflows/compute-controller-image.yaml and pin its @sha256
-  #    digest in app/deployment.yaml.
+  # 1. Publish ghcr.io/kelchm/home-lab/compute-controller:0.1.1 from main via
+  #    .github/workflows/compute-controller-image.yaml and re-pin its @sha256
+  #    digest in app/deployment.yaml (currently pinned to 0.1.0 until 0.1.1
+  #    publishes).
   # 2. Confirm compute-guardrails, compute-kueue-queues (with lab.kelch.io/pool:
   #    core on k8s-prod-1..3), and kube-system/spark-memguard are Ready.
-  # 3. Reconcile admission & network boundaries before promoting guardrails to
-  #    Deny or routing live handoff traffic:
-  #    - Allow compute/compute-controller to use PriorityClass
-  #      compute-reservation-control in compute-pod-guardrails (rule 3b currently
-  #      allows kube-system and compute-system in Warn/Audit soak mode).
-  #    - Allow observability/vmagent egress to compute:9465, inference/agentgateway
-  #      egress to compute:8081, and inference/glimmer ingress from
+  # 3. [DONE] Admission & peer network boundaries reconciled:
+  #    - compute-pod-guardrails rule 3b permits compute/compute-controller
+  #      (matching both app.kubernetes.io/name=compute-controller and
+  #      serviceAccountName=compute-controller) to use PriorityClass
+  #      compute-reservation-control while keeping arbitrary compute pods
+  #      rejected (policy remains in [Warn, Audit] soak mode).
+  #    - Peer CiliumNetworkPolicies allow observability/vmagent egress to
+  #      compute/compute-controller:9465, inference/agentgateway egress to
+  #      compute/compute-controller:8081, and inference/glimmer ingress from
   #      compute/compute-controller on TCP 8888.
   # 4. Coordinate Kueue ClusterQueue spec.stopPolicy ownership with Flux before
-  #    arming live mutations: compute-controller dynamically toggles
-  #    spec.stopPolicy on ClusterQueue/spark-exclusive and
-  #    ClusterQueue/spark-residual (and re-asserts them every active tick), so
-  #    Flux's hourly reconcile of compute/kueue-queues/app/clusterqueues.yaml
-  #    must not fight ownership (either omit spec.stopPolicy from Flux SSA
-  #    patches once armed or annotate those ClusterQueues with
-  #    kustomize.toolkit.fluxcd.io/reconcile: disabled).
+  #    arming --dry-run=false: compute-controller patches spec.stopPolicy via
+  #    application/merge-patch+json on spark-residual (omitted in Flux
+  #    clusterqueues.yaml, so Flux SSA does not own it) and spark-exclusive
+  #    (re-asserted every active tick). Keep spec.stopPolicy: Hold on
+  #    ClusterQueue/spark-exclusive in compute/kueue-queues/app/clusterqueues.yaml
+  #    while compute-controller is suspended and during --dry-run=true soak.
+  #    CRITICAL SSA handoff right before arming --dry-run=false: NEVER delete
+  #    spec.stopPolicy: Hold from clusterqueues.yaml while Flux's
+  #    kustomize-controller is its sole SSA field manager, or Flux SSA will
+  #    prune spec.stopPolicy back to Kueue's default None and open
+  #    spark-exclusive while GLM is live. Instead:
+  #    (a) claim spec.stopPolicy: Hold under a separate SSA field manager first:
+  #        kubectl patch --server-side --field-manager=compute-controller \
+  #          --force-conflicts clusterqueue spark-exclusive --type=apply \
+  #          -p '{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"ClusterQueue","metadata":{"name":"spark-exclusive"},"spec":{"stopPolicy":"Hold"}}'
+  #        (or annotate ClusterQueue/spark-exclusive with
+  #        kustomize.toolkit.fluxcd.io/reconcile: disabled if freezing Flux
+  #        management on that object entirely);
+  #    (b) remove spec.stopPolicy: Hold from clusterqueues.yaml and let
+  #        compute-kueue-queues reconcile;
+  #    (c) verify `kubectl get clusterqueue spark-exclusive -o jsonpath='{.spec.stopPolicy}'`
+  #        stays Hold (and kustomize-controller no longer owns spec.stopPolicy
+  #        in metadata.managedFields) before flipping --dry-run=false.
   # 5. Unsuspend with --dry-run=true first and verify clean /metrics (including
   #    compute_controller_preflight_ok), /healthz, /readyz, and dry-run logs
   #    before flipping --dry-run=false.

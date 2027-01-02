@@ -1,7 +1,8 @@
 ---
 # Phase 3 ComputeReservation controller + embedded pre-dispatch Transition Holder
-# / Refusal Responder. Digest-pinned to 0.1.0 and staged with --dry-run=true
-# and ks.yaml suspend: true until approved for Phase 3 dry-run soak.
+# / Refusal Responder. Currently digest-pinned to 0.1.0 and staged with
+# --dry-run=true and ks.yaml suspend: true; re-pin to the published 0.1.1
+# @sha256 digest after CI builds 0.1.1 from main before Phase 3 dry-run soak.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

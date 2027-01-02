@@ -200,11 +200,17 @@ spec:
         !(object.spec.?priorityClassName.orValue("") in ["inference-primary", "inference-secondary"]) ||
         request.namespace == "inference"
       message: "PriorityClasses inference-primary and inference-secondary are restricted to the inference namespace."
-    # 3b. Restrict compute-reservation-control to kube-system and compute-system.
+    # 3b. Restrict compute-reservation-control to kube-system, compute-system,
+    #     and the compute/compute-controller pod (matching both label and SA).
     - expression: >-
         object.spec.?priorityClassName.orValue("") != "compute-reservation-control" ||
-        request.namespace in ["kube-system", "compute-system"]
-      message: "PriorityClass compute-reservation-control is restricted to kube-system and compute-system."
+        request.namespace in ["kube-system", "compute-system"] ||
+        (request.namespace == "compute" &&
+          has(object.metadata.labels) &&
+          "app.kubernetes.io/name" in object.metadata.labels &&
+          object.metadata.labels["app.kubernetes.io/name"] == "compute-controller" &&
+          object.spec.?serviceAccountName.orValue("") == "compute-controller")
+      message: "PriorityClass compute-reservation-control is restricted to kube-system, compute-system, and compute/compute-controller."
     # 3c. Restrict built-in Kubernetes system-critical PriorityClasses so
     #     workload namespaces cannot spoof node-critical preemption priority.
     - expression: >-

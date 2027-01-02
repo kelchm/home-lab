@@ -29,6 +29,7 @@ const (
 	KueueClusterQueueNameLabel = "kueue.x-k8s.io/cluster-queue-name"
 	KueueAdmissionGateName     = "kueue.x-k8s.io/admission"
 	ReservationLabelKey        = "compute.home.kelch.io/reservation"
+	PoolLabelKey               = "compute.home.kelch.io/pool"
 	LocalQueueSpark            = "spark"
 
 	DefaultReleaseTimeout = 5 * time.Minute
@@ -1857,21 +1858,64 @@ func filterActiveResidualPods(pods []PodSummary, residualQueue, exclusiveQueue, 
 			}
 			continue
 		}
-		if !isKueueAdmissionGated(p) && targetsSparkBySelector(p.NodeSelector, targetNodes) {
+		if !isKueueAdmissionGated(p) && podTargetsSpark(p, targetNodes) {
 			out = append(out, p)
 		}
 	}
 	return out
 }
 
+// podTargetsSpark reports whether an unassigned Pending pod targets one of
+// targetNodes via spec.nodeSelector or the opt-in compute.home.kelch.io/pool=spark
+// pod label (used by compute/build-jobs templates and MutatingAdmissionPolicy),
+// without false-matching core/amd64 pods or pods pinned to non-target hosts.
+func podTargetsSpark(p PodSummary, targetNodes []string) bool {
+	if targetsSparkBySelector(p.NodeSelector, targetNodes) {
+		return true
+	}
+	if len(p.NodeSelector) > 0 {
+		if p.NodeSelector["lab.kelch.io/pool"] == "core" || p.NodeSelector["kubernetes.io/arch"] == "amd64" {
+			return false
+		}
+		if host, ok := p.NodeSelector["kubernetes.io/hostname"]; ok && host != "" && !slices.Contains(targetNodes, host) {
+			return false
+		}
+	}
+	return p.Labels[PoolLabelKey] == "spark"
+}
+
+// targetsSparkBySelector reports whether a pod's spec.nodeSelector targets the
+// DGX Spark nodes (which carry lab.kelch.io/pool=compute, kubernetes.io/arch=arm64,
+// nvidia.com/gpu.present="true", and lab.kelch.io/hardware-profile=dgx-spark-gb10,
+// while x86 core nodes carry lab.kelch.io/pool=core and kubernetes.io/arch=amd64).
 func targetsSparkBySelector(sel map[string]string, targetNodes []string) bool {
 	if len(sel) == 0 {
 		return false
 	}
-	if host, ok := sel["kubernetes.io/hostname"]; ok && slices.Contains(targetNodes, host) {
+	// Explicit x86 core selectors cannot schedule onto arm64 DGX Spark nodes.
+	if sel["lab.kelch.io/pool"] == "core" || sel["kubernetes.io/arch"] == "amd64" {
+		return false
+	}
+	// Explicit hostname pin takes precedence over broad pool/capability keys.
+	if host, ok := sel["kubernetes.io/hostname"]; ok && host != "" {
+		return slices.Contains(targetNodes, host)
+	}
+	if sel["lab.kelch.io/pool"] == "compute" {
 		return true
 	}
-	return sel["lab.kelch.io/pool"] == "spark"
+	if sel["nvidia.com/gpu.present"] == "true" {
+		return true
+	}
+	if sel["kubernetes.io/arch"] == "arm64" {
+		return true
+	}
+	if sel["lab.kelch.io/gpu-family"] == "dgx-spark-gb10" ||
+		sel["lab.kelch.io/hardware-profile"] == "dgx-spark-gb10" ||
+		sel["lab.kelch.io/gpu-class"] == "gb10" ||
+		sel["lab.kelch.io/gpu"] == "nvidia" {
+		return true
+	}
+	return false
 }
 
 // filterExclusiveBorrowerPods returns active/non-terminal pods owned by

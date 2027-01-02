@@ -8,7 +8,7 @@ COPY go.mod ./
 COPY cmd ./cmd
 COPY internal ./internal
 RUN go vet ./... && go test -count=1 -race ./...
-ARG VERSION=0.1.0-dev
+ARG VERSION=0.1.1-dev
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/compute-controller ./cmd/compute-controller
 
