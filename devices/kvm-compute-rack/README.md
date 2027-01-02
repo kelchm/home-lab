@@ -6,7 +6,7 @@ During the first installation on 2026-12-31 the replacement passed normal boot, 
 
 The rack now runs the VGA build from `image-next`. After promotion it rebooted normally into committed rootfs A with trusted access, USB and video capture verified. Keep an off-device copy of the [original B pair](#reproduce-the-archived-b-pair) for a verified reinstall before reusing slot B.
 
-The rack Pi checks HTTPS independently. See [monitoring and cutover](monitoring.md) for the failing vendor scrape and optional local collector.
+The rack Pi checks HTTPS independently. See [monitoring](monitoring.md) for the local collector, alert rules and physical rollback.
 
 ## Operate the switch
 

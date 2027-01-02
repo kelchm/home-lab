@@ -209,13 +209,6 @@ spec:
             # k8s-gateway metrics
             - port: "9153"
               protocol: TCP
-    # GLKVM kvmd metrics.
-    - toCIDR:
-        - 10.32.20.10/32
-      toPorts:
-        - ports:
-            - port: "443"
-              protocol: TCP
     # Pod-networked inference backends in namespace inference.
     - toEndpoints:
         - matchLabels:
