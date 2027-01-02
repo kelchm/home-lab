@@ -16,13 +16,25 @@ import (
 
 var (
 	// ErrTruncatedStream indicates the HTTP 200 SSE stream ended without its
-	// required protocol completion marker ([DONE] or message_stop).
+	// required protocol completion marker ([DONE] or complete message_stop).
 	ErrTruncatedStream = errors.New("truncated SSE stream: missing terminal completion marker")
+
+	// ErrStreamError indicates the server emitted an in-band SSE error event or
+	// JSON error payload on an HTTP 200 stream.
+	ErrStreamError = errors.New("upstream SSE stream error")
 
 	// ErrExtendedRefusal indicates the gateway refused the request with a
 	// reservation error (model_reserved) or a Retry-After beyond client budget.
 	ErrExtendedRefusal = errors.New("extended refusal: model unavailable")
+
+	// ErrUnexpectedRedirect indicates the server returned an HTTP 3xx redirect;
+	// redirects are never followed so API credentials cannot leak cross-host.
+	ErrUnexpectedRedirect = errors.New("unexpected HTTP redirect refused")
 )
+
+func noRedirects(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
 
 // Client sends OpenAI or Anthropic requests with configurable retry budgets.
 type Client struct {
@@ -44,7 +56,9 @@ type CallOutcome struct {
 	StreamComplete    bool
 	RetryAfterSeconds int
 	RetryAfterHonored bool
+	RetryAfterWait    time.Duration
 	PreHeaderDrops    int
+	MidStreamCuts     int
 	ErrorCode         string
 	ErrorMessage      string
 	Err               error
@@ -53,14 +67,24 @@ type CallOutcome struct {
 // Send executes a prompt request (streaming or non-streaming) according to
 // c.Profile's retry budget and wire format.
 func (c *Client) Send(ctx context.Context, prompt string, stream bool) CallOutcome {
-	httpClient := c.HTTPClient
-	if httpClient == nil {
+	var httpClient *http.Client
+	if c.HTTPClient == nil {
 		tr := &http.Transport{
 			DisableKeepAlives: true,
 		}
 		defer tr.CloseIdleConnections()
-		httpClient = &http.Client{Transport: tr}
+		httpClient = &http.Client{
+			Transport:     tr,
+			CheckRedirect: noRedirects,
+		}
+	} else {
+		// Clone shallow client struct so automatic redirects are ALWAYS disabled
+		// and API keys can never be forwarded cross-host.
+		copied := *c.HTTPClient
+		copied.CheckRedirect = noRedirects
+		httpClient = &copied
 	}
+
 	scale := c.BackoffScale
 	if scale <= 0 {
 		scale = 1.0
@@ -109,24 +133,41 @@ func (c *Client) Send(ctx context.Context, prompt string, stream bool) CallOutco
 
 		out.HTTPStatus = resp.StatusCode
 
+		// Never follow redirects (3xx): fail immediately without forwarding credentials.
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8<<10))
+			_ = resp.Body.Close()
+			out.ErrorCode = "redirect_refused"
+			out.ErrorMessage = fmt.Sprintf("HTTP %d redirect refused", resp.StatusCode)
+			out.Total = time.Since(started)
+			out.Err = fmt.Errorf("%w: HTTP %d", ErrUnexpectedRedirect, resp.StatusCode)
+			return out
+		}
+
 		if resp.StatusCode == http.StatusOK {
 			out.ErrorCode = ""
 			out.ErrorMessage = ""
 			if stream {
-				payload, ttft, complete, parseErr := c.readSSE(resp.Body, started)
+				payload, ttft, complete, sseErrCode, sseErrMsg, parseErr := c.readSSE(resp.Body, started)
 				_ = resp.Body.Close()
 				out.Payload = payload
 				out.TTFT = ttft
 				out.StreamComplete = complete
 				out.Total = time.Since(started)
 				if parseErr != nil {
-					if c.Profile.RetryOnMidStream && attempt < maxAttempts {
-						wait := scaleDuration(c.Profile.BackoffForAttempt(attempt), scale)
-						if waitErr := sleepContext(ctx, wait); waitErr != nil {
-							out.Err = waitErr
-							return out
+					out.ErrorCode = sanitizeCode(sseErrCode, c.APIKey)
+					out.ErrorMessage = sanitizeDiagnostic(sseErrMsg, c.APIKey)
+					if errors.Is(parseErr, ErrTruncatedStream) {
+						out.MidStreamCuts++
+						if c.Profile.RetryOnMidStream && attempt < maxAttempts {
+							wait := scaleDuration(c.Profile.BackoffForAttempt(attempt), scale)
+							if waitErr := sleepContext(ctx, wait); waitErr != nil {
+								out.Err = waitErr
+								out.Total = time.Since(started)
+								return out
+							}
+							continue
 						}
-						continue
 					}
 					out.Err = sanitizeErr(parseErr, c.APIKey)
 					return out
@@ -151,17 +192,17 @@ func (c *Client) Send(ctx context.Context, prompt string, stream bool) CallOutco
 		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		_ = resp.Body.Close()
 
-		errCode, errMsg := parseErrorBody(bodyBytes)
+		rawCode, rawMsg := parseErrorBody(bodyBytes)
 		out.RetryAfterSeconds = retryAfterSec
-		out.ErrorCode = errCode
-		out.ErrorMessage = sanitizeText(errMsg, c.APIKey)
+		out.ErrorCode = sanitizeCode(rawCode, c.APIKey)
+		out.ErrorMessage = sanitizeDiagnostic(rawMsg, c.APIKey)
 
 		if resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusTooManyRequests {
-			// Fail fast on explicit model_reserved refusal or Retry-After exceeding
-			// the client's retry budget.
-			if errCode == "model_reserved" || (retryAfterSec > 0 && c.Profile.MaxRetryAfter > 0 && time.Duration(retryAfterSec)*time.Second > c.Profile.MaxRetryAfter) {
+			// Synthetic fast-fail only when explicitly enabled on the profile.
+			if (c.Profile.FastFailOnReserved && out.ErrorCode == "model_reserved") ||
+				(retryAfterSec > 0 && c.Profile.MaxRetryAfter > 0 && time.Duration(retryAfterSec)*time.Second > c.Profile.MaxRetryAfter) {
 				out.Total = time.Since(started)
-				out.Err = fmt.Errorf("%w (%s, retry after %ds): %s", ErrExtendedRefusal, errCode, retryAfterSec, out.ErrorMessage)
+				out.Err = fmt.Errorf("%w (%s, retry after %ds): %s", ErrExtendedRefusal, out.ErrorCode, retryAfterSec, out.ErrorMessage)
 				return out
 			}
 
@@ -174,6 +215,7 @@ func (c *Client) Send(ctx context.Context, prompt string, stream bool) CallOutco
 				} else {
 					wait = scaleDuration(c.Profile.BackoffForAttempt(attempt), scale)
 				}
+				waitStart := time.Now()
 				if waitErr := sleepContext(ctx, wait); waitErr != nil {
 					out.Err = waitErr
 					out.Total = time.Since(started)
@@ -181,13 +223,22 @@ func (c *Client) Send(ctx context.Context, prompt string, stream bool) CallOutco
 				}
 				if honoring {
 					out.RetryAfterHonored = true
+					out.RetryAfterWait += time.Since(waitStart)
 				}
 				continue
+			}
+
+			// Retries exhausted on a model_reserved 503: classify cleanly as
+			// ErrExtendedRefusal while preserving the honest attempt count.
+			if resp.StatusCode == http.StatusServiceUnavailable && out.ErrorCode == "model_reserved" {
+				out.Total = time.Since(started)
+				out.Err = fmt.Errorf("%w (%s, retry after %ds): %s", ErrExtendedRefusal, out.ErrorCode, retryAfterSec, out.ErrorMessage)
+				return out
 			}
 		}
 
 		out.Total = time.Since(started)
-		out.Err = fmt.Errorf("HTTP %d (%s): %s", resp.StatusCode, errCode, out.ErrorMessage)
+		out.Err = fmt.Errorf("HTTP %d (%s): %s", resp.StatusCode, out.ErrorCode, out.ErrorMessage)
 		return out
 	}
 
@@ -196,7 +247,10 @@ func (c *Client) Send(ctx context.Context, prompt string, stream bool) CallOutco
 }
 
 func (c *Client) buildRequest(ctx context.Context, prompt string, stream bool) (*http.Request, error) {
-	base := strings.TrimRight(c.BaseURL, "/")
+	base, err := ValidateBaseURL(c.BaseURL)
+	if err != nil {
+		return nil, err
+	}
 	var endpoint string
 	var payload map[string]any
 
@@ -245,7 +299,7 @@ func (c *Client) buildRequest(ctx context.Context, prompt string, stream bool) (
 	return req, nil
 }
 
-func (c *Client) readSSE(body io.Reader, started time.Time) (string, time.Duration, bool, error) {
+func (c *Client) readSSE(body io.Reader, started time.Time) (string, time.Duration, bool, string, string, error) {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
@@ -263,9 +317,6 @@ func (c *Client) readSSE(body io.Reader, started time.Time) (string, time.Durati
 		}
 		if strings.HasPrefix(line, "event:") {
 			currentEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-			if c.Profile.Format == FormatAnthropic && currentEvent == "message_stop" {
-				completed = true
-			}
 			continue
 		}
 		if !strings.HasPrefix(line, "data:") {
@@ -273,11 +324,18 @@ func (c *Client) readSSE(body io.Reader, started time.Time) (string, time.Durati
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if c.Profile.Format == FormatOpenAI {
+			if currentEvent == "error" {
+				code, msg := parseSSEErrorPayload([]byte(data))
+				code = sanitizeCode(code, c.APIKey)
+				msg = sanitizeDiagnostic(msg, c.APIKey)
+				return text.String(), ttft, false, code, msg, fmt.Errorf("%w (%s): %s", ErrStreamError, code, msg)
+			}
 			if data == "[DONE]" {
 				completed = true
 				break
 			}
 			var chunk struct {
+				Error   json.RawMessage `json:"error"`
 				Choices []struct {
 					Delta struct {
 						Content          string `json:"content"`
@@ -285,62 +343,88 @@ func (c *Client) readSSE(body io.Reader, started time.Time) (string, time.Durati
 					} `json:"delta"`
 				} `json:"choices"`
 			}
-			if err := json.Unmarshal([]byte(data), &chunk); err == nil && len(chunk.Choices) > 0 {
-				delta := chunk.Choices[0].Delta.Content
-				if delta == "" {
-					delta = chunk.Choices[0].Delta.ReasoningContent
+			if err := json.Unmarshal([]byte(data), &chunk); err == nil {
+				if trimmedErr := bytes.TrimSpace(chunk.Error); len(trimmedErr) > 0 && !bytes.Equal(trimmedErr, []byte("null")) {
+					code, msg := parseSSEErrorPayload([]byte(data))
+					code = sanitizeCode(code, c.APIKey)
+					msg = sanitizeDiagnostic(msg, c.APIKey)
+					return text.String(), ttft, false, code, msg, fmt.Errorf("%w (%s): %s", ErrStreamError, code, msg)
 				}
-				if delta != "" {
-					if !sawFirstToken {
-						ttft = time.Since(started)
-						sawFirstToken = true
+				if len(chunk.Choices) > 0 {
+					delta := chunk.Choices[0].Delta.Content
+					if delta == "" {
+						delta = chunk.Choices[0].Delta.ReasoningContent
 					}
-					text.WriteString(delta)
+					if delta != "" {
+						if !sawFirstToken {
+							ttft = time.Since(started)
+							sawFirstToken = true
+						}
+						text.WriteString(delta)
+					}
 				}
 			}
 			continue
 		}
 
 		// Anthropic SSE frame parsing.
+		// Immediately reject any event: error frame.
+		if currentEvent == "error" {
+			code, msg := parseSSEErrorPayload([]byte(data))
+			code = sanitizeCode(code, c.APIKey)
+			msg = sanitizeDiagnostic(msg, c.APIKey)
+			return text.String(), ttft, false, code, msg, fmt.Errorf("%w (%s): %s", ErrStreamError, code, msg)
+		}
+
 		var ev struct {
-			Type  string `json:"type"`
+			Type  string          `json:"type"`
+			Error json.RawMessage `json:"error"`
 			Delta struct {
 				Type     string `json:"type"`
 				Text     string `json:"text"`
 				Thinking string `json:"thinking"`
 			} `json:"delta"`
 		}
-		if err := json.Unmarshal([]byte(data), &ev); err == nil {
-			if ev.Type == "message_stop" || currentEvent == "message_stop" {
-				completed = true
-				break
+		if err := json.Unmarshal([]byte(data), &ev); err != nil {
+			continue
+		}
+		if ev.Type == "error" || (len(bytes.TrimSpace(ev.Error)) > 0 && !bytes.Equal(bytes.TrimSpace(ev.Error), []byte("null"))) {
+			code, msg := parseSSEErrorPayload([]byte(data))
+			code = sanitizeCode(code, c.APIKey)
+			msg = sanitizeDiagnostic(msg, c.APIKey)
+			return text.String(), ttft, false, code, msg, fmt.Errorf("%w (%s): %s", ErrStreamError, code, msg)
+		}
+		// Require a complete terminal frame: event: message_stop paired with
+		// valid JSON data: {"type":"message_stop"} (never bare event: message_stop + EOF).
+		if currentEvent == "message_stop" && ev.Type == "message_stop" {
+			completed = true
+			break
+		}
+		if ev.Type == "content_block_delta" {
+			piece := ev.Delta.Text
+			if piece == "" {
+				piece = ev.Delta.Thinking
 			}
-			if ev.Type == "content_block_delta" {
-				piece := ev.Delta.Text
-				if piece == "" {
-					piece = ev.Delta.Thinking
+			if piece != "" {
+				if !sawFirstToken {
+					ttft = time.Since(started)
+					sawFirstToken = true
 				}
-				if piece != "" {
-					if !sawFirstToken {
-						ttft = time.Since(started)
-						sawFirstToken = true
-					}
-					text.WriteString(piece)
-				}
+				text.WriteString(piece)
 			}
 		}
 	}
 
 	if err := scanner.Err(); err != nil {
-		return text.String(), ttft, false, fmt.Errorf("%w: %v", ErrTruncatedStream, err)
+		return text.String(), ttft, false, "", "", fmt.Errorf("%w: %s", ErrTruncatedStream, sanitizeDiagnostic(err.Error(), c.APIKey))
 	}
 	if !completed {
-		return text.String(), ttft, false, ErrTruncatedStream
+		return text.String(), ttft, false, "", "", ErrTruncatedStream
 	}
 	if !sawFirstToken {
 		ttft = time.Since(started)
 	}
-	return text.String(), ttft, true, nil
+	return text.String(), ttft, true, "", "", nil
 }
 
 func (c *Client) readJSON(body io.Reader) (string, error) {
@@ -410,9 +494,28 @@ func parseErrorBody(body []byte) (string, string) {
 		if code == "" {
 			code = envelope.Error.Type
 		}
-		return code, envelope.Error.Message
+		if code != "" || envelope.Error.Message != "" {
+			return code, envelope.Error.Message
+		}
+	}
+	var strEnvelope struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(body, &strEnvelope); err == nil && strEnvelope.Error != "" {
+		return "stream_error", strEnvelope.Error
 	}
 	return "", strings.TrimSpace(string(body))
+}
+
+func parseSSEErrorPayload(data []byte) (string, string) {
+	code, msg := parseErrorBody(data)
+	if code == "" {
+		code = "stream_error"
+	}
+	if msg == "" {
+		msg = strings.TrimSpace(string(data))
+	}
+	return code, msg
 }
 
 func scaleDuration(d time.Duration, scale float64) time.Duration {
@@ -440,20 +543,14 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func sanitizeText(s, secret string) string {
-	if secret == "" || s == "" {
-		return s
-	}
-	return strings.ReplaceAll(s, secret, "[REDACTED]")
-}
-
 func sanitizeErr(err error, secret string) error {
-	if err == nil || secret == "" {
+	if err == nil {
+		return nil
+	}
+	orig := err.Error()
+	clean := sanitizeDiagnostic(orig, secret)
+	if clean == orig {
 		return err
 	}
-	msg := err.Error()
-	if !strings.Contains(msg, secret) {
-		return err
-	}
-	return errors.New(strings.ReplaceAll(msg, secret, "[REDACTED]"))
+	return errors.New(clean)
 }

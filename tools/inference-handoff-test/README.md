@@ -1,21 +1,29 @@
 # inference-handoff-test
 
-`inference-handoff-test` is a zero-dependency Go harness (`#2151`) for verifying OpenAI (`/v1/chat/completions`) and Anthropic (`/v1/messages`) streaming, retry, refusal, cancellation, and transition-hold behavior across model handoffs and outages. Every scenario runs deterministically 100% offline against a loopback HTTP/SSE mock server in milliseconds (`--mode offline` and `go test -race ./...`), and the same CLI can probe a live gateway during hardware qualification windows (`--mode live`).
+`inference-handoff-test` is a zero-dependency Go harness (`#2151`) for verifying OpenAI (`/v1/chat/completions`) and Anthropic (`/v1/messages`) streaming, retry, refusal, cancellation, and transition-hold behavior across model handoffs and outages. Every scenario runs deterministically 100% offline against a loopback HTTP/SSE mock server (`--mode offline` and `go test -race ./...`), and the same CLI can probe a live gateway during hardware qualification windows (`--mode live`).
+
+## Client profiles: measured baseline vs synthetic fast-fail
+
+Client presets in [`internal/harness/profiles.go`](internal/harness/profiles.go) separate the **measured baseline behaviors** recorded in [`docs/evaluations/inference-handoff.md`](../../docs/evaluations/inference-handoff.md) from an explicit **synthetic fast-fail check** (`--fast-fail-on-reserved`):
+
+- **Measured baseline presets (`--client pi|claude-code|codex|hermes`):** All four measured clients retried both pre-header TCP drops and mid-SSE cuts into two engine starts (`RetryOnPreHeader: true`, `RetryOnMidStream: true`). Persistent `503` retry counts match the evaluation: `pi` (`3` retries / `4` POSTs, exponential `~2 s / 4 s / 8 s`), `claude-code` (`5` retries / `6` POSTs, Anthropic `/v1/messages`), `codex` (`12` retries / `13` POSTs, `~2 s` fixed cadence — note live Codex `0.180.0` speaks OpenAI native Responses `/v1/responses`, whereas this harness emulates its retry cadence synthetically over Chat Completions `/v1/chat/completions`), and `hermes` (`13` retries / `14` POSTs, `HonorRetryAfter: false` — never silently overridden to `true`).
+- **Format propagation:** Passing `--client claude-code` runs all non-OpenAI-specific scenarios over Anthropic `/v1/messages` with `x-api-key` and strict Anthropic SSE validation (`event: message_stop` paired with valid JSON `data: {"type":"message_stop"}`, rejecting `event: error` frames). `healthy-stream-openai` and `healthy-stream-anthropic` always exercise their respective wire formats.
+- **Synthetic fast-fail check (`--fast-fail-on-reserved`):** None of the measured real clients currently special-case a custom `model_reserved` code to abort on attempt `1`. By default, `extended-refusal-503` verifies that the *server* returns fast pre-dispatch `HTTP 503 + Retry-After: 30 + model_reserved` with `0` engine acceptances across the profile's real measured retry count. Pass `--fast-fail-on-reserved` to exercise the synthetic/ideal attempt-1 fast-fail behavior.
 
 ## Scenarios
 
-| Scenario | Format / Profile | What it verifies |
-| --- | --- | --- |
-| `healthy-stream-openai` | OpenAI SSE (`pi`) | Complete SSE payload ending with `[DONE]`, `engine_acceptances == 1`, `leaked_generations == 0`, `duplicate_starts == 0`. |
-| `healthy-stream-anthropic` | Anthropic SSE (`claude-code`) | Complete SSE payload ending with `message_stop`, `engine_acceptances == 1`, `leaked_generations == 0`, `duplicate_starts == 0`. |
-| `brief-503-retry-after` | OpenAI SSE (`pi`) | Transient `HTTP 503` + `Retry-After: 1` recovers cleanly on retry with `retry_after_honored == true` and `engine_acceptances == 1`. |
-| `extended-refusal-503` | OpenAI SSE (`pi`) | Exclusive reservation refusal (`HTTP 503` + `Retry-After: 30` + JSON `model_reserved`) fails fast on attempt 1 with `engine_acceptances == 0` and preserves the actionable error message. |
-| `pre-header-drop` | OpenAI SSE (`pi`) | Upstream accepts POST and drops TCP before headers; verifies retry behavior and explicitly flags `engine_acceptances == 2` (`duplicate_starts == 1`, `duplicate_start_detected == true`). |
-| `mid-sse-cut` | OpenAI SSE (`pi`) | Upstream sends `HTTP 200` and the first delta then drops TCP without `[DONE]`; verifies incomplete-stream detection (`stream_complete == false`, never treated as success). |
-| `client-cancel-during-hold` | OpenAI SSE (`pi`) | Caller disconnects while held in the pre-dispatch Transition Holder; verifies `engine_acceptances == 0` and `leaked_generations == 0`. |
-| `transition-hold-wake` | OpenAI SSE (`pi`) | Pre-dispatch hold simulating Glimmer `0 -> 1` wake (`--wake-hold`, default `150ms` offline vs `~15 s` real) releases once Ready with `engine_acceptances == 1` and `0` aborted sessions. |
-| `transition-hold-shrink` | OpenAI SSE (`pi`) | Pre-dispatch hold simulating GLM `TP2 <-> 1-Spark` shrink (`--shrink-hold`, default `250ms` offline vs `~40 s` real) releases once Ready with `engine_acceptances == 1` and `0` aborted sessions. |
-| `in-flight-drain-barrier` | OpenAI SSE (`pi`) | Active SSE stream finishes uninterrupted while a concurrent arrival waits behind the drain barrier (`max_concurrent_engine_streams == 1`, `leaked_generations == 0`, `duplicate_starts == 0`). |
+| Scenario | Default format / profile | What it verifies offline (`--mode offline`) | Live mode (`--mode live`) |
+| --- | --- | --- | --- |
+| `healthy-stream-openai` | OpenAI SSE (`pi`) | Complete SSE payload ending with `[DONE]` (rejecting any in-band JSON `"error"` chunk), `engine_acceptances == 1`, `leaked_generations == 0`, `duplicate_starts == 0`. | Runs by default against `--base-url`. |
+| `healthy-stream-anthropic` | Anthropic SSE (`claude-code`) | Complete SSE payload ending with `event: message_stop` + JSON `{"type":"message_stop"}` (rejecting bare `event: message_stop` + EOF or `event: error`), `engine_acceptances == 1`, `leaked_generations == 0`, `duplicate_starts == 0`. | Runs by default against `--base-url`. |
+| `brief-503-retry-after` | Selected profile (`pi` default) | Transient `HTTP 503 + Retry-After: 1` recovers cleanly with `engine_acceptances == 1`; asserts wall-clock wait `>= 80%` of scaled `Retry-After` when `HonorRetryAfter` is true (and preserves `retry_after_honored == false` for `hermes`). | `skip` unless `--live-expect-transition` is passed (then requires observed `503` retry recovery; immediate `200` fails). |
+| `extended-refusal-503` | Selected profile (`pi` default) | Server returns fast pre-dispatch `HTTP 503 + Retry-After: 30 + model_reserved` with `0` engine acceptances and actionable body across the profile's measured retries (or `1` attempt with `--fast-fail-on-reserved`). | `skip` unless `--live-expect-refusal` is passed (then requires observed `503` + `Retry-After` + `model_reserved`; immediate `200` fails). |
+| `pre-header-drop` | Selected profile (`pi` default) | Upstream accepts POST and drops TCP before headers; verifies retry behavior and explicitly flags `engine_acceptances == 2` (`duplicate_starts == 1`, `duplicate_start_detected == true`). | Always `skip` (requires local fault injection). |
+| `mid-sse-cut` | Selected profile (`pi` default) | Upstream sends `HTTP 200` and the first delta then drops TCP without its terminal marker; verifies incomplete-stream detection (`mid_stream_cuts == 1`, never accepted as complete) and flags the measured client retry into `engine_acceptances == 2` (`duplicate_starts == 1`). | Always `skip` (requires local fault injection). |
+| `client-cancel-during-hold` | Selected profile (`pi` default) | Caller disconnects while held in the pre-dispatch Transition Holder; verifies `engine_acceptances == 0` and `leaked_generations == 0` (unit tests also inject `IgnoreCancel: true` to prove a leaky holder/engine increments `leaked_generations > 0` and fails the scenario). | `skip` unless `--live-expect-transition` is passed (then requires pre-completion cancel; immediate `200` fails). |
+| `transition-hold-wake` | Selected profile (`pi` default) | Pre-dispatch hold simulating Glimmer `0 -> 1` wake (`--wake-hold`, default `150ms` offline) releases once Ready with `engine_acceptances == 1` and `0` aborted sessions. | `skip` unless `--live-expect-transition` is passed (then requires TTFT `>= --live-min-hold` or observed `503` retry; immediate `200` fails). |
+| `transition-hold-shrink` | Selected profile (`pi` default) | Pre-dispatch hold simulating GLM `TP2 <-> 1-Spark` shrink (`--shrink-hold`, default `250ms` offline) releases once Ready with `engine_acceptances == 1` and `0` aborted sessions. | `skip` unless `--live-expect-transition` is passed (then requires TTFT `>= --live-min-hold` or observed `503` retry; immediate `200` fails). |
+| `in-flight-drain-barrier` | Selected profile (`pi` default) | Active SSE stream finishes uninterrupted while a concurrent arrival waits behind the drain barrier (`max_concurrent_engine_streams == 1`, `leaked_generations == 0`, `duplicate_starts == 0`). | Always `skip` (requires local fault injection). |
 
 ## Offline CI verification
 
@@ -28,11 +36,13 @@ mise x go@1.27.5 -- go test -count=1 -v -race ./...
 mise x go@1.27.5 -- go run ./cmd/inference-handoff-test --mode offline --json
 ```
 
-Pass `--scenario <name>` (or a comma-separated list) and `--client pi|claude-code|codex|hermes` to target individual scenarios or client retry profiles from [`docs/evaluations/inference-handoff.md`](../../docs/evaluations/inference-handoff.md).
+Pass `--scenario <name>` (or a comma-separated list), `--client pi|claude-code|codex|hermes`, and optionally `--fast-fail-on-reserved` to target individual scenarios or client profiles.
 
 ## Live gateway qualification
 
-During an authorized hardware qualification window, pass `--mode live` and supply the gateway API key strictly through an environment variable (`INFERENCE_API_KEY` by default, configurable via `--api-key-env`). The tool injects `Authorization: Bearer` (OpenAI) or `x-api-key` (Anthropic) directly on outbound requests and never prints, logs, or serializes API keys or URL credentials.
+During an authorized hardware qualification window, pass `--mode live` and supply the gateway API key strictly through an environment variable (`INFERENCE_API_KEY` by default, configurable via `--api-key-env`). `--base-url` is validated with `net/url.Parse` (`http`/`https` scheme + host only; embedded credentials and query strings are rejected without echoing the raw URL), automatic HTTP redirects are disabled (`http.ErrUseLastResponse`) so `Authorization` / `x-api-key` headers can never be forwarded cross-host, and all upstream error codes/messages and transport errors are sanitized before appearing in reports.
+
+In `--mode live`, backend-side counters (`engine_acceptances`, `leaked_generations`, `duplicate_starts`) are unavailable from the client perspective and serialize as `null` in JSON (`n/a` in text output) rather than fabricating `0`. Pair live rehearsal runs with TensorFold `/metrics` and `spark-memguard` metrics to verify backend acceptances and leak freedom.
 
 ```sh
 export INFERENCE_API_KEY='<gateway-key>'
@@ -45,4 +55,4 @@ mise x go@1.27.5 -- go run ./cmd/inference-handoff-test \
   --json
 ```
 
-Fault-injection scenarios that require cutting local TCP sockets (`pre-header-drop`, `mid-sse-cut`, `in-flight-drain-barrier`) are automatically marked `skip` in `--mode live` and remain verified in `--mode offline`. See [`docs/compute/inference-elasticity.md`](../../docs/compute/inference-elasticity.md) for the transition-hold architecture and hardware qualification gates.
+During an active reservation or transition rehearsal, opt into strict live transition/refusal assertions with `--live-expect-refusal` (for `extended-refusal-503`) or `--live-expect-transition` (for `brief-503-retry-after`, `transition-hold-wake`, `transition-hold-shrink`, and `client-cancel-during-hold`, with `--live-min-hold` controlling the minimum observed hold TTFT threshold). See [`docs/compute/inference-elasticity.md`](../../docs/compute/inference-elasticity.md) for the transition-hold architecture and hardware qualification gates.

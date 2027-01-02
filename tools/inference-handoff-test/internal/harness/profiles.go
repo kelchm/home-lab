@@ -15,83 +15,115 @@ const (
 )
 
 // ClientProfile captures the retry budget, backoff curve, and wire format of an
-// inference client measured in docs/evaluations/inference-handoff.md.
+// inference client.
+//
+// The package presets (ProfilePi, ProfileClaudeCode, ProfileCodex,
+// ProfileHermes) model the measured baseline behaviors recorded in
+// docs/evaluations/inference-handoff.md:
+//   - All four measured clients retried both pre-header TCP drops and mid-SSE
+//     cuts into two engine starts (RetryOnPreHeader=true, RetryOnMidStream=true).
+//   - On persistent HTTP 503 responses, measured retry counts were:
+//     pi=3 (4 POSTs), claude-code=5 (6 POSTs), codex=12 (13 POSTs),
+//     hermes=13 (14 POSTs).
+//   - Hermes retried brief 503 refusals without honoring a 1 s Retry-After
+//     header (HonorRetryAfter=false).
+//   - None of the measured clients special-case a custom model_reserved code to
+//     fail fast on attempt 1 (FastFailOnReserved=false). Enable synthetic
+//     fast-fail explicitly with WithFastFailOnReserved / --fast-fail-on-reserved.
+//   - Note on Codex: live Codex 0.180.0 uses OpenAI native Responses
+//     (/v1/responses); this harness synthetically emulates its retry cadence
+//     over OpenAI Chat Completions (/v1/chat/completions).
 type ClientProfile struct {
-	Name              string
-	Format            WireFormat
-	MaxRetries        int
-	BaseBackoff       time.Duration
-	BackoffMultiplier float64
-	HonorRetryAfter   bool
-	RetryOnPreHeader  bool
-	RetryOnMidStream  bool
-	// MaxRetryAfter caps how long a client will wait on an explicit Retry-After
-	// header before failing fast (e.g., Pi's ~14 s retry budget refuses a 30 s
-	// --glm off reservation immediately instead of sleeping through the outage).
+	Name               string
+	Format             WireFormat
+	MaxRetries         int
+	BaseBackoff        time.Duration
+	BackoffMultiplier  float64
+	HonorRetryAfter    bool
+	RetryOnPreHeader   bool
+	RetryOnMidStream   bool
+	FastFailOnReserved bool
+	// MaxRetryAfter, when > 0, enables synthetic fast-fail when an explicit
+	// Retry-After header exceeds this threshold. Zero in measured baselines.
 	MaxRetryAfter time.Duration
 }
 
-// Measured client profiles from docs/evaluations/inference-handoff.md.
+// Measured baseline client profiles from docs/evaluations/inference-handoff.md.
 var (
-	// ProfilePi models Pi 1.12.0: Chat Completions SSE, 3 retries (4 POSTs total)
-	// with ~2 s, ~4 s, ~8 s exponential backoff (~14 s total budget).
+	// ProfilePi models measured Pi 1.12.0 behavior: Chat Completions SSE,
+	// 3 retries (4 POSTs total on persistent 503) with ~2 s, ~4 s, ~8 s
+	// exponential backoff, honoring Retry-After, retrying pre-header drops and
+	// mid-SSE cuts.
 	ProfilePi = ClientProfile{
-		Name:              "pi",
-		Format:            FormatOpenAI,
-		MaxRetries:        3,
-		BaseBackoff:       2 * time.Second,
-		BackoffMultiplier: 2.0,
-		HonorRetryAfter:   true,
-		RetryOnPreHeader:  true,
-		RetryOnMidStream:  false,
-		MaxRetryAfter:     14 * time.Second,
+		Name:               "pi",
+		Format:             FormatOpenAI,
+		MaxRetries:         3,
+		BaseBackoff:        2 * time.Second,
+		BackoffMultiplier:  2.0,
+		HonorRetryAfter:    true,
+		RetryOnPreHeader:   true,
+		RetryOnMidStream:   true,
+		FastFailOnReserved: false,
 	}
 
-	// ProfileClaudeCode models Claude Code 2.1.358: Anthropic Messages SSE,
-	// 5 retries (6 POSTs total) with growing backoff.
+	// ProfileClaudeCode models measured Claude Code 2.1.358 behavior: Anthropic
+	// Messages SSE (/v1/messages), 5 retries (6 POSTs total on persistent 503
+	// by cutoff) with growing backoff, honoring Retry-After, retrying pre-header
+	// drops and mid-SSE cuts.
 	ProfileClaudeCode = ClientProfile{
-		Name:              "claude-code",
-		Format:            FormatAnthropic,
-		MaxRetries:        5,
-		BaseBackoff:       2 * time.Second,
-		BackoffMultiplier: 1.8,
-		HonorRetryAfter:   true,
-		RetryOnPreHeader:  true,
-		RetryOnMidStream:  false,
-		MaxRetryAfter:     25 * time.Second,
+		Name:               "claude-code",
+		Format:             FormatAnthropic,
+		MaxRetries:         5,
+		BaseBackoff:        2 * time.Second,
+		BackoffMultiplier:  1.8,
+		HonorRetryAfter:    true,
+		RetryOnPreHeader:   true,
+		RetryOnMidStream:   true,
+		FastFailOnReserved: false,
 	}
 
-	// ProfileCodex models Codex 0.180.0: streaming OpenAI wire format, ~2 s
-	// fixed retry cadence up to 12 retries (13 POSTs total).
+	// ProfileCodex models measured Codex 0.180.0 retry cadence (~2 s fixed
+	// intervals, 12 retries / 13 POSTs total on persistent 503 by cutoff,
+	// retrying pre-header drops and mid-SSE cuts). Live Codex uses OpenAI native
+	// Responses (/v1/responses); this profile emulates its retry behavior
+	// synthetically over Chat Completions (/v1/chat/completions).
 	ProfileCodex = ClientProfile{
-		Name:              "codex",
-		Format:            FormatOpenAI,
-		MaxRetries:        12,
-		BaseBackoff:       2 * time.Second,
-		BackoffMultiplier: 1.0,
-		HonorRetryAfter:   true,
-		RetryOnPreHeader:  true,
-		RetryOnMidStream:  false,
-		MaxRetryAfter:     25 * time.Second,
+		Name:               "codex",
+		Format:             FormatOpenAI,
+		MaxRetries:         12,
+		BaseBackoff:        2 * time.Second,
+		BackoffMultiplier:  1.0,
+		HonorRetryAfter:    true,
+		RetryOnPreHeader:   true,
+		RetryOnMidStream:   true,
+		FastFailOnReserved: false,
 	}
 
-	// ProfileHermes models Hermes 1.1.2: Chat Completions SSE, up to 13 retries
-	// (14 POSTs total); measured retrying brief refusals without honoring a full
-	// 1 s Retry-After pause.
+	// ProfileHermes models measured Hermes 1.1.2 behavior: Chat Completions SSE
+	// (via the spark alias in live deployments), 13 retries (14 POSTs total on
+	// persistent 503 by cutoff), NOT honoring Retry-After on temporary refusals,
+	// retrying pre-header drops and mid-SSE cuts.
 	ProfileHermes = ClientProfile{
-		Name:              "hermes",
-		Format:            FormatOpenAI,
-		MaxRetries:        13,
-		BaseBackoff:       200 * time.Millisecond,
-		BackoffMultiplier: 1.0,
-		HonorRetryAfter:   false,
-		RetryOnPreHeader:  true,
-		RetryOnMidStream:  false,
-		MaxRetryAfter:     20 * time.Second,
+		Name:               "hermes",
+		Format:             FormatOpenAI,
+		MaxRetries:         13,
+		BaseBackoff:        200 * time.Millisecond,
+		BackoffMultiplier:  1.0,
+		HonorRetryAfter:    false,
+		RetryOnPreHeader:   true,
+		RetryOnMidStream:   true,
+		FastFailOnReserved: false,
 	}
 )
 
-// LookupProfile returns a named ClientProfile preset.
+// WithFastFailOnReserved returns a copy of p configured for the synthetic/ideal
+// fast-fail check on explicit model_reserved 503 refusals.
+func (p ClientProfile) WithFastFailOnReserved() ClientProfile {
+	p.FastFailOnReserved = true
+	return p
+}
+
+// LookupProfile returns a named measured baseline ClientProfile preset.
 func LookupProfile(name string) (ClientProfile, error) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "", "pi":

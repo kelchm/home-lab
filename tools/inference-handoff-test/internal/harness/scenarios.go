@@ -41,15 +41,22 @@ func AllScenarioNames() []string {
 
 // RunnerConfig controls offline or live scenario execution.
 type RunnerConfig struct {
-	Mode               Mode
-	BaseURL            string
-	Model              string
-	APIKey             string // Loaded from env by caller; never serialized or logged.
-	Timeout            time.Duration
-	ClientOverride     string
-	WakeHoldDuration   time.Duration
-	ShrinkHoldDuration time.Duration
-	BackoffScale       float64
+	Mode                 Mode
+	BaseURL              string
+	Model                string
+	APIKey               string // Loaded from env by caller; never serialized or logged.
+	Timeout              time.Duration
+	ClientOverride       string
+	WakeHoldDuration     time.Duration
+	ShrinkHoldDuration   time.Duration
+	BackoffScale         float64
+	FastFailOnReserved   bool
+	LiveExpectRefusal    bool
+	LiveExpectTransition bool
+	LiveMinHold          time.Duration
+	// MockIgnoreCancel injects a broken Transition Holder / engine that ignores
+	// client cancellation in offline mode, used by tests to verify leak detection.
+	MockIgnoreCancel bool
 }
 
 // DefaultConfig returns deterministic offline defaults.
@@ -61,6 +68,7 @@ func DefaultConfig() RunnerConfig {
 		WakeHoldDuration:   150 * time.Millisecond,
 		ShrinkHoldDuration: 250 * time.Millisecond,
 		BackoffScale:       0.02,
+		LiveMinHold:        time.Second,
 	}
 }
 
@@ -118,6 +126,9 @@ func Run(ctx context.Context, cfg RunnerConfig, scenarios []string) (Report, err
 	if cfg.ShrinkHoldDuration <= 0 {
 		cfg.ShrinkHoldDuration = 250 * time.Millisecond
 	}
+	if cfg.LiveMinHold <= 0 {
+		cfg.LiveMinHold = time.Second
+	}
 	if cfg.BackoffScale <= 0 {
 		if cfg.Mode == ModeOffline {
 			cfg.BackoffScale = 0.02
@@ -125,8 +136,12 @@ func Run(ctx context.Context, cfg RunnerConfig, scenarios []string) (Report, err
 			cfg.BackoffScale = 1.0
 		}
 	}
-	if cfg.Mode == ModeLive && strings.TrimSpace(cfg.BaseURL) == "" {
-		return Report{}, errors.New("live mode requires --base-url")
+	if cfg.Mode == ModeLive {
+		validatedURL, err := ValidateBaseURL(cfg.BaseURL)
+		if err != nil {
+			return Report{}, err
+		}
+		cfg.BaseURL = validatedURL
 	}
 	if cfg.ClientOverride != "" {
 		if _, err := LookupProfile(cfg.ClientOverride); err != nil {
@@ -164,12 +179,14 @@ func Run(ctx context.Context, cfg RunnerConfig, scenarios []string) (Report, err
 }
 
 func profileFor(cfg RunnerConfig, fallback ClientProfile) ClientProfile {
-	if cfg.ClientOverride == "" {
-		return fallback
+	p := fallback
+	if cfg.ClientOverride != "" {
+		if looked, err := LookupProfile(cfg.ClientOverride); err == nil {
+			p = looked
+		}
 	}
-	p, err := LookupProfile(cfg.ClientOverride)
-	if err != nil {
-		return fallback
+	if cfg.FastFailOnReserved {
+		p = p.WithFastFailOnReserved()
 	}
 	return p
 }
@@ -245,15 +262,23 @@ func offlineHealthyStream(ctx context.Context, cfg RunnerConfig, name string, fo
 	})
 }
 
+func retryAfterTimingSatisfied(elapsed time.Duration, retryAfterSec int, scale float64) (bool, time.Duration) {
+	if scale <= 0 {
+		scale = 1.0
+	}
+	expected := scaleDuration(time.Duration(retryAfterSec)*time.Second, scale)
+	minWait := time.Duration(float64(expected) * 0.8)
+	return elapsed >= minWait, minWait
+}
+
 func offlineBrief503RetryAfter(ctx context.Context, cfg RunnerConfig) ScenarioResult {
 	profile := profileFor(cfg, ProfilePi)
-	profile.Format = FormatOpenAI
-	profile.HonorRetryAfter = true
 
+	const retryAfterSec = 1
 	srv := NewMockServer(MockConfig{
 		Model:                cfg.Model,
 		Initial503Count:      1,
-		Initial503RetryAfter: 1,
+		Initial503RetryAfter: retryAfterSec,
 		Chunks:               []string{"recovered", " cleanly"},
 	})
 	defer srv.Close()
@@ -267,29 +292,58 @@ func offlineBrief503RetryAfter(ctx context.Context, cfg RunnerConfig) ScenarioRe
 	out := client.Send(ctx, "Ping after transient 503.", true)
 	stats := srv.Stats()
 
-	ok := out.Err == nil &&
-		out.HTTPStatus == 200 &&
-		out.Attempts == 2 &&
-		out.StreamComplete &&
-		out.RetryAfterHonored &&
-		out.Payload == "recovered cleanly" &&
-		stats.EngineAcceptances == 1 &&
-		stats.LeakedGenerations == 0 &&
-		stats.DuplicateStarts(1) == 0
+	timingOK, minWait := retryAfterTimingSatisfied(out.Total, retryAfterSec, cfg.BackoffScale)
+	waitTimingOK, _ := retryAfterTimingSatisfied(out.RetryAfterWait, retryAfterSec, cfg.BackoffScale)
 
-	msg := "transient 503 + Retry-After: 1 recovered cleanly with 1 acceptance"
-	if !ok {
-		msg = fmt.Sprintf("recovery assertion failed: status=%d attempts=%d acceptances=%d retry_after_honored=%t err=%v",
-			out.HTTPStatus, out.Attempts, stats.EngineAcceptances, out.RetryAfterHonored, out.Err)
+	var ok bool
+	var msg string
+	if profile.HonorRetryAfter {
+		ok = out.Err == nil &&
+			out.HTTPStatus == 200 &&
+			out.Attempts == 2 &&
+			out.StreamComplete &&
+			out.RetryAfterHonored &&
+			timingOK &&
+			waitTimingOK &&
+			out.Payload == "recovered cleanly" &&
+			stats.EngineAcceptances == 1 &&
+			stats.LeakedGenerations == 0 &&
+			stats.DuplicateStarts(1) == 0
+		msg = fmt.Sprintf("transient 503 + Retry-After: %d recovered cleanly after %dms (>= %dms threshold) with 1 acceptance",
+			retryAfterSec, out.RetryAfterWait.Milliseconds(), minWait.Milliseconds())
+		if !ok {
+			msg = fmt.Sprintf("recovery/timing assertion failed: status=%d attempts=%d acceptances=%d retry_after_honored=%t wait=%dms total=%dms min=%dms err=%v",
+				out.HTTPStatus, out.Attempts, stats.EngineAcceptances, out.RetryAfterHonored,
+				out.RetryAfterWait.Milliseconds(), out.Total.Milliseconds(), minWait.Milliseconds(), out.Err)
+		}
+	} else {
+		// Measured Hermes baseline does not honor Retry-After; verify honest
+		// non-honoring recovery without silently overriding the profile.
+		ok = out.Err == nil &&
+			out.HTTPStatus == 200 &&
+			out.Attempts == 2 &&
+			out.StreamComplete &&
+			!out.RetryAfterHonored &&
+			out.Payload == "recovered cleanly" &&
+			stats.EngineAcceptances == 1 &&
+			stats.LeakedGenerations == 0 &&
+			stats.DuplicateStarts(1) == 0
+		msg = fmt.Sprintf("transient 503 recovered cleanly with 1 acceptance (profile %s does not honor Retry-After per measured baseline)", profile.Name)
+		if !ok {
+			msg = fmt.Sprintf("non-Retry-After recovery assertion failed: status=%d attempts=%d acceptances=%d retry_after_honored=%t err=%v",
+				out.HTTPStatus, out.Attempts, stats.EngineAcceptances, out.RetryAfterHonored, out.Err)
+		}
 	}
 	return buildResult(ScenarioBrief503RetryAfter, ModeOffline, profile, ok, out, stats, 1, msg, map[string]any{
-		"refusals": stats.Refusals,
+		"refusals":                    stats.Refusals,
+		"retry_after_expected_honor":  profile.HonorRetryAfter,
+		"retry_after_wait_ms":         out.RetryAfterWait.Milliseconds(),
+		"retry_after_min_required_ms": minWait.Milliseconds(),
 	})
 }
 
 func offlineExtendedRefusal503(ctx context.Context, cfg RunnerConfig) ScenarioResult {
 	profile := profileFor(cfg, ProfilePi)
-	profile.Format = FormatOpenAI
 
 	refuseMsg := fmt.Sprintf("%s is offline for an exclusive Spark reservation (--glm off); retry after 30s", cfg.Model)
 	srv := NewMockServer(MockConfig{
@@ -310,9 +364,14 @@ func offlineExtendedRefusal503(ctx context.Context, cfg RunnerConfig) ScenarioRe
 	out := client.Send(ctx, "Prompt during --glm off reservation.", true)
 	stats := srv.Stats()
 
+	expectedAttempts := profile.MaxRetries + 1
+	if profile.FastFailOnReserved || (profile.MaxRetryAfter > 0 && 30*time.Second > profile.MaxRetryAfter) {
+		expectedAttempts = 1
+	}
+
 	ok := errors.Is(out.Err, ErrExtendedRefusal) &&
 		out.HTTPStatus == 503 &&
-		out.Attempts == 1 &&
+		out.Attempts == expectedAttempts &&
 		out.RetryAfterSeconds == 30 &&
 		out.ErrorCode == "model_reserved" &&
 		strings.Contains(out.ErrorMessage, "--glm off") &&
@@ -320,21 +379,26 @@ func offlineExtendedRefusal503(ctx context.Context, cfg RunnerConfig) ScenarioRe
 		stats.LeakedGenerations == 0 &&
 		stats.DuplicateStarts(1) == 0
 
-	msg := "extended 503 model_reserved failed fast with 0 engine acceptances"
+	var msg string
+	if profile.FastFailOnReserved {
+		msg = "synthetic fast-fail on 503 model_reserved aborted on attempt 1 with 0 engine acceptances"
+	} else {
+		msg = fmt.Sprintf("server returned pre-dispatch 503 + Retry-After: 30 + model_reserved across %d measured client attempts with 0 engine acceptances", out.Attempts)
+	}
 	if !ok {
-		msg = fmt.Sprintf("expected fast fail on model_reserved: status=%d attempts=%d code=%q retry_after=%d acceptances=%d err=%v",
-			out.HTTPStatus, out.Attempts, out.ErrorCode, out.RetryAfterSeconds, stats.EngineAcceptances, out.Err)
+		msg = fmt.Sprintf("extended refusal assertion failed: status=%d attempts=%d (expected %d) code=%q retry_after=%d acceptances=%d err=%v",
+			out.HTTPStatus, out.Attempts, expectedAttempts, out.ErrorCode, out.RetryAfterSeconds, stats.EngineAcceptances, out.Err)
 	}
 	return buildResult(ScenarioExtendedRefusal503, ModeOffline, profile, ok, out, stats, 1, msg, map[string]any{
-		"fail_fast":             out.Attempts == 1,
+		"fast_fail_mode":        profile.FastFailOnReserved,
+		"expected_attempts":     expectedAttempts,
+		"refusals":              stats.Refusals,
 		"actionable_error_body": out.ErrorMessage,
 	})
 }
 
 func offlinePreHeaderDrop(ctx context.Context, cfg RunnerConfig) ScenarioResult {
 	profile := profileFor(cfg, ProfilePi)
-	profile.Format = FormatOpenAI
-	profile.RetryOnPreHeader = true
 
 	srv := NewMockServer(MockConfig{
 		Model:              cfg.Model,
@@ -354,8 +418,8 @@ func offlinePreHeaderDrop(ctx context.Context, cfg RunnerConfig) ScenarioResult 
 	dupStarts := stats.DuplicateStarts(1)
 	duplicateDetected := dupStarts > 0
 
-	// This scenario validates both retry recovery AND that the harness detects
-	// and flags the duplicate engine start caused by retrying after an ambiguous
+	// Validates measured client retry behavior AND that the harness detects and
+	// flags the duplicate engine start caused by retrying after an ambiguous
 	// pre-header drop (matching docs/evaluations/inference-handoff.md).
 	ok := out.Err == nil &&
 		out.HTTPStatus == 200 &&
@@ -380,13 +444,11 @@ func offlinePreHeaderDrop(ctx context.Context, cfg RunnerConfig) ScenarioResult 
 
 func offlineMidSSECut(ctx context.Context, cfg RunnerConfig) ScenarioResult {
 	profile := profileFor(cfg, ProfilePi)
-	profile.Format = FormatOpenAI
-	profile.RetryOnMidStream = false
 
 	srv := NewMockServer(MockConfig{
 		Model:          cfg.Model,
 		MidSSECutCount: 1,
-		Chunks:         []string{"partial-delta", "-never-sent"},
+		Chunks:         []string{"partial-delta", "-completed"},
 	})
 	defer srv.Close()
 
@@ -399,32 +461,62 @@ func offlineMidSSECut(ctx context.Context, cfg RunnerConfig) ScenarioResult {
 	out := client.Send(ctx, "Prompt cut mid-SSE.", true)
 	stats := srv.Stats()
 
+	if profile.RetryOnMidStream {
+		// Measured baseline clients retry after a truncated mid-SSE stream,
+		// producing 2 engine starts (matching docs/evaluations/inference-handoff.md).
+		// Verify both that attempt 1's truncated stream was detected/rejected
+		// (MidStreamCuts == 1) AND that the duplicate engine start is flagged.
+		dupStarts := stats.DuplicateStarts(1)
+		ok := out.Err == nil &&
+			out.HTTPStatus == 200 &&
+			out.Attempts == 2 &&
+			out.MidStreamCuts == 1 &&
+			out.StreamComplete &&
+			out.Payload == "partial-delta-completed" &&
+			stats.EngineAcceptances == 2 &&
+			dupStarts == 1 &&
+			stats.LeakedGenerations == 0
+
+		msg := "detected truncated mid-SSE stream (mid_stream_cuts=1); measured profile retried into duplicate start (engine_acceptances=2, duplicate_starts=1)"
+		if !ok {
+			msg = fmt.Sprintf("expected truncated-stream detection + measured retry duplicate start: status=%d attempts=%d cuts=%d complete=%t acceptances=%d dup=%d err=%v",
+				out.HTTPStatus, out.Attempts, out.MidStreamCuts, out.StreamComplete, stats.EngineAcceptances, dupStarts, out.Err)
+		}
+		return buildResult(ScenarioMidSSECut, ModeOffline, profile, ok, out, stats, 1, msg, map[string]any{
+			"truncated_stream_detected": out.MidStreamCuts > 0,
+			"mid_stream_cuts":           out.MidStreamCuts,
+			"duplicate_start_detected":  dupStarts > 0,
+		})
+	}
+
 	truncatedDetected := errors.Is(out.Err, ErrTruncatedStream) && !out.StreamComplete
 	ok := truncatedDetected &&
 		out.HTTPStatus == 200 &&
+		out.MidStreamCuts == 1 &&
 		out.Payload == "partial-delta" &&
 		stats.EngineAcceptances == 1 &&
 		stats.DuplicateStarts(1) == 0 &&
 		stats.CompletedGenerations == 0
 
-	msg := "truncated mid-SSE stream detected and rejected (never treated as success)"
+	msg := "truncated mid-SSE stream detected and rejected without retry"
 	if !ok {
 		msg = fmt.Sprintf("expected truncated stream error: status=%d complete=%t payload=%q acceptances=%d err=%v",
 			out.HTTPStatus, out.StreamComplete, out.Payload, stats.EngineAcceptances, out.Err)
 	}
 	return buildResult(ScenarioMidSSECut, ModeOffline, profile, ok, out, stats, 1, msg, map[string]any{
 		"truncated_stream_detected": truncatedDetected,
+		"mid_stream_cuts":           out.MidStreamCuts,
 		"partial_payload_bytes":     len(out.Payload),
 	})
 }
 
 func offlineClientCancelDuringHold(ctx context.Context, cfg RunnerConfig) ScenarioResult {
 	profile := profileFor(cfg, ProfilePi)
-	profile.Format = FormatOpenAI
 
 	srv := NewMockServer(MockConfig{
-		Model:       cfg.Model,
-		StartInHold: true,
+		Model:        cfg.Model,
+		StartInHold:  true,
+		IgnoreCancel: cfg.MockIgnoreCancel,
 	})
 	defer srv.Close()
 
@@ -452,12 +544,13 @@ func offlineClientCancelDuringHold(ctx context.Context, cfg RunnerConfig) Scenar
 	}
 	<-done
 
-	// Wait for the server's Transition Holder to observe the caller TCP disconnect
-	// before the backend later turns Ready and releases the hold gate.
-	waitUntil(500*time.Millisecond, func() bool {
+	// Wait briefly for the Transition Holder to observe the caller TCP
+	// disconnect before the backend turns Ready and releases the hold gate.
+	waitUntil(60*time.Millisecond, func() bool {
 		return srv.Stats().CanceledDuringHold >= 1
 	})
 	srv.ReleaseHold()
+	srv.WaitIdle(500 * time.Millisecond)
 	stats := srv.Stats()
 
 	ok := errors.Is(out.Err, context.Canceled) &&
@@ -472,12 +565,12 @@ func offlineClientCancelDuringHold(ctx context.Context, cfg RunnerConfig) Scenar
 	}
 	return buildResult(ScenarioClientCancelDuringHold, ModeOffline, profile, ok, out, stats, 0, msg, map[string]any{
 		"canceled_during_hold": stats.CanceledDuringHold,
+		"ignore_cancel_fault":  cfg.MockIgnoreCancel,
 	})
 }
 
 func offlineTransitionHold(ctx context.Context, cfg RunnerConfig, name string, holdDuration time.Duration, label string) ScenarioResult {
 	profile := profileFor(cfg, ProfilePi)
-	profile.Format = FormatOpenAI
 
 	srv := NewMockServer(MockConfig{
 		Model:       cfg.Model,
@@ -544,7 +637,6 @@ func offlineTransitionHold(ctx context.Context, cfg RunnerConfig, name string, h
 
 func offlineInFlightDrainBarrier(ctx context.Context, cfg RunnerConfig) ScenarioResult {
 	profile := profileFor(cfg, ProfilePi)
-	profile.Format = FormatOpenAI
 
 	firstChunkCh := make(chan struct{})
 	srv := NewMockServer(MockConfig{
@@ -649,60 +741,136 @@ func runLiveScenario(ctx context.Context, cfg RunnerConfig, name string) Scenari
 		profile := profileFor(cfg, ProfilePi)
 		profile.Format = FormatOpenAI
 		return liveHealthyProbe(ctx, cfg, name, profile)
+
 	case ScenarioHealthyStreamAnthropic:
 		profile := profileFor(cfg, ProfileClaudeCode)
 		profile.Format = FormatAnthropic
 		return liveHealthyProbe(ctx, cfg, name, profile)
-	case ScenarioBrief503RetryAfter, ScenarioTransitionHoldWake, ScenarioTransitionHoldShrink:
-		profile := profileFor(cfg, ProfilePi)
-		profile.Format = FormatOpenAI
-		return liveHealthyProbe(ctx, cfg, name, profile)
+
 	case ScenarioExtendedRefusal503:
 		profile := profileFor(cfg, ProfilePi)
-		profile.Format = FormatOpenAI
+		if !cfg.LiveExpectRefusal {
+			return liveSkippedResult(name, profile, "requires controlled fault injection or --live-expect-refusal during active reservation rehearsal")
+		}
 		client := &Client{
 			BaseURL:      cfg.BaseURL,
 			Model:        cfg.Model,
 			APIKey:       cfg.APIKey,
 			Profile:      profile,
-			BackoffScale: 1.0,
+			BackoffScale: cfg.BackoffScale,
 		}
 		out := client.Send(ctx, "Reply with OK.", true)
-		ok := errors.Is(out.Err, ErrExtendedRefusal) && out.HTTPStatus == 503
-		msg := "observed 503 extended refusal from live gateway"
+		ok := errors.Is(out.Err, ErrExtendedRefusal) &&
+			out.HTTPStatus == 503 &&
+			out.RetryAfterSeconds > 0 &&
+			out.ErrorCode == "model_reserved"
+		msg := fmt.Sprintf("observed live 503 + Retry-After: %d + model_reserved refusal (corroborate 0 engine acceptances via TensorFold /metrics)", out.RetryAfterSeconds)
 		if !ok {
-			msg = fmt.Sprintf("expected live 503 refusal during reservation window; got status=%d code=%q err=%v", out.HTTPStatus, out.ErrorCode, out.Err)
+			msg = fmt.Sprintf("expected live 503 + Retry-After + model_reserved refusal; got status=%d retry_after=%d code=%q err=%v",
+				out.HTTPStatus, out.RetryAfterSeconds, out.ErrorCode, out.Err)
 		}
-		return buildLiveResult(name, profile, ok, out, msg)
-	case ScenarioClientCancelDuringHold:
+		return buildLiveResult(name, profile, ok, out, msg, nil)
+
+	case ScenarioBrief503RetryAfter:
 		profile := profileFor(cfg, ProfilePi)
-		profile.Format = FormatOpenAI
+		if !cfg.LiveExpectTransition {
+			return liveSkippedResult(name, profile, "requires controlled fault injection or --live-expect-transition during active reservation rehearsal")
+		}
 		client := &Client{
 			BaseURL:      cfg.BaseURL,
 			Model:        cfg.Model,
 			APIKey:       cfg.APIKey,
 			Profile:      profile,
-			BackoffScale: 1.0,
+			BackoffScale: cfg.BackoffScale,
 		}
-		cancelCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		out := client.Send(ctx, "Reply with the single word OK.", true)
+		timingOK := true
+		var minWait time.Duration
+		if profile.HonorRetryAfter && out.RetryAfterSeconds > 0 {
+			timingOK, minWait = retryAfterTimingSatisfied(out.RetryAfterWait, out.RetryAfterSeconds, cfg.BackoffScale)
+		}
+		ok := out.Err == nil &&
+			out.HTTPStatus == 200 &&
+			out.StreamComplete &&
+			strings.TrimSpace(out.Payload) != "" &&
+			out.Attempts >= 2 &&
+			out.RetryAfterSeconds > 0 &&
+			(!profile.HonorRetryAfter || (out.RetryAfterHonored && timingOK))
+		msg := fmt.Sprintf("observed live 503 + Retry-After: %d recovery in %d attempts", out.RetryAfterSeconds, out.Attempts)
+		if !ok {
+			msg = fmt.Sprintf("expected observed 503 retry recovery (immediate 200 fails): status=%d attempts=%d retry_after=%d honored=%t wait=%dms min=%dms err=%v",
+				out.HTTPStatus, out.Attempts, out.RetryAfterSeconds, out.RetryAfterHonored, out.RetryAfterWait.Milliseconds(), minWait.Milliseconds(), out.Err)
+		}
+		return buildLiveResult(name, profile, ok, out, msg, map[string]any{
+			"retry_after_wait_ms": out.RetryAfterWait.Milliseconds(),
+		})
+
+	case ScenarioTransitionHoldWake, ScenarioTransitionHoldShrink:
+		profile := profileFor(cfg, ProfilePi)
+		if !cfg.LiveExpectTransition {
+			return liveSkippedResult(name, profile, "requires controlled fault injection or --live-expect-transition during active reservation rehearsal")
+		}
+		client := &Client{
+			BaseURL:      cfg.BaseURL,
+			Model:        cfg.Model,
+			APIKey:       cfg.APIKey,
+			Profile:      profile,
+			BackoffScale: cfg.BackoffScale,
+		}
+		out := client.Send(ctx, "Reply with the single word OK.", true)
+		observedHold := out.TTFT >= cfg.LiveMinHold
+		observed503Retry := out.Attempts >= 2 && out.RetryAfterSeconds > 0
+		ok := out.Err == nil &&
+			out.HTTPStatus == 200 &&
+			out.StreamComplete &&
+			strings.TrimSpace(out.Payload) != "" &&
+			(observedHold || observed503Retry)
+		msg := fmt.Sprintf("observed live transition completion (ttft=%dms, attempts=%d); corroborate single acceptance via TensorFold /metrics", out.TTFT.Milliseconds(), out.Attempts)
+		if !ok {
+			msg = fmt.Sprintf("expected observed transition evidence (ttft >= %dms or 503 retry; immediate 200 fails): status=%d attempts=%d ttft=%dms retry_after=%d complete=%t err=%v",
+				cfg.LiveMinHold.Milliseconds(), out.HTTPStatus, out.Attempts, out.TTFT.Milliseconds(), out.RetryAfterSeconds, out.StreamComplete, out.Err)
+		}
+		return buildLiveResult(name, profile, ok, out, msg, map[string]any{
+			"live_min_hold_ms":   cfg.LiveMinHold.Milliseconds(),
+			"observed_hold":      observedHold,
+			"observed_503_retry": observed503Retry,
+		})
+
+	case ScenarioClientCancelDuringHold:
+		profile := profileFor(cfg, ProfilePi)
+		if !cfg.LiveExpectTransition {
+			return liveSkippedResult(name, profile, "requires controlled fault injection or --live-expect-transition during active reservation rehearsal")
+		}
+		client := &Client{
+			BaseURL:      cfg.BaseURL,
+			Model:        cfg.Model,
+			APIKey:       cfg.APIKey,
+			Profile:      profile,
+			BackoffScale: cfg.BackoffScale,
+		}
+		cancelAfter := 250 * time.Millisecond
+		if cfg.Timeout < cancelAfter {
+			cancelAfter = cfg.Timeout
+		}
+		cancelCtx, cancel := context.WithTimeout(ctx, cancelAfter)
 		defer cancel()
 		out := client.Send(cancelCtx, "Reply with OK.", true)
-		ok := errors.Is(out.Err, context.DeadlineExceeded) || errors.Is(out.Err, context.Canceled) || (out.Err == nil && out.StreamComplete)
-		msg := "live cancel probe completed cleanly"
+		ok := (errors.Is(out.Err, context.DeadlineExceeded) || errors.Is(out.Err, context.Canceled)) &&
+			out.HTTPStatus != 200 &&
+			!out.StreamComplete
+		msg := "live request canceled before response completion; corroborate 0 leaked generations via TensorFold /metrics"
 		if !ok {
-			msg = fmt.Sprintf("unexpected error during live cancel probe: %v", out.Err)
+			msg = fmt.Sprintf("expected pre-completion cancel during active hold (immediate 200 fails): status=%d complete=%t err=%v",
+				out.HTTPStatus, out.StreamComplete, out.Err)
 		}
-		return buildLiveResult(name, profile, ok, out, msg)
+		return buildLiveResult(name, profile, ok, out, msg, map[string]any{
+			"cancel_timeout_ms": cancelAfter.Milliseconds(),
+		})
+
 	case ScenarioPreHeaderDrop, ScenarioMidSSECut, ScenarioInFlightDrainBarrier:
-		return ScenarioResult{
-			Name:          name,
-			Mode:          ModeLive,
-			Format:        FormatOpenAI,
-			ClientProfile: profileFor(cfg, ProfilePi).Name,
-			Status:        StatusSkip,
-			Passed:        true,
-			Message:       "requires local fault-injecting mock server; run with --mode offline",
-		}
+		profile := profileFor(cfg, ProfilePi)
+		return liveSkippedResult(name, profile, "requires controlled fault injection (local mock server); run with --mode offline")
+
 	default:
 		return ScenarioResult{
 			Name:    name,
@@ -719,7 +887,7 @@ func liveHealthyProbe(ctx context.Context, cfg RunnerConfig, name string, profil
 		Model:        cfg.Model,
 		APIKey:       cfg.APIKey,
 		Profile:      profile,
-		BackoffScale: 1.0,
+		BackoffScale: cfg.BackoffScale,
 	}
 	out := client.Send(ctx, "Reply with the single word OK.", true)
 	ok := out.Err == nil && out.HTTPStatus == 200 && out.StreamComplete && strings.TrimSpace(out.Payload) != ""
@@ -727,7 +895,22 @@ func liveHealthyProbe(ctx context.Context, cfg RunnerConfig, name string, profil
 	if !ok {
 		msg = fmt.Sprintf("live probe failed: status=%d attempts=%d complete=%t err=%v", out.HTTPStatus, out.Attempts, out.StreamComplete, out.Err)
 	}
-	return buildLiveResult(name, profile, ok, out, msg)
+	return buildLiveResult(name, profile, ok, out, msg, nil)
+}
+
+func liveSkippedResult(name string, profile ClientProfile, reason string) ScenarioResult {
+	return ScenarioResult{
+		Name:          name,
+		Mode:          ModeLive,
+		Format:        profile.Format,
+		ClientProfile: profile.Name,
+		Status:        StatusSkip,
+		Passed:        false,
+		Message:       reason,
+		Details: map[string]any{
+			"backend_counters_observed": false,
+		},
+	}
 }
 
 func buildResult(
@@ -758,9 +941,9 @@ func buildResult(
 		Passed:            ok,
 		HTTPStatus:        out.HTTPStatus,
 		Attempts:          out.Attempts,
-		EngineAcceptances: stats.EngineAcceptances,
-		LeakedGenerations: stats.LeakedGenerations,
-		DuplicateStarts:   dup,
+		EngineAcceptances: intPtr(int(stats.EngineAcceptances)),
+		LeakedGenerations: intPtr(int(stats.LeakedGenerations)),
+		DuplicateStarts:   intPtr(int(dup)),
 		TTFTMs:            out.TTFT.Milliseconds(),
 		TotalMs:           out.Total.Milliseconds(),
 		StreamComplete:    out.StreamComplete,
@@ -772,10 +955,17 @@ func buildResult(
 	}
 }
 
-func buildLiveResult(name string, profile ClientProfile, ok bool, out CallOutcome, msg string) ScenarioResult {
+func buildLiveResult(name string, profile ClientProfile, ok bool, out CallOutcome, msg string, extra map[string]any) ScenarioResult {
 	status := StatusPass
 	if !ok {
 		status = StatusFail
+	}
+	details := map[string]any{
+		"payload_bytes":             len(out.Payload),
+		"backend_counters_observed": false,
+	}
+	for k, v := range extra {
+		details[k] = v
 	}
 	return ScenarioResult{
 		Name:              name,
@@ -786,6 +976,9 @@ func buildLiveResult(name string, profile ClientProfile, ok bool, out CallOutcom
 		Passed:            ok,
 		HTTPStatus:        out.HTTPStatus,
 		Attempts:          out.Attempts,
+		EngineAcceptances: nil,
+		LeakedGenerations: nil,
+		DuplicateStarts:   nil,
 		TTFTMs:            out.TTFT.Milliseconds(),
 		TotalMs:           out.Total.Milliseconds(),
 		StreamComplete:    out.StreamComplete,
@@ -793,9 +986,7 @@ func buildLiveResult(name string, profile ClientProfile, ok bool, out CallOutcom
 		RetryAfterHonored: out.RetryAfterHonored,
 		ErrorCode:         out.ErrorCode,
 		Message:           msg,
-		Details: map[string]any{
-			"payload_bytes": len(out.Payload),
-		},
+		Details:           details,
 	}
 }
 

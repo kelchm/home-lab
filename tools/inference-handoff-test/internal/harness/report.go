@@ -3,8 +3,10 @@ package harness
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -27,6 +29,9 @@ const (
 )
 
 // ScenarioResult is the machine-readable record for one scenario run.
+// Backend counters (EngineAcceptances, LeakedGenerations, DuplicateStarts) are
+// nullable so --mode live serializes them as null rather than fabricating 0
+// when backend instrumentation is unavailable.
 type ScenarioResult struct {
 	Name              string         `json:"name"`
 	Mode              Mode           `json:"mode"`
@@ -36,9 +41,9 @@ type ScenarioResult struct {
 	Passed            bool           `json:"passed"`
 	HTTPStatus        int            `json:"http_status"`
 	Attempts          int            `json:"attempts"`
-	EngineAcceptances int64          `json:"engine_acceptances"`
-	LeakedGenerations int64          `json:"leaked_generations"`
-	DuplicateStarts   int64          `json:"duplicate_starts"`
+	EngineAcceptances *int           `json:"engine_acceptances"`
+	LeakedGenerations *int           `json:"leaked_generations"`
+	DuplicateStarts   *int           `json:"duplicate_starts"`
 	TTFTMs            int64          `json:"ttft_ms"`
 	TotalMs           int64          `json:"total_ms"`
 	StreamComplete    bool           `json:"stream_complete"`
@@ -112,14 +117,14 @@ func (r Report) FormatText() string {
 	for _, sc := range r.Scenarios {
 		fmt.Fprintf(
 			&sb,
-			"  [%-4s] %-26s status=%d attempts=%d acceptances=%d leaked=%d dup=%d ttft=%dms retry_after_honored=%t",
+			"  [%-4s] %-26s status=%d attempts=%d acceptances=%s leaked=%s dup=%s ttft=%dms retry_after_honored=%t",
 			strings.ToUpper(string(sc.Status)),
 			sc.Name,
 			sc.HTTPStatus,
 			sc.Attempts,
-			sc.EngineAcceptances,
-			sc.LeakedGenerations,
-			sc.DuplicateStarts,
+			formatOptInt(sc.EngineAcceptances),
+			formatOptInt(sc.LeakedGenerations),
+			formatOptInt(sc.DuplicateStarts),
 			sc.TTFTMs,
 			sc.RetryAfterHonored,
 		)
@@ -143,6 +148,17 @@ func (r Report) FormatText() string {
 	return sb.String()
 }
 
+func intPtr(v int) *int {
+	return &v
+}
+
+func formatOptInt(v *int) string {
+	if v == nil {
+		return "n/a"
+	}
+	return fmt.Sprintf("%d", *v)
+}
+
 func boolStatus(ok bool) string {
 	if ok {
 		return "PASS"
@@ -150,8 +166,40 @@ func boolStatus(ok bool) string {
 	return "FAIL"
 }
 
-// RedactURL strips embedded credentials and query strings from a URL so
-// secrets can never leak into logs or JSON reports.
+// ValidateBaseURL strictly validates a gateway base URL: requires http or https
+// scheme with a non-empty host, rejects embedded credentials, query strings,
+// and fragments, and never echoes the raw unredacted URL in error messages.
+func ValidateBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("invalid base URL: must not be empty")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", errors.New("invalid base URL: failed to parse URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", errors.New("invalid base URL: scheme must be http or https")
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return "", errors.New("invalid base URL: host is required")
+	}
+	if u.User != nil {
+		return "", errors.New("invalid base URL: embedded credentials are not allowed")
+	}
+	if u.RawQuery != "" || strings.Contains(trimmed, "?") {
+		return "", errors.New("invalid base URL: query strings are not allowed")
+	}
+	if u.Fragment != "" || strings.Contains(trimmed, "#") {
+		return "", errors.New("invalid base URL: fragments are not allowed")
+	}
+	u.Scheme = scheme
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+// RedactURL strips embedded credentials, query strings, and fragments from a
+// URL so secrets can never leak into logs, errors, or JSON reports.
 func RedactURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -161,4 +209,40 @@ func RedactURL(raw string) string {
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()
+}
+
+var embeddedURLRe = regexp.MustCompile(`https?://[^\s"'<>)\]]+`)
+
+// sanitizeDiagnostic strips any occurrence of secret (raw or URL-encoded) and
+// redacts embedded credentials/query strings from any URLs in externally
+// supplied diagnostics or transport errors.
+func sanitizeDiagnostic(s, secret string) string {
+	if s == "" {
+		return ""
+	}
+	out := embeddedURLRe.ReplaceAllStringFunc(s, func(match string) string {
+		trimmed := strings.TrimRight(match, ".,;:")
+		suffix := match[len(trimmed):]
+		return RedactURL(trimmed) + suffix
+	})
+	if secret != "" {
+		out = strings.ReplaceAll(out, secret, "[REDACTED]")
+		if escaped := url.QueryEscape(secret); escaped != "" && escaped != secret {
+			out = strings.ReplaceAll(out, escaped, "[REDACTED]")
+		}
+	}
+	out = strings.ReplaceAll(out, "\r", " ")
+	out = strings.ReplaceAll(out, "\n", " ")
+	if len(out) > 512 {
+		out = out[:512] + "...[truncated]"
+	}
+	return strings.TrimSpace(out)
+}
+
+func sanitizeCode(code, secret string) string {
+	clean := sanitizeDiagnostic(code, secret)
+	if len(clean) > 128 {
+		clean = clean[:128]
+	}
+	return clean
 }

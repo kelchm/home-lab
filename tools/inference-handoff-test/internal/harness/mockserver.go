@@ -23,7 +23,7 @@ type MockConfig struct {
 	// Chunks are emitted sequentially on healthy SSE streams.
 	Chunks []string
 	// ChunkDelay optionally pauses between SSE deltas (used to hold an active
-	// stream open while testing the in-flight drain barrier).
+	// stream open while testing the in-flight drain barrier or cancel leaks).
 	ChunkDelay time.Duration
 
 	// Initial503Count returns HTTP 503 with Initial503RetryAfter for the first N
@@ -47,6 +47,13 @@ type MockConfig struct {
 
 	// StartInHold puts the embedded Transition Holder in Hold mode at startup.
 	StartInHold bool
+
+	// IgnoreCancel injects a leaky Transition Holder / upstream engine fault:
+	// - During Hold, ignores caller cancellation and dispatches to the engine
+	//   anyway when the hold releases (recording a leaked generation).
+	// - During active streaming, ignores caller cancellation and keeps
+	//   generating to completion (recording a leaked generation).
+	IgnoreCancel bool
 
 	// OnFirstChunk is invoked (if non-nil) immediately after the first SSE delta
 	// of a generation is flushed to the caller.
@@ -94,6 +101,7 @@ type MockServer struct {
 	refuseRetry   int
 
 	httpRequests         atomic.Int64
+	activeHandlers       atomic.Int64
 	engineAcceptances    atomic.Int64
 	completedGenerations atomic.Int64
 	leakedGenerations    atomic.Int64
@@ -160,6 +168,19 @@ func (m *MockServer) BaseURL() string {
 func (m *MockServer) Close() {
 	m.ReleaseHold()
 	m.server.Close()
+}
+
+// WaitIdle waits up to timeout for all active HTTP handlers on the mock server
+// to complete.
+func (m *MockServer) WaitIdle(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if m.activeHandlers.Load() == 0 {
+			return true
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	return m.activeHandlers.Load() == 0
 }
 
 // EnterHold engages the pre-dispatch Transition Holder for subsequent requests
@@ -229,6 +250,9 @@ func (m *MockServer) Stats() MockStats {
 
 func (m *MockServer) handle(w http.ResponseWriter, r *http.Request) {
 	m.httpRequests.Add(1)
+	m.activeHandlers.Add(1)
+	defer m.activeHandlers.Add(-1)
+
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -285,16 +309,22 @@ func (m *MockServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Pre-dispatch gate 3: Transition Holder wait (cancels cleanly without
-	// touching EngineAcceptances if the caller disconnects).
+	// Pre-dispatch gate 3: Transition Holder wait. A healthy holder aborts
+	// cleanly on r.Context().Done() without touching EngineAcceptances; when
+	// IgnoreCancel is injected, the buggy holder ignores client cancellation and
+	// still dispatches on hold release, triggering a leaked generation below.
 	if holdCh := m.currentHoldCh(); holdCh != nil {
 		m.holdEntries.Add(1)
 		m.holdEnterOnce.Do(func() { close(m.holdEnteredCh) })
-		select {
-		case <-r.Context().Done():
-			m.canceledDuringHold.Add(1)
-			return
-		case <-holdCh:
+		if m.cfg.IgnoreCancel {
+			<-holdCh
+		} else {
+			select {
+			case <-r.Context().Done():
+				m.canceledDuringHold.Add(1)
+				return
+			case <-holdCh:
+			}
 		}
 		// Re-check refusal if the holder transitioned from Hold to Refuse.
 		if refused, code, msg, retryAfter := m.checkRefuse(); refused {
@@ -304,13 +334,22 @@ func (m *MockServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Guard against dispatching if caller already disconnected.
-	if r.Context().Err() != nil {
+	// Guard against dispatching if caller already disconnected (unless fault
+	// injection IgnoreCancel is active).
+	if !m.cfg.IgnoreCancel && r.Context().Err() != nil {
 		m.canceledDuringHold.Add(1)
 		return
 	}
 
 	// Backend engine accepts generation here.
+	// Leak condition (a): backend generation starts AFTER the caller's request
+	// context was already canceled (e.g., broken Transition Holder during hold).
+	leakedAlready := false
+	if r.Context().Err() != nil {
+		m.leakedGenerations.Add(1)
+		leakedAlready = true
+	}
+
 	m.engineAcceptances.Add(1)
 	cur := m.activeEngineStreams.Add(1)
 	updateMax(&m.maxConcurrentStreams, cur)
@@ -335,7 +374,7 @@ func (m *MockServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	m.writeStreaming(w, r, format, model, cutMidSSE)
+	m.writeStreaming(w, r, format, model, cutMidSSE, leakedAlready)
 }
 
 func (m *MockServer) checkAuth(r *http.Request, format WireFormat) bool {
@@ -394,7 +433,7 @@ func (m *MockServer) writeNonStreaming(w http.ResponseWriter, format WireFormat,
 	})
 }
 
-func (m *MockServer) writeStreaming(w http.ResponseWriter, r *http.Request, format WireFormat, model string, cutMidSSE bool) {
+func (m *MockServer) writeStreaming(w http.ResponseWriter, r *http.Request, format WireFormat, model string, cutMidSSE bool, leakedAlready bool) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
@@ -412,17 +451,30 @@ func (m *MockServer) writeStreaming(w http.ResponseWriter, r *http.Request, form
 		flusher.Flush()
 	}
 
+	recordLeak := func() {
+		if !leakedAlready {
+			leakedAlready = true
+			m.leakedGenerations.Add(1)
+		}
+	}
+
 	for i, chunk := range m.cfg.Chunks {
 		if r.Context().Err() != nil {
-			return
+			if !m.cfg.IgnoreCancel {
+				return
+			}
+			// Leak condition (b): upstream engine ignores client cancellation
+			// and keeps generating until completion.
+			recordLeak()
 		}
+		var writeErr error
 		if format == FormatAnthropic {
 			payload, _ := json.Marshal(map[string]any{
 				"type":  "content_block_delta",
 				"index": 0,
 				"delta": map[string]any{"type": "text_delta", "text": chunk},
 			})
-			_, _ = fmt.Fprintf(w, "event: content_block_delta\ndata: %s\n\n", payload)
+			_, writeErr = fmt.Fprintf(w, "event: content_block_delta\ndata: %s\n\n", payload)
 		} else {
 			payload, _ := json.Marshal(map[string]any{
 				"id":    "chatcmpl_mock_1",
@@ -434,9 +486,15 @@ func (m *MockServer) writeStreaming(w http.ResponseWriter, r *http.Request, form
 					},
 				},
 			})
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+			_, writeErr = fmt.Fprintf(w, "data: %s\n\n", payload)
 		}
 		flusher.Flush()
+		if writeErr != nil {
+			if !m.cfg.IgnoreCancel {
+				return
+			}
+			recordLeak()
+		}
 
 		if i == 0 && m.cfg.OnFirstChunk != nil && m.firstChunkFired.CompareAndSwap(false, true) {
 			m.cfg.OnFirstChunk()
@@ -449,13 +507,27 @@ func (m *MockServer) writeStreaming(w http.ResponseWriter, r *http.Request, form
 
 		if m.cfg.ChunkDelay > 0 && i < len(m.cfg.Chunks)-1 {
 			timer := time.NewTimer(m.cfg.ChunkDelay)
-			select {
-			case <-r.Context().Done():
-				timer.Stop()
-				return
-			case <-timer.C:
+			if m.cfg.IgnoreCancel {
+				<-timer.C
+				if r.Context().Err() != nil {
+					recordLeak()
+				}
+			} else {
+				select {
+				case <-r.Context().Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
 			}
 		}
+	}
+
+	if r.Context().Err() != nil {
+		if !m.cfg.IgnoreCancel {
+			return
+		}
+		recordLeak()
 	}
 
 	if format == FormatAnthropic {
