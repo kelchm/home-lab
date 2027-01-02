@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -211,6 +213,20 @@ func (c *Client) ScaleLeaderWorkerSet(ctx context.Context, namespace, name strin
 	return c.doJSON(ctx, http.MethodPatch, path, "application/merge-patch+json", patch, nil)
 }
 
+type apiContainer struct {
+	Resources struct {
+		Limits   map[string]json.RawMessage `json:"limits"`
+		Requests map[string]json.RawMessage `json:"requests"`
+	} `json:"resources"`
+}
+
+type apiToleration struct {
+	Key      string `json:"key"`
+	Operator string `json:"operator"`
+	Value    string `json:"value"`
+	Effect   string `json:"effect"`
+}
+
 type apiPodList struct {
 	Items []struct {
 		Metadata struct {
@@ -220,11 +236,29 @@ type apiPodList struct {
 			DeletionTimestamp *time.Time        `json:"deletionTimestamp"`
 		} `json:"metadata"`
 		Spec struct {
-			NodeName        string            `json:"nodeName"`
-			NodeSelector    map[string]string `json:"nodeSelector"`
-			SchedulingGates []struct {
+			NodeName           string            `json:"nodeName"`
+			ServiceAccountName string            `json:"serviceAccountName"`
+			RuntimeClassName   string            `json:"runtimeClassName"`
+			NodeSelector       map[string]string `json:"nodeSelector"`
+			SchedulingGates    []struct {
 				Name string `json:"name"`
 			} `json:"schedulingGates"`
+			Containers     []apiContainer  `json:"containers"`
+			InitContainers []apiContainer  `json:"initContainers"`
+			Tolerations    []apiToleration `json:"tolerations"`
+			Affinity       *struct {
+				NodeAffinity *struct {
+					RequiredDuringSchedulingIgnoredDuringExecution *struct {
+						NodeSelectorTerms []struct {
+							MatchExpressions []struct {
+								Key      string   `json:"key"`
+								Operator string   `json:"operator"`
+								Values   []string `json:"values"`
+							} `json:"matchExpressions"`
+						} `json:"nodeSelectorTerms"`
+					} `json:"requiredDuringSchedulingIgnoredDuringExecution"`
+				} `json:"nodeAffinity"`
+			} `json:"affinity"`
 		} `json:"spec"`
 		Status struct {
 			Phase      string `json:"phase"`
@@ -235,6 +269,117 @@ type apiPodList struct {
 			} `json:"conditions"`
 		} `json:"status"`
 	} `json:"items"`
+}
+
+func podRequestsGPU(containers, initContainers []apiContainer) bool {
+	for _, c := range containers {
+		if containerRequestsGPU(c) {
+			return true
+		}
+	}
+	for _, c := range initContainers {
+		if containerRequestsGPU(c) {
+			return true
+		}
+	}
+	return false
+}
+
+func containerRequestsGPU(c apiContainer) bool {
+	return rawQuantityAtLeastOne(c.Resources.Limits["nvidia.com/gpu"]) ||
+		rawQuantityAtLeastOne(c.Resources.Requests["nvidia.com/gpu"])
+}
+
+func rawQuantityAtLeastOne(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return parseQuantityAtLeastOne(s)
+	}
+	var n float64
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return !math.IsNaN(n) && !math.IsInf(n, 0) && n >= 1
+	}
+	return false
+}
+
+func parseQuantityAtLeastOne(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	mult := 1.0
+	switch {
+	case strings.HasSuffix(s, "Ki"):
+		mult = 1024
+		s = s[:len(s)-2]
+	case strings.HasSuffix(s, "Mi"):
+		mult = 1024 * 1024
+		s = s[:len(s)-2]
+	case strings.HasSuffix(s, "Gi"):
+		mult = 1024 * 1024 * 1024
+		s = s[:len(s)-2]
+	case strings.HasSuffix(s, "Ti"):
+		mult = 1024 * 1024 * 1024 * 1024
+		s = s[:len(s)-2]
+	case strings.HasSuffix(s, "Pi"):
+		mult = 1024 * 1024 * 1024 * 1024 * 1024
+		s = s[:len(s)-2]
+	case strings.HasSuffix(s, "Ei"):
+		mult = 1024 * 1024 * 1024 * 1024 * 1024 * 1024
+		s = s[:len(s)-2]
+	case strings.HasSuffix(s, "m"):
+		s = s[:len(s)-1]
+		v, err := strconv.ParseFloat(s, 64)
+		return err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 1000
+	case strings.HasSuffix(s, "k"):
+		mult = 1e3
+		s = s[:len(s)-1]
+	case strings.HasSuffix(s, "M"):
+		mult = 1e6
+		s = s[:len(s)-1]
+	case strings.HasSuffix(s, "G"):
+		mult = 1e9
+		s = s[:len(s)-1]
+	case strings.HasSuffix(s, "T"):
+		mult = 1e12
+		s = s[:len(s)-1]
+	case strings.HasSuffix(s, "P"):
+		mult = 1e15
+		s = s[:len(s)-1]
+	case strings.HasSuffix(s, "E"):
+		mult = 1e18
+		s = s[:len(s)-1]
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return false
+	}
+	return v*mult >= 1
+}
+
+// toleratesSparkGPU matches compute-pod-guardrails toleration rules:
+// NoSchedule or empty effect with Exists on empty key or nvidia.com/gpu,
+// or Equal (the default operator) on nvidia.com/gpu with empty value.
+func toleratesSparkGPU(tolerations []apiToleration) bool {
+	for _, t := range tolerations {
+		if t.Effect != "" && t.Effect != "NoSchedule" {
+			continue
+		}
+		op := t.Operator
+		if op == "" {
+			op = "Equal"
+		}
+		if op == "Exists" && (t.Key == "" || t.Key == "nvidia.com/gpu") {
+			return true
+		}
+		if op == "Equal" && t.Key == "nvidia.com/gpu" && t.Value == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // ListPodsOnNodes lists pods in namespaces; when nodeNames is non-empty, only
@@ -261,16 +406,46 @@ func (c *Client) ListPodsOnNodes(ctx context.Context, namespaces []string, nodeN
 					}
 				}
 			}
+			var affinityTerms []reconciler.NodeSelectorTerm
+			var affinityTargetsSpark bool
+			if item.Spec.Affinity != nil &&
+				item.Spec.Affinity.NodeAffinity != nil &&
+				item.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution != nil {
+				rawTerms := item.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+				if len(rawTerms) > 0 {
+					affinityTerms = make([]reconciler.NodeSelectorTerm, 0, len(rawTerms))
+					for _, t := range rawTerms {
+						exprs := make([]reconciler.NodeSelectorRequirement, 0, len(t.MatchExpressions))
+						for _, e := range t.MatchExpressions {
+							exprs = append(exprs, reconciler.NodeSelectorRequirement{
+								Key:      e.Key,
+								Operator: e.Operator,
+								Values:   slices.Clone(e.Values),
+							})
+						}
+						affinityTerms = append(affinityTerms, reconciler.NodeSelectorTerm{
+							MatchExpressions: exprs,
+						})
+					}
+					_, affinityTargetsSpark = reconciler.EvalRequiredNodeAffinity(affinityTerms, nil)
+				}
+			}
 			results = append(results, reconciler.PodSummary{
-				Namespace:          item.Metadata.Namespace,
-				Name:               item.Metadata.Name,
-				NodeName:           item.Spec.NodeName,
-				NodeSelector:       item.Spec.NodeSelector,
-				Phase:              item.Status.Phase,
-				Labels:             item.Metadata.Labels,
-				DeletionTimestamp:  item.Metadata.DeletionTimestamp,
-				HasSchedulingGates: len(item.Spec.SchedulingGates) > 0,
-				SchedulingGates:    gateNames,
+				Namespace:                        item.Metadata.Namespace,
+				Name:                             item.Metadata.Name,
+				NodeName:                         item.Spec.NodeName,
+				ServiceAccountName:               item.Spec.ServiceAccountName,
+				RuntimeClassName:                 item.Spec.RuntimeClassName,
+				NodeSelector:                     item.Spec.NodeSelector,
+				Phase:                            item.Status.Phase,
+				Labels:                           item.Metadata.Labels,
+				DeletionTimestamp:                item.Metadata.DeletionTimestamp,
+				HasSchedulingGates:               len(item.Spec.SchedulingGates) > 0,
+				SchedulingGates:                  gateNames,
+				RequestsGPU:                      podRequestsGPU(item.Spec.Containers, item.Spec.InitContainers),
+				ToleratesSparkGPU:                toleratesSparkGPU(item.Spec.Tolerations),
+				RequiredNodeAffinityTargetsSpark: affinityTargetsSpark,
+				RequiredNodeAffinityTerms:        affinityTerms,
 			})
 		}
 	}
