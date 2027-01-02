@@ -20,11 +20,19 @@ const defaultWatchRetryDelay = 50 * time.Millisecond
 type Client struct {
 	Runner          runner.Runner
 	WatchRetryDelay time.Duration
+	Now             func() time.Time
 }
 
 // NewClient wraps a Runner.
 func NewClient(r runner.Runner) *Client {
 	return &Client{Runner: r}
+}
+
+func (c *Client) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
 }
 
 func (c *Client) retryDelay() time.Duration {

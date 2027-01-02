@@ -23,10 +23,12 @@ type OwnerReference struct {
 }
 
 type Condition struct {
-	Type    string `json:"type"`
-	Status  string `json:"status"`
-	Reason  string `json:"reason,omitempty"`
-	Message string `json:"message,omitempty"`
+	Type               string    `json:"type"`
+	Status             string    `json:"status"`
+	ObservedGeneration int64     `json:"observedGeneration,omitempty"`
+	LastTransitionTime time.Time `json:"lastTransitionTime,omitempty"`
+	Reason             string    `json:"reason,omitempty"`
+	Message            string    `json:"message,omitempty"`
 }
 
 // Nodes
@@ -80,15 +82,45 @@ type PodSpec struct {
 }
 
 type EnvVar struct {
-	Name  string `json:"name"`
-	Value string `json:"value,omitempty"`
+	Name      string        `json:"name"`
+	Value     string        `json:"value,omitempty"`
+	ValueFrom *EnvVarSource `json:"valueFrom,omitempty"`
+}
+
+type EnvVarSource struct {
+	ConfigMapKeyRef *ConfigMapKeySelector `json:"configMapKeyRef,omitempty"`
+}
+
+type ConfigMapKeySelector struct {
+	Name string `json:"name,omitempty"`
+	Key  string `json:"key,omitempty"`
+}
+
+type EnvFromSource struct {
+	Prefix       string              `json:"prefix,omitempty"`
+	ConfigMapRef *ConfigMapEnvSource `json:"configMapRef,omitempty"`
+	SecretRef    *SecretEnvSource    `json:"secretRef,omitempty"`
+}
+
+type ConfigMapEnvSource struct {
+	Name string `json:"name,omitempty"`
+}
+
+type SecretEnvSource struct {
+	Name string `json:"name,omitempty"`
+}
+
+type ConfigMap struct {
+	Metadata ObjectMeta        `json:"metadata"`
+	Data     map[string]string `json:"data,omitempty"`
 }
 
 type PodContainer struct {
-	Name      string       `json:"name"`
-	Image     string       `json:"image"`
-	Env       []EnvVar     `json:"env,omitempty"`
-	Resources PodResources `json:"resources,omitempty"`
+	Name      string          `json:"name"`
+	Image     string          `json:"image"`
+	Env       []EnvVar        `json:"env,omitempty"`
+	EnvFrom   []EnvFromSource `json:"envFrom,omitempty"`
+	Resources PodResources    `json:"resources,omitempty"`
 }
 
 type PodResources struct {
@@ -250,24 +282,33 @@ type ComputeReservation struct {
 }
 
 type ComputeReservationSpec struct {
-	Mode         string   `json:"mode,omitempty"`
-	Targets      []string `json:"targets,omitempty"`
-	TTL          string   `json:"ttl,omitempty"`
-	DrainTimeout string   `json:"drainTimeout,omitempty"`
-	Reason       string   `json:"reason,omitempty"`
-	Holder       string   `json:"holder,omitempty"`
+	Mode              string   `json:"mode,omitempty"`
+	Targets           []string `json:"targets,omitempty"`
+	TTL               string   `json:"ttl,omitempty"`
+	DrainTimeout      string   `json:"drainTimeout,omitempty"`
+	Reason            string   `json:"reason,omitempty"`
+	Holder            string   `json:"holder,omitempty"`
+	MinAvailableBytes int64    `json:"minAvailableBytes,omitempty"`
+	Canceled          bool     `json:"canceled,omitempty"`
+}
+
+// SavedReplicas records pre-reservation inference replica counts persisted by
+// compute-controller for restart-safe restoration.
+type SavedReplicas struct {
+	Glimmer *int32 `json:"glimmer,omitempty"`
+	GLM     *int32 `json:"glm,omitempty"`
 }
 
 type ComputeReservationStatus struct {
-	Phase              string           `json:"phase,omitempty"`
-	Reason             string           `json:"reason,omitempty"`
-	Message            string           `json:"message,omitempty"`
-	ObservedGeneration int64            `json:"observedGeneration,omitempty"`
-	ActivatedAt        *time.Time       `json:"activatedAt,omitempty"`
-	ExpiresAt          *time.Time       `json:"expiresAt,omitempty"`
-	CompletedAt        *time.Time       `json:"completedAt,omitempty"`
-	SavedReplicas      map[string]int32 `json:"savedReplicas,omitempty"`
-	Conditions         []Condition      `json:"conditions,omitempty"`
+	Phase              string         `json:"phase,omitempty"`
+	ObservedGeneration int64          `json:"observedGeneration,omitempty"`
+	ActiveSince        *time.Time     `json:"activeSince,omitempty"`
+	ExpiresAt          *time.Time     `json:"expiresAt,omitempty"`
+	RestoredAt         *time.Time     `json:"restoredAt,omitempty"`
+	ReleasedBytes      int64          `json:"releasedBytes,omitempty"`
+	Message            string         `json:"message,omitempty"`
+	SavedReplicas      *SavedReplicas `json:"savedReplicas,omitempty"`
+	Conditions         []Condition    `json:"conditions,omitempty"`
 }
 
 // Inference workload types (leaderworkerset.x-k8s.io/v1 and apps/v1)
@@ -357,5 +398,6 @@ type ModelsSnapshot struct {
 	LeaderWorkerSets      []LeaderWorkerSet
 	Deployments           []Deployment
 	InferencePods         []Pod
+	InferenceConfigMaps   []ConfigMap
 	Reservations          []ComputeReservation
 }

@@ -207,7 +207,7 @@ func TestCLIReserveCreate_WaitLifecycle(t *testing.T) {
 	t.Run("returns non-zero when reservation fails during wait", func(t *testing.T) {
 		fr := &fakeRunner{
 			streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
-				fmt.Fprintln(stdout, `{"type":"MODIFIED","object":{"metadata":{"name":"lease-fail","namespace":"compute"},"status":{"phase":"Failed","reason":"DrainTimeout","message":"pod stuck"}}}`)
+				fmt.Fprintln(stdout, `{"type":"MODIFIED","object":{"metadata":{"name":"lease-fail","namespace":"compute"},"status":{"phase":"Failed","message":"pod stuck","conditions":[{"type":"Ready","status":"False","reason":"DrainTimeout","message":"pod stuck"}]}}}`)
 				return nil
 			},
 		}
@@ -217,6 +217,13 @@ func TestCLIReserveCreate_WaitLifecycle(t *testing.T) {
 		})
 		if code == ExitOK {
 			t.Fatalf("expected non-zero exit on Failed reservation, got 0: %s", stdout.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+			t.Fatalf("invalid json: %v", err)
+		}
+		if out["reason"] != "DrainTimeout" {
+			t.Errorf("expected condition reason DrainTimeout preserved, got %+v", out)
 		}
 	})
 }
@@ -275,7 +282,7 @@ func TestCLIReserveList_GracefulMissingCRDAndPopulated(t *testing.T) {
 }
 
 func TestCLIReserveReleaseAndWait_AndInjectionGuards(t *testing.T) {
-	t.Run("release runs exact delete args and supports --json", func(t *testing.T) {
+	t.Run("release runs exact delete args with --wait=false and prints release requested hint", func(t *testing.T) {
 		fr := &fakeRunner{}
 		app, stdout, stderr := newTestApp(fr)
 		code := app.Execute(context.Background(), []string{"reserve", "release", "res-1", "--json", "-n", "compute"})
@@ -286,7 +293,7 @@ func TestCLIReserveReleaseAndWait_AndInjectionGuards(t *testing.T) {
 		if len(calls) != 1 {
 			t.Fatalf("expected 1 call, got %+v", calls)
 		}
-		want := "delete computereservation --cascade=background -n compute -- res-1"
+		want := "delete computereservation --cascade=background --wait=false -n compute -- res-1"
 		if got := strings.Join(calls[0].Args, " "); got != want {
 			t.Errorf("args = %q, want %q", got, want)
 		}
@@ -294,8 +301,54 @@ func TestCLIReserveReleaseAndWait_AndInjectionGuards(t *testing.T) {
 		if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
 			t.Fatalf("invalid json: %v", err)
 		}
-		if payload["ok"] != true || payload["cascade"] != "background" {
+		if payload["ok"] != true || payload["cascade"] != "background" || payload["wait"] != false || payload["status"] != "release-requested" {
 			t.Errorf("unexpected release payload: %+v", payload)
+		}
+
+		frHuman := &fakeRunner{}
+		appHuman, stdoutHuman, stderrHuman := newTestApp(frHuman)
+		code = appHuman.Execute(context.Background(), []string{"reserve", "release", "res-1"})
+		if code != ExitOK {
+			t.Fatalf("human release exit=%d, stderr=%s", code, stderrHuman.String())
+		}
+		if !strings.Contains(stdoutHuman.String(), "release requested") || !strings.Contains(stdoutHuman.String(), "rig reserve wait res-1 --for restored") {
+			t.Errorf("expected release requested message with wait hint, got: %q", stdoutHuman.String())
+		}
+	})
+
+	t.Run("warns on stderr when reservation namespace differs from compute", func(t *testing.T) {
+		fr := &fakeRunner{}
+		app, stdout, stderr := newTestApp(fr)
+		code := app.Execute(context.Background(), []string{
+			"reserve", "create", "-n", "other-ns", "--mode", "quiet", "--reason", "ns check", "--dry-run", "--json",
+		})
+		if code != ExitOK {
+			t.Fatalf("exit=%d, stderr=%s", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "compute-controller reconciles ComputeReservations in \"compute\" only") {
+			t.Errorf("expected non-compute namespace warning on stderr, got: %q", stderr.String())
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(stdout.Bytes(), &obj); err != nil {
+			t.Fatalf("stdout must remain valid JSON when namespace warning emitted to stderr: %v\n%s", err, stdout.String())
+		}
+
+		frModels := &fakeRunner{
+			runFn: func(_ context.Context, _ string, _ []string) ([]byte, []byte, error) {
+				return []byte(`{"items":[]}`), nil, nil
+			},
+		}
+		appModels, stdoutModels, stderrModels := newTestApp(frModels)
+		code = appModels.Execute(context.Background(), []string{"models", "-n", "other-ns", "--json"})
+		if code != ExitOK {
+			t.Fatalf("models exit=%d, stderr=%s", code, stderrModels.String())
+		}
+		if !strings.Contains(stderrModels.String(), "compute-controller reconciles ComputeReservations in \"compute\" only") {
+			t.Errorf("expected non-compute namespace warning on models stderr, got: %q", stderrModels.String())
+		}
+		var mObj map[string]any
+		if err := json.Unmarshal(stdoutModels.Bytes(), &mObj); err != nil {
+			t.Fatalf("models stdout must remain valid JSON: %v", err)
 		}
 	})
 

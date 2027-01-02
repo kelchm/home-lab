@@ -19,6 +19,7 @@ type Report struct {
 	KueueInstalled        bool                 `json:"kueueInstalled"`
 	ReservationsInstalled bool                 `json:"reservationsInstalled"`
 	ActiveReservations    int                  `json:"activeReservations"`
+	PendingReservations   int                  `json:"pendingReservations,omitempty"`
 	Nodes                 []NodeSummary        `json:"nodes"`
 	Inference             []InferenceSummary   `json:"inference"`
 	Reservations          []ReservationSummary `json:"reservations,omitempty"`
@@ -94,6 +95,7 @@ func Build(snap k8s.ClusterSnapshot, now time.Time) Report {
 	}
 	if snap.ReservationsInstalled {
 		rep.Reservations, rep.ActiveReservations = SummarizeReservations(snap.Reservations, now)
+		rep.PendingReservations = CountPendingReservations(rep.Reservations)
 	}
 
 	infByNode := make(map[string]int)
@@ -720,7 +722,11 @@ func (r Report) RenderTable(w io.Writer) error {
 	if !r.ReservationsInstalled {
 		fmt.Fprintln(w, "RESERVATIONS (ComputeReservation CRD: not installed)")
 	} else {
-		fmt.Fprintf(w, "RESERVATIONS (namespace: %s, active: %d)\n", r.Namespace, r.ActiveReservations)
+		if r.PendingReservations > 0 {
+			fmt.Fprintf(w, "RESERVATIONS (namespace: %s, active: %d, pending: %d)\n", r.Namespace, r.ActiveReservations, r.PendingReservations)
+		} else {
+			fmt.Fprintf(w, "RESERVATIONS (namespace: %s, active: %d)\n", r.Namespace, r.ActiveReservations)
+		}
 		if len(r.Reservations) == 0 {
 			fmt.Fprintln(w, "  (none)")
 		} else {

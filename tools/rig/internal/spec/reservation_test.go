@@ -173,6 +173,34 @@ func TestCompileComputeReservation_BoundaryValidations(t *testing.T) {
 		t.Fatalf("expected max duration bounds to pass, got: %v", err)
 	}
 
+	// Valid CRD duration grammar samples must pass.
+	for _, tc := range []struct {
+		ttl   string
+		drain string
+	}{
+		{ttl: "2h", drain: "120s"},
+		{ttl: "2h30m", drain: "2m0s"},
+		{ttl: "120s", drain: "10s"},
+		{ttl: "2m0s", drain: "1.5m"},
+		{ttl: "1.5h", drain: "30.5s"},
+	} {
+		t.Run("valid duration ttl="+tc.ttl+" drain="+tc.drain, func(t *testing.T) {
+			res, err := CompileComputeReservation(ReserveSpec{
+				Name:         "valid-dur",
+				Mode:         "quiet",
+				TTL:          tc.ttl,
+				DrainTimeout: tc.drain,
+				Reason:       "valid duration grammar",
+			}, now)
+			if err != nil {
+				t.Fatalf("expected ttl=%q drain=%q to pass, got: %v", tc.ttl, tc.drain, err)
+			}
+			if res.Spec.TTL != tc.ttl || res.Spec.DrainTimeout != tc.drain {
+				t.Errorf("got ttl=%q drain=%q, want %q / %q", res.Spec.TTL, res.Spec.DrainTimeout, tc.ttl, tc.drain)
+			}
+		})
+	}
+
 	errCases := []struct {
 		name    string
 		in      ReserveSpec
@@ -252,6 +280,36 @@ func TestCompileComputeReservation_BoundaryValidations(t *testing.T) {
 			name:    "ttl non-Go day suffix",
 			in:      ReserveSpec{Mode: "quiet", TTL: "1d", Reason: "test"},
 			wantSub: "must be a Go duration",
+		},
+		{
+			name:    "ttl milliseconds rejected by CRD regex",
+			in:      ReserveSpec{Mode: "quiet", TTL: "60000ms", Reason: "test"},
+			wantSub: "CRD pattern",
+		},
+		{
+			name:    "ttl trailing dot rejected by CRD regex",
+			in:      ReserveSpec{Mode: "quiet", TTL: "10.m", Reason: "test"},
+			wantSub: "CRD pattern",
+		},
+		{
+			name:    "ttl leading dot rejected by CRD regex",
+			in:      ReserveSpec{Mode: "quiet", TTL: ".5h", Reason: "test"},
+			wantSub: "CRD pattern",
+		},
+		{
+			name:    "drain timeout milliseconds rejected by CRD regex",
+			in:      ReserveSpec{Mode: "quiet", DrainTimeout: "60000ms", Reason: "test"},
+			wantSub: "CRD pattern",
+		},
+		{
+			name:    "drain timeout trailing dot rejected by CRD regex",
+			in:      ReserveSpec{Mode: "quiet", DrainTimeout: "10.s", Reason: "test"},
+			wantSub: "CRD pattern",
+		},
+		{
+			name:    "drain timeout leading dot rejected by CRD regex",
+			in:      ReserveSpec{Mode: "quiet", DrainTimeout: ".5m", Reason: "test"},
+			wantSub: "CRD pattern",
 		},
 		{
 			name:    "drain timeout below 10s",

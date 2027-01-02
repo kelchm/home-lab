@@ -108,6 +108,9 @@ dispatch:
 		if a.WatchRetryDelay > 0 {
 			c.WatchRetryDelay = a.WatchRetryDelay
 		}
+		if a.Now != nil {
+			c.Now = a.Now
+		}
 		return c
 	}
 

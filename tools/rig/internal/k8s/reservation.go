@@ -88,8 +88,10 @@ func (c *Client) ListReservations(ctx context.Context, namespace string) ([]Comp
 	return list.Items, true, nil
 }
 
-// ReleaseReservation deletes a ComputeReservation cleanly with
-// `--cascade=background` and strict `--` positional argument separation.
+// ReleaseReservation requests deletion of a ComputeReservation cleanly with
+// `--cascade=background --wait=false` and strict `--` positional argument
+// separation so the command returns immediately while compute-controller holds
+// its restoration finalizer.
 func (c *Client) ReleaseReservation(ctx context.Context, namespace, name string) error {
 	if err := spec.ValidateDNSLabel("namespace", namespace); err != nil {
 		return err
@@ -97,7 +99,7 @@ func (c *Client) ReleaseReservation(ctx context.Context, namespace, name string)
 	if err := spec.ValidateDNSLabel("name", name); err != nil {
 		return err
 	}
-	_, _, err := c.Runner.Run(ctx, nil, "delete", "computereservation", "--cascade=background", "-n", namespace, "--", name)
+	_, _, err := c.Runner.Run(ctx, nil, "delete", "computereservation", "--cascade=background", "--wait=false", "-n", namespace, "--", name)
 	return err
 }
 
@@ -196,7 +198,7 @@ func (c *Client) WaitReservation(ctx context.Context, namespace, name, waitFor s
 				break
 			}
 			gotEvent = true
-			if out, done := classifyReservationWait(namespace, name, target, &res); done {
+			if out, done := classifyReservationWait(namespace, name, target, &res, c.now()); done {
 				attemptCancel()
 				_ = pr.Close()
 				<-streamErrCh
@@ -287,7 +289,7 @@ func classifyReservationDeleted(namespace, name, target string, last *ComputeRes
 	return out
 }
 
-func classifyReservationWait(namespace, name, target string, res *ComputeReservation) (ReservationWaitResult, bool) {
+func classifyReservationWait(namespace, name, target string, res *ComputeReservation, now time.Time) (ReservationWaitResult, bool) {
 	phase := strings.TrimSpace(res.Status.Phase)
 	reason, msg := reservationStatusDetail(res)
 	base := ReservationWaitResult{
@@ -306,6 +308,27 @@ func classifyReservationWait(namespace, name, target string, res *ComputeReserva
 	case WaitReservationForActive:
 		switch {
 		case strings.EqualFold(phase, "Active"):
+			if res.Metadata.DeletionTimestamp != nil && !res.Metadata.DeletionTimestamp.IsZero() {
+				base.OK = false
+				base.ExitCode = 1
+				base.Reason = "Deleting"
+				base.Message = fmt.Sprintf("reservation %s/%s is terminating (deletionTimestamp set) while Active", namespace, name)
+				return base, true
+			}
+			if res.Spec.Canceled {
+				base.OK = false
+				base.ExitCode = 1
+				base.Reason = "Canceled"
+				base.Message = fmt.Sprintf("reservation %s/%s is canceled (spec.canceled=true) while Active", namespace, name)
+				return base, true
+			}
+			if res.Status.ExpiresAt != nil && !res.Status.ExpiresAt.IsZero() && !res.Status.ExpiresAt.After(now) {
+				base.OK = false
+				base.ExitCode = 1
+				base.Reason = "Expired"
+				base.Message = fmt.Sprintf("reservation %s/%s already expired at %s while Active", namespace, name, res.Status.ExpiresAt.UTC().Format(time.RFC3339))
+				return base, true
+			}
 			base.OK = true
 			base.ExitCode = 0
 			return base, true
@@ -326,8 +349,28 @@ func classifyReservationWait(namespace, name, target string, res *ComputeReserva
 	case WaitReservationForRestored, WaitReservationForCompleted:
 		switch {
 		case strings.EqualFold(phase, "Completed"), strings.EqualFold(phase, "Restored"):
+			if reservationConditionStatus(res, "Restored") == "False" {
+				base.OK = false
+				base.ExitCode = 1
+				if base.Message == "" {
+					base.Message = fmt.Sprintf("reservation %s/%s reported Restored=False", namespace, name)
+				}
+				return base, true
+			}
 			base.OK = true
 			base.ExitCode = 0
+			return base, true
+		case strings.EqualFold(phase, "Expired"):
+			if reservationConditionStatus(res, "Restored") == "True" {
+				base.OK = true
+				base.ExitCode = 0
+				return base, true
+			}
+			base.OK = false
+			base.ExitCode = 1
+			if base.Message == "" {
+				base.Message = fmt.Sprintf("reservation %s/%s expired without verified restoration (Restored!=True)", namespace, name)
+			}
 			return base, true
 		case strings.EqualFold(phase, "Failed"):
 			base.OK = false
@@ -346,22 +389,93 @@ func classifyReservationWait(namespace, name, target string, res *ComputeReserva
 	return ReservationWaitResult{}, false
 }
 
+func reservationConditionStatus(res *ComputeReservation, condType string) string {
+	if res == nil {
+		return ""
+	}
+	for i := len(res.Status.Conditions) - 1; i >= 0; i-- {
+		if strings.EqualFold(res.Status.Conditions[i].Type, condType) {
+			return strings.TrimSpace(res.Status.Conditions[i].Status)
+		}
+	}
+	return ""
+}
+
+func preferredConditionTypesForPhase(phase string) []string {
+	switch strings.ToLower(strings.TrimSpace(phase)) {
+	case "restoring", "completed", "restored", "expired":
+		return []string{"Restored", "Ready"}
+	case "verifyingrelease":
+		return []string{"Released", "Ready"}
+	case "draining":
+		return []string{"Drained", "Ready"}
+	case "active":
+		return []string{"Ready"}
+	default:
+		return []string{"Ready"}
+	}
+}
+
 func reservationStatusDetail(res *ComputeReservation) (string, string) {
 	if res == nil {
 		return "", ""
 	}
-	reason := strings.TrimSpace(res.Status.Reason)
 	msg := strings.TrimSpace(res.Status.Message)
-	if reason != "" || msg != "" {
-		return reason, msg
-	}
-	for i := len(res.Status.Conditions) - 1; i >= 0; i-- {
-		c := res.Status.Conditions[i]
-		if c.Reason != "" || c.Message != "" {
-			return strings.TrimSpace(c.Reason), strings.TrimSpace(c.Message)
+	reason := ""
+	condMsg := ""
+
+	// Always inspect conditions for Reason so status.message never masks a
+	// structured condition reason.
+	for _, wantType := range preferredConditionTypesForPhase(res.Status.Phase) {
+		for i := len(res.Status.Conditions) - 1; i >= 0; i-- {
+			c := res.Status.Conditions[i]
+			if !strings.EqualFold(c.Type, wantType) {
+				continue
+			}
+			if r := strings.TrimSpace(c.Reason); r != "" {
+				reason = r
+				condMsg = strings.TrimSpace(c.Message)
+				break
+			}
+			if condMsg == "" {
+				condMsg = strings.TrimSpace(c.Message)
+			}
+		}
+		if reason != "" {
+			break
 		}
 	}
-	return "", ""
+
+	if reason == "" {
+		// Fallback to the most recently transitioned condition (or last entry).
+		var bestIdx = -1
+		for i, c := range res.Status.Conditions {
+			if strings.TrimSpace(c.Reason) == "" && strings.TrimSpace(c.Message) == "" {
+				continue
+			}
+			if bestIdx < 0 {
+				bestIdx = i
+				continue
+			}
+			bestTime := res.Status.Conditions[bestIdx].LastTransitionTime
+			if !c.LastTransitionTime.IsZero() && (bestTime.IsZero() || !c.LastTransitionTime.Before(bestTime)) {
+				bestIdx = i
+			} else if c.LastTransitionTime.IsZero() && bestTime.IsZero() {
+				bestIdx = i
+			}
+		}
+		if bestIdx >= 0 {
+			reason = strings.TrimSpace(res.Status.Conditions[bestIdx].Reason)
+			if condMsg == "" {
+				condMsg = strings.TrimSpace(res.Status.Conditions[bestIdx].Message)
+			}
+		}
+	}
+
+	if msg == "" {
+		msg = condMsg
+	}
+	return reason, msg
 }
 
 // SnapshotModels queries LeaderWorkerSets, Deployments, and Pods in the

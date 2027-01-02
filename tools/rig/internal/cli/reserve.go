@@ -91,6 +91,13 @@ func (a *App) cmdReserve(ctx context.Context, args []string, clientFactory func(
 	}
 }
 
+func (a *App) warnNonDefaultReservationNamespace(cmd, namespace string) {
+	if namespace != "" && namespace != spec.DefaultNamespace {
+		fmt.Fprintf(a.Stderr, "%s: warning: namespace %q differs from %q; compute-controller reconciles ComputeReservations in %q only\n",
+			cmd, namespace, spec.DefaultNamespace, spec.DefaultNamespace)
+	}
+}
+
 func (a *App) printReserveUsage() {
 	fmt.Fprint(a.Stdout, `rig reserve - manage ComputeReservation leases (compute.home.kelch.io/v1alpha1)
 
@@ -100,7 +107,7 @@ Usage:
 Subcommands:
   create   Compile and create a ComputeReservation lease
   list     List ComputeReservation objects in a namespace
-  release  Delete a ComputeReservation cleanly (--cascade=background)
+  release  Request ComputeReservation deletion (--cascade=background --wait=false)
   wait     Event-driven watch until Active (or --for restored/completed/deleted)
 `)
 }
@@ -185,6 +192,7 @@ func (a *App) cmdReserveCreate(ctx context.Context, args []string, clientFactory
 	if res.Spec.Mode == spec.ReservationModeGLMShrink {
 		fmt.Fprintln(a.Stderr, "rig reserve create: warning: glm-shrink (1-Spark standby GLM) is not yet hardware-qualified")
 	}
+	a.warnNonDefaultReservationNamespace("rig reserve create", res.Metadata.Namespace)
 
 	if dryRun.enabled {
 		format := dryRun.format
@@ -272,6 +280,7 @@ func (a *App) cmdReserveList(ctx context.Context, args []string, clientFactory f
 		fmt.Fprintf(a.Stderr, "rig reserve list: %v\n", err)
 		return ExitUsageError
 	}
+	a.warnNonDefaultReservationNamespace("rig reserve list", namespace)
 
 	client := clientFactory(kubeconfig, kubeContext)
 	items, crdInstalled, err := client.ListReservations(ctx, namespace)
@@ -285,13 +294,15 @@ func (a *App) cmdReserveList(ctx context.Context, args []string, clientFactory f
 		nowFn = time.Now
 	}
 	summaries, activeCount := status.SummarizeReservations(items, nowFn())
+	pendingCount := status.CountPendingReservations(summaries)
 
 	if jsonOut {
 		if err := writeJSON(a.Stdout, map[string]any{
-			"namespace":          namespace,
-			"crdInstalled":       crdInstalled,
-			"activeReservations": activeCount,
-			"items":              summaries,
+			"namespace":           namespace,
+			"crdInstalled":        crdInstalled,
+			"activeReservations":  activeCount,
+			"pendingReservations": pendingCount,
+			"items":               summaries,
 		}); err != nil {
 			fmt.Fprintf(a.Stderr, "rig reserve list: encode json: %v\n", err)
 			return ExitError
@@ -349,6 +360,7 @@ func (a *App) cmdReserveRelease(ctx context.Context, args []string, clientFactor
 		fmt.Fprintf(a.Stderr, "rig reserve release: %v\n", err)
 		return ExitUsageError
 	}
+	a.warnNonDefaultReservationNamespace("rig reserve release", namespace)
 
 	client := clientFactory(kubeconfig, kubeContext)
 	if err := client.ReleaseReservation(ctx, namespace, name); err != nil {
@@ -360,16 +372,22 @@ func (a *App) cmdReserveRelease(ctx context.Context, args []string, clientFactor
 		_ = writeJSON(a.Stdout, map[string]any{
 			"ok":          true,
 			"action":      "reserve-release",
+			"status":      "release-requested",
 			"kind":        spec.ComputeReservationKind,
 			"name":        name,
 			"namespace":   namespace,
 			"cascade":     "background",
 			"propagation": "Background",
+			"wait":        false,
 		})
 		return ExitOK
 	}
 
-	fmt.Fprintf(a.Stdout, "released computereservation/%s in namespace %s\n", name, namespace)
+	waitHint := fmt.Sprintf("rig reserve wait %s --for restored", name)
+	if namespace != spec.DefaultNamespace {
+		waitHint = fmt.Sprintf("rig reserve wait %s -n %s --for restored", name, namespace)
+	}
+	fmt.Fprintf(a.Stdout, "release requested for computereservation/%s in namespace %s (run `%s` to wait for inference restoration)\n", name, namespace, waitHint)
 	return ExitOK
 }
 
@@ -427,6 +445,7 @@ func (a *App) cmdReserveWait(ctx context.Context, args []string, clientFactory f
 		}
 		timeout = d
 	}
+	a.warnNonDefaultReservationNamespace("rig reserve wait", namespace)
 
 	client := clientFactory(kubeconfig, kubeContext)
 	return a.finishReserveWait(ctx, client, namespace, name, target, timeout, jsonOut)
