@@ -15,13 +15,16 @@ import (
 
 // Report is the normalized, deterministic status view rendered by `rig status`.
 type Report struct {
-	Namespace      string              `json:"namespace"`
-	KueueInstalled bool                `json:"kueueInstalled"`
-	Nodes          []NodeSummary       `json:"nodes"`
-	Inference      []InferenceSummary  `json:"inference"`
-	LocalQueues    []LocalQueueSummary `json:"localQueues,omitempty"`
-	ClusterQueues  []ClusterQueueInfo  `json:"clusterQueues,omitempty"`
-	Workloads      []WorkloadSummary   `json:"workloads"`
+	Namespace             string               `json:"namespace"`
+	KueueInstalled        bool                 `json:"kueueInstalled"`
+	ReservationsInstalled bool                 `json:"reservationsInstalled"`
+	ActiveReservations    int                  `json:"activeReservations"`
+	Nodes                 []NodeSummary        `json:"nodes"`
+	Inference             []InferenceSummary   `json:"inference"`
+	Reservations          []ReservationSummary `json:"reservations,omitempty"`
+	LocalQueues           []LocalQueueSummary  `json:"localQueues,omitempty"`
+	ClusterQueues         []ClusterQueueInfo   `json:"clusterQueues,omitempty"`
+	Workloads             []WorkloadSummary    `json:"workloads"`
 }
 
 type NodeSummary struct {
@@ -82,11 +85,15 @@ type WorkloadSummary struct {
 // Build aggregates a raw ClusterSnapshot into a sorted, deterministic Report.
 func Build(snap k8s.ClusterSnapshot, now time.Time) Report {
 	rep := Report{
-		Namespace:      snap.Namespace,
-		KueueInstalled: snap.KueueInstalled,
-		Nodes:          make([]NodeSummary, 0, len(snap.Nodes)),
-		Inference:      make([]InferenceSummary, 0, len(snap.InferencePods)),
-		Workloads:      make([]WorkloadSummary, 0, len(snap.ComputeJobs)),
+		Namespace:             snap.Namespace,
+		KueueInstalled:        snap.KueueInstalled,
+		ReservationsInstalled: snap.ReservationsInstalled,
+		Nodes:                 make([]NodeSummary, 0, len(snap.Nodes)),
+		Inference:             make([]InferenceSummary, 0, len(snap.InferencePods)),
+		Workloads:             make([]WorkloadSummary, 0, len(snap.ComputeJobs)),
+	}
+	if snap.ReservationsInstalled {
+		rep.Reservations, rep.ActiveReservations = SummarizeReservations(snap.Reservations, now)
 	}
 
 	infByNode := make(map[string]int)
@@ -706,6 +713,20 @@ func (r Report) RenderTable(w io.Writer) error {
 		}
 		if err := tw.Flush(); err != nil {
 			return err
+		}
+	}
+
+	fmt.Fprintln(w)
+	if !r.ReservationsInstalled {
+		fmt.Fprintln(w, "RESERVATIONS (ComputeReservation CRD: not installed)")
+	} else {
+		fmt.Fprintf(w, "RESERVATIONS (namespace: %s, active: %d)\n", r.Namespace, r.ActiveReservations)
+		if len(r.Reservations) == 0 {
+			fmt.Fprintln(w, "  (none)")
+		} else {
+			if err := RenderReservationsTable(w, r.Reservations); err != nil {
+				return err
+			}
 		}
 	}
 

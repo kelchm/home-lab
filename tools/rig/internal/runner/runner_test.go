@@ -160,3 +160,52 @@ func TestIsWatchExpired_StrictDiagnosticsAndForbiddenPrecedence(t *testing.T) {
 		})
 	}
 }
+
+func TestIsCRDNotInstalled_DistinguishesMissingCRDFromObjectNotFound(t *testing.T) {
+	crdMissing := []error{
+		&ExecError{
+			Args:   []string{"get", "computereservations.compute.home.kelch.io"},
+			Stderr: `error: the server doesn't have a resource type "computereservations"`,
+			Err:    errors.New("exit status 1"),
+		},
+		&ExecError{
+			Args:   []string{"get", "computereservations.compute.home.kelch.io"},
+			Stderr: `no matches for kind "ComputeReservation" in version "compute.home.kelch.io/v1alpha1"`,
+			Err:    errors.New("exit status 1"),
+		},
+		&ExecError{
+			Args:   []string{"get", "computereservations.compute.home.kelch.io"},
+			Stderr: `Error from server (NotFound): the server could not find the requested resource`,
+			Err:    errors.New("exit status 1"),
+		},
+	}
+	for _, err := range crdMissing {
+		if !IsCRDNotInstalled(err) {
+			t.Errorf("expected IsCRDNotInstalled=true for %v", err)
+		}
+		if !IsNotFound(err) {
+			t.Errorf("expected IsNotFound=true for %v", err)
+		}
+	}
+
+	objNotFound := &ExecError{
+		Args:   []string{"get", "computereservations.compute.home.kelch.io", "--", "res-demo"},
+		Stderr: `Error from server (NotFound): computereservations.compute.home.kelch.io "res-demo" not found`,
+		Err:    errors.New("exit status 1"),
+	}
+	if IsCRDNotInstalled(objNotFound) {
+		t.Errorf("expected IsCRDNotInstalled=false for object NotFound: %v", objNotFound)
+	}
+	if !IsNotFound(objNotFound) {
+		t.Errorf("expected IsNotFound=true for object NotFound: %v", objNotFound)
+	}
+
+	forbiddenWithNotFoundName := &ExecError{
+		Args:   []string{"get", "computereservations.compute.home.kelch.io", "--", "not-found-res"},
+		Stderr: `Error from server (Forbidden): computereservations.compute.home.kelch.io "not-found-res" is forbidden`,
+		Err:    errors.New("exit status 1"),
+	}
+	if IsCRDNotInstalled(forbiddenWithNotFoundName) || IsNotFound(forbiddenWithNotFoundName) {
+		t.Errorf("Forbidden must never classify as NotFound or CRDNotInstalled: %v", forbiddenWithNotFoundName)
+	}
+}
