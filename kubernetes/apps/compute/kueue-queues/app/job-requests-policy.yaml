@@ -1,14 +1,31 @@
 ---
 # Require every Kueue-managed batch/v1 Job (carrying kueue.x-k8s.io/queue-name)
-# to declare explicit positive requests.memory either at the pod level
-# (spec.template.spec.resources.requests.memory) or on every container in
-# spec.template.spec.containers.
+# to declare:
+# 1. Explicit positive requests.memory either at pod level
+#    (spec.template.spec.resources.requests.memory) or on every container in
+#    spec.template.spec.containers and every initContainer in
+#    spec.template.spec.initContainers (when present).
+# 2. Explicit positive requests.cpu either at pod level
+#    (spec.template.spec.resources.requests.cpu) or on every container and
+#    initContainer (when present).
+# 3. On Spark queues (spark, spark-exclusive), explicit positive limits.memory
+#    bounded against requests.memory so Jobs cannot book a small memory request
+#    in Kueue and burst far beyond their 28Gi/96Gi Spark slice on unified-memory
+#    nodes:
+#    - Pod-level resources: limits.memory <= requests.memory.
+#    - Container-level resources: limits.memory <= requests.memory on every
+#      main container and restartable sidecar initContainer
+#      (restartPolicy == "Always"); non-restartable initContainers must declare
+#      explicit positive limits.memory that is either <= requests.memory or
+#      <= 2Gi (matching short-lived staging/chown initContainers such as
+#      hangar-stage-in and buildkit-cache-owner while keeping CEL O(N) linear).
 #
 # Kueue's effective_resources.go evaluates Job quota at Job admission time,
 # BEFORE Pod MutatingAdmissionPolicies (compute-resource-defaults) run on the
-# child Pods. Without this policy, a queued Job omitting requests.memory would
-# be admitted against zero memory quota in Kueue while its child Pod later
-# receives defaulted memory requests, silently undercounting ClusterQueue quota.
+# child Pods. Without this policy, a queued Job omitting requests.memory or
+# requests.cpu (or overcommitting Spark limits.memory) would be admitted against
+# understated quota in Kueue while its child Pod consumes defaulted or bursted
+# resources, silently undercounting ClusterQueue quota.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -28,6 +45,9 @@ spec:
         "kueue.x-k8s.io/queue-name" in object.metadata.labels &&
         object.metadata.labels["kueue.x-k8s.io/queue-name"] != ""
   variables:
+    - name: isSparkQueue
+      expression: >-
+        object.metadata.labels["kueue.x-k8s.io/queue-name"] in ["spark", "spark-exclusive"]
     - name: hasPodLevelMemoryRequest
       expression: >-
         has(object.spec.template.spec.resources) &&
@@ -42,14 +62,102 @@ spec:
           has(c.resources.requests) &&
           "memory" in c.resources.requests &&
           quantity(c.resources.requests["memory"]).compareTo(quantity("0")) > 0
+        ) &&
+        (!has(object.spec.template.spec.initContainers) ||
+          object.spec.template.spec.initContainers.all(c,
+            has(c.resources) &&
+            has(c.resources.requests) &&
+            "memory" in c.resources.requests &&
+            quantity(c.resources.requests["memory"]).compareTo(quantity("0")) > 0
+          )
+        )
+    - name: hasPodLevelCpuRequest
+      expression: >-
+        has(object.spec.template.spec.resources) &&
+        has(object.spec.template.spec.resources.requests) &&
+        "cpu" in object.spec.template.spec.resources.requests &&
+        quantity(object.spec.template.spec.resources.requests["cpu"]).compareTo(quantity("0")) > 0
+    - name: allContainersHaveCpuRequest
+      expression: >-
+        size(object.spec.template.spec.containers) > 0 &&
+        object.spec.template.spec.containers.all(c,
+          has(c.resources) &&
+          has(c.resources.requests) &&
+          "cpu" in c.resources.requests &&
+          quantity(c.resources.requests["cpu"]).compareTo(quantity("0")) > 0
+        ) &&
+        (!has(object.spec.template.spec.initContainers) ||
+          object.spec.template.spec.initContainers.all(c,
+            has(c.resources) &&
+            has(c.resources.requests) &&
+            "cpu" in c.resources.requests &&
+            quantity(c.resources.requests["cpu"]).compareTo(quantity("0")) > 0
+          )
+        )
+    - name: hasPodLevelMemoryLimit
+      expression: >-
+        has(object.spec.template.spec.resources) &&
+        has(object.spec.template.spec.resources.limits) &&
+        "memory" in object.spec.template.spec.resources.limits &&
+        quantity(object.spec.template.spec.resources.limits["memory"]).compareTo(quantity("0")) > 0
+    - name: podLevelMemoryLimitBounded
+      expression: >-
+        variables.hasPodLevelMemoryRequest &&
+        variables.hasPodLevelMemoryLimit &&
+        quantity(object.spec.template.spec.resources.limits["memory"]).compareTo(
+          quantity(object.spec.template.spec.resources.requests["memory"])
+        ) <= 0
+    - name: allContainersHaveBoundedSparkMemoryLimit
+      expression: >-
+        size(object.spec.template.spec.containers) > 0 &&
+        object.spec.template.spec.containers.all(c,
+          has(c.resources) &&
+          has(c.resources.requests) &&
+          "memory" in c.resources.requests &&
+          has(c.resources.limits) &&
+          "memory" in c.resources.limits &&
+          quantity(c.resources.limits["memory"]).compareTo(quantity("0")) > 0 &&
+          quantity(c.resources.limits["memory"]).compareTo(quantity(c.resources.requests["memory"])) <= 0
+        ) &&
+        (!has(object.spec.template.spec.initContainers) ||
+          object.spec.template.spec.initContainers.all(c,
+            has(c.resources) &&
+            has(c.resources.requests) &&
+            "memory" in c.resources.requests &&
+            has(c.resources.limits) &&
+            "memory" in c.resources.limits &&
+            quantity(c.resources.limits["memory"]).compareTo(quantity("0")) > 0 &&
+            (
+              quantity(c.resources.limits["memory"]).compareTo(quantity(c.resources.requests["memory"])) <= 0 ||
+              (c.?restartPolicy.orValue("") != "Always" &&
+                quantity(c.resources.limits["memory"]).compareTo(quantity("2Gi")) <= 0)
+            )
+          )
         )
   validations:
     - expression: "variables.hasPodLevelMemoryRequest || variables.allContainersHaveMemoryRequest"
       message: >-
         Jobs labeled kueue.x-k8s.io/queue-name must declare explicit positive
         requests.memory (either pod-level spec.template.spec.resources.requests.memory
-        or on every container in spec.template.spec.containers) so Kueue accounts
-        for memory quota ahead of Pod admission defaulting.
+        or on every container and initContainer) so Kueue accounts for memory
+        quota ahead of Pod admission defaulting.
+    - expression: "variables.hasPodLevelCpuRequest || variables.allContainersHaveCpuRequest"
+      message: >-
+        Jobs labeled kueue.x-k8s.io/queue-name must declare explicit positive
+        requests.cpu (either pod-level spec.template.spec.resources.requests.cpu
+        or on every container and initContainer) so Kueue accounts for CPU quota
+        ahead of Pod admission defaulting.
+    - expression: >-
+        !variables.isSparkQueue ||
+        variables.podLevelMemoryLimitBounded ||
+        (!variables.hasPodLevelMemoryRequest && !variables.hasPodLevelMemoryLimit && variables.allContainersHaveBoundedSparkMemoryLimit)
+      message: >-
+        Jobs targeting Spark queues (spark, spark-exclusive) must declare
+        explicit positive limits.memory with limits.memory <= requests.memory
+        (at pod level, or on every main container and restartable sidecar
+        initContainer; non-restartable initContainers must set limits.memory <=
+        requests.memory or <= 2Gi) so workloads cannot burst beyond Kueue-booked
+        unified memory.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

@@ -8,4 +8,5 @@ components:
 
 resources:
   - ./namespace.yaml
+  - ./limitrange.yaml
   - ./kueue-queues/ks.yaml
