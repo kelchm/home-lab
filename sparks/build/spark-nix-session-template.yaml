@@ -1,14 +1,15 @@
 ---
 # Configuration for the separated scale-to-zero NixOS remote builder.
-# Lives in the build namespace (pod-security.kubernetes.io/enforce: privileged)
-# so privileged Nix sandboxing and /dev/kvm never share a pod or namespace with
-# rootless BuildKit or baseline-PSA compute workloads, while still queueing
-# through the shared spark ClusterQueue via a LocalQueue named spark in build.
+# Lives in the dedicated build-jobs namespace created by #2195
+# (pod-security.kubernetes.io/enforce: privileged, kueue.x-k8s.io/managed: "true",
+# LocalQueue/spark -> spark-residual on k8s-prod-spark-1) so privileged Nix
+# sandboxing and /dev/kvm never share a pod with rootless BuildKit, compute
+# stays strictly baseline PSA, and legacy build/spark-builder-0 stays outside Kueue.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: spark-nix-config
-  namespace: build
+  namespace: build-jobs
   labels:
     app.kubernetes.io/name: spark-nix
     app.kubernetes.io/part-of: spark-build
@@ -57,15 +58,50 @@ data:
         fi
     fi
 
+    mkdir -p /run
     touch /run/spark-nix.ready
 
+    ssh_port_hex="08AE"
+    is_busy() {
+        # 1. Active sshd (kubectl exec sshd -i) or Nix worker processes via
+        #    /proc/<pid>/comm (zero procps dependency).
+        for comm_file in /proc/[0-9]*/comm; do
+            [ -r "${comm_file}" ] || continue
+            IFS= read -r comm < "${comm_file}" 2>/dev/null || continue
+            case "${comm}" in
+                sshd|sshd-session|nix|nix-build|nix-daemon|nix-store)
+                    return 0
+                    ;;
+            esac
+        done
+
+        # 2. Established TCP SSH client connections on port 2222 (state 01).
+        for tcp_file in /proc/net/tcp /proc/net/tcp6; do
+            [ -r "${tcp_file}" ] || continue
+            while read -r _ local_addr _ state _; do
+                case "${local_addr}" in
+                    *:"${ssh_port_hex}")
+                        if [ "${state}" = "01" ]; then
+                            return 0
+                        fi
+                        ;;
+                esac
+            done < "${tcp_file}"
+        done
+
+        return 1
+    }
+
     idle_limit="${IDLE_TIMEOUT_SECONDS:-900}"
-    poll_interval=15
+    poll_interval=5
+    if [ "${idle_limit}" -lt "${poll_interval}" ]; then
+        poll_interval="${idle_limit}"
+    fi
     idle=0
     while :; do
         sleep "${poll_interval}" &
         wait $! || true
-        if pgrep -x sshd >/dev/null 2>&1 || pgrep -f 'nix-daemon|nix-store' >/dev/null 2>&1; then
+        if is_busy; then
             idle=0
         else
             idle=$((idle + poll_interval))
@@ -78,9 +114,10 @@ data:
     done
 ---
 # Separated 4Gi scale-to-zero NixOS remote-build Job on DGX Spark 1.
-# - Isolated from rootless BuildKit (separate pod and privileged build namespace)
-#   so a ~2Gi NixOS build never shares a pod with 24Gi BuildKit and no privileged
-#   container stays resident 24/7.
+# - Isolated from rootless BuildKit (separate pod) and from baseline-PSA compute
+#   by targeting the dedicated build-jobs namespace (#2195) so a ~2Gi NixOS build
+#   never shares a pod with 24Gi BuildKit and no privileged container stays
+#   resident 24/7.
 # - Books 2 CPU / 4Gi Burstable memory (NO limits.cpu -> never Guaranteed QoS)
 #   against the shared 28Gi spark-residual Kueue pool (24Gi BuildKit + 4Gi Nix
 #   = 28Gi, so BuildKit and Nix can co-exist when Atlas is idle).
@@ -90,7 +127,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: spark-nix-session
-  namespace: build
+  namespace: build-jobs
   labels:
     kueue.x-k8s.io/queue-name: spark
     app.kubernetes.io/name: spark-nix
@@ -153,7 +190,8 @@ spec:
             timeoutSeconds: 3
           securityContext:
             # Required for Nix build sandbox namespaces and /dev/kvm (nixos-test).
-            # Isolated in the privileged build namespace away from compute/BuildKit.
+            # Isolated in the dedicated build-jobs namespace (#2195) away from
+            # baseline-PSA compute and in a separate pod from rootless BuildKit.
             privileged: true
           resources:
             requests:

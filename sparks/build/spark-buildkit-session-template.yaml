@@ -1,11 +1,11 @@
 ---
-# Shared BuildKit daemon configuration for interactive scale-to-zero sessions.
-# Identical 3-tier GC policy to buildkit-job-template.yaml and #2174.
+# Shared BuildKit daemon configuration for interactive scale-to-zero sessions
+# in build-jobs. Identical 3-tier GC policy to buildkit-job-template.yaml (#2174).
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: spark-buildkit-config
-  namespace: compute
+  namespace: build-jobs
   labels:
     app.kubernetes.io/name: spark-buildkit
     app.kubernetes.io/part-of: spark-build
@@ -31,18 +31,24 @@ data:
 ---
 # Scale-to-zero interactive rootless BuildKit session Job for macOS docker buildx.
 # Launched by scripts/build/spark-buildkit-session.sh:
+# - Targets the dedicated build-jobs namespace created by #2195 (privileged PSA,
+#   kueue.x-k8s.io/managed: "true", LocalQueue/spark -> spark-residual on
+#   k8s-prod-spark-1) so compute stays strictly baseline PSA and legacy
+#   build/spark-builder-0 stays outside Kueue.
 # - Queued in Kueue (kueue.x-k8s.io/queue-name: spark) with honest 24Gi Burstable
 #   memory booking (NO limits.cpu) and priorityClassName: compute-interactive.
 # - Listens on loopback tcp://127.0.0.1:1234 (reached exclusively via
 #   kubectl port-forward, never exposed on pod network) and its local unix socket.
 # - Runs an in-pod idle watchdog (IDLE_TIMEOUT_SECONDS, configured by the
-#   wrapper's --idle-timeout flag) because buildkitd has no native idle-exit flag,
-#   so an abandoned macOS session flushes BoltDB cleanly and returns 24Gi to Kueue.
+#   wrapper's --idle-timeout flag) using pure POSIX /proc/[0-9]*/comm (exact
+#   buildkit-runc|runc) + /proc/net/tcp established-session checks on port 1234
+#   so the unix-socket readinessProbe never resets the idle timer while active
+#   docker buildx connections or running build steps keep the session alive.
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: spark-buildkit-session
-  namespace: compute
+  namespace: build-jobs
   labels:
     kueue.x-k8s.io/queue-name: spark
     app.kubernetes.io/name: spark-buildkit
@@ -132,7 +138,10 @@ spec:
               mkdir -p "${XDG_RUNTIME_DIR}/buildkit"
               port_hex="$(printf '%04X' "${BUILDKIT_PORT}")"
               idle_limit="${IDLE_TIMEOUT_SECONDS}"
-              poll_interval=15
+              poll_interval=5
+              if [ "${idle_limit}" -lt "${poll_interval}" ]; then
+                poll_interval="${idle_limit}"
+              fi
 
               rootlesskit buildkitd \
                 --config=/etc/buildkit/buildkitd.toml \
@@ -142,6 +151,7 @@ spec:
               bk_pid=$!
 
               shutdown_buildkit() {
+                trap - TERM INT
                 kill -TERM "${bk_pid}" 2>/dev/null || true
                 wait "${bk_pid}" 2>/dev/null || true
                 exit 0
@@ -150,17 +160,32 @@ spec:
 
               is_busy() {
                 # 1. Established TCP session on loopback BUILDKIT_PORT (state 01).
-                if awk -v p=":${port_hex}" '$2 ~ (p "$") && $4 == "01" { found=1; exit } END { exit !found }' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
-                  return 0
-                fi
-                # 2. Connected unix-socket client (state 03) on buildkitd.sock.
-                if awk '$NF ~ /buildkitd\.sock$/ && $6 == "03" { found=1; exit } END { exit !found }' /proc/net/unix 2>/dev/null; then
-                  return 0
-                fi
-                # 3. Active OCI worker / runc build step.
-                if pgrep -f 'buildkit-runc|runc' >/dev/null 2>&1; then
-                  return 0
-                fi
+                #    Unix-socket readiness probes never touch TCP port 1234 and
+                #    therefore never reset the idle timer.
+                for tcp_file in /proc/net/tcp /proc/net/tcp6; do
+                  [ -r "${tcp_file}" ] || continue
+                  while read -r _ local_addr _ state _; do
+                    case "${local_addr}" in
+                      0100007F:"${port_hex}"|00000000000000000000000001000000:"${port_hex}"|0000000000000000FFFF00000100007F:"${port_hex}")
+                        if [ "${state}" = "01" ]; then
+                          return 0
+                        fi
+                        ;;
+                    esac
+                  done < "${tcp_file}"
+                done
+
+                # 2. Active OCI worker / runc build step (exact /proc/<pid>/comm match).
+                for comm_file in /proc/[0-9]*/comm; do
+                  [ -r "${comm_file}" ] || continue
+                  IFS= read -r comm < "${comm_file}" 2>/dev/null || continue
+                  case "${comm}" in
+                    buildkit-runc|runc)
+                      return 0
+                      ;;
+                  esac
+                done
+
                 return 1
               }
 

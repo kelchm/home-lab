@@ -2,6 +2,9 @@
 # Offline validation suite for sparks/build/ templates and scripts/build/spark-buildkit-session.sh:
 # - Validates every template and --dry-run render with kubeconform -strict against
 #   Kubernetes 1.36.0 schemas (zero skipped schemas).
+# - Asserts namespace: build-jobs (#2195), --cascade=background (no invalid
+#   --propagation-policy flag), non-empty BUILD_CONTEXT_URL on batch BuildKit,
+#   and zero pgrep usage across templates and wrapper script.
 # - Asserts zero violations against compute's Phase 1 LimitRange (64Mi-112Gi Pod
 #   memory, <= 100Gi Pod ephemeral-storage) and admission guardrails (no Guaranteed
 #   QoS / no limits.cpu, honest requests/limits, activeDeadlineSeconds,
@@ -13,7 +16,8 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
-readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+readonly ROOT_DIR
 readonly BUILD_TEMPLATES_DIR="${ROOT_DIR}/sparks/build"
 readonly SESSION_SCRIPT="${ROOT_DIR}/scripts/build/spark-buildkit-session.sh"
 readonly LEGACY_STS="${ROOT_DIR}/kubernetes/apps/build/spark-builder/app/statefulset.yaml"
@@ -58,7 +62,7 @@ function main() {
     "${SESSION_SCRIPT}" \
         --dry-run \
         --name test-bk-session \
-        --namespace compute \
+        --namespace build-jobs \
         --queue spark \
         --port 1235 \
         --idle-timeout 600 \
@@ -92,7 +96,7 @@ function main() {
     yq eval -o=json '.' "${LEGACY_STS}" > "${tmpdir}/legacy-sts.json"
     yq eval -o=json '.' "${COMPUTE_LIMITRANGE}" > "${tmpdir}/limitrange.json"
 
-    python3 - "${tmpdir}" "${LEGACY_BUILDKITD}" <<'PY'
+    python3 - "${tmpdir}" "${LEGACY_BUILDKITD}" "${SESSION_SCRIPT}" "${BUILD_TEMPLATES_DIR}" <<'PY'
 import json
 import pathlib
 import re
@@ -100,6 +104,25 @@ import sys
 
 tmpdir = pathlib.Path(sys.argv[1])
 legacy_buildkitd = pathlib.Path(sys.argv[2]).read_text().strip()
+session_script_text = pathlib.Path(sys.argv[3]).read_text()
+templates_dir = pathlib.Path(sys.argv[4])
+
+# Static regression checks on wrapper script and templates.
+assert "--cascade=background" in session_script_text, (
+    "spark-buildkit-session.sh must use --cascade=background for kubectl delete"
+)
+assert "--propagation-policy" not in session_script_text, (
+    "spark-buildkit-session.sh must not use invalid --propagation-policy flag"
+)
+assert "FailedCreate" in session_script_text, (
+    "spark-buildkit-session.sh must inspect FailedCreate admission events to fail fast"
+)
+assert "pgrep" not in session_script_text, (
+    "spark-buildkit-session.sh must not depend on pgrep"
+)
+for tmpl_path in sorted(templates_dir.glob("*.yaml")):
+    tmpl_text = tmpl_path.read_text()
+    assert "pgrep" not in tmpl_text, f"{tmpl_path.name}: must not use pgrep"
 
 BINARY_UNITS = {
     "Ki": 1024,
@@ -258,14 +281,17 @@ def check_pod_guardrails(job, label, expected_ns, expected_cpu, expected_mem, ex
     assert has_legacy_lock, f"{label}: missing legacy build/spark-builder podAntiAffinity"
 
 
-def check_buildkit_bundle(docs, label):
+def check_buildkit_bundle(docs, label, expected_ns="build-jobs"):
     by_kind = {d["kind"]: d for d in docs}
     assert set(by_kind.keys()) == {"ConfigMap", "Job"}, f"{label}: expected ConfigMap + Job"
     cm = by_kind["ConfigMap"]
     job = by_kind["Job"]
 
+    assert cm["metadata"]["namespace"] == expected_ns, (
+        f"{label}: expected ConfigMap namespace {expected_ns}, got {cm['metadata']['namespace']}"
+    )
     assert cm["data"]["buildkitd.toml"].strip() == legacy_buildkitd, f"{label}: buildkitd.toml drifted from #2174 3-tier GC policy"
-    check_pod_guardrails(job, label, "compute", "8", "24Gi", expect_privileged=False)
+    check_pod_guardrails(job, label, expected_ns, "8", "24Gi", expect_privileged=False)
 
     pod_spec = job["spec"]["template"]["spec"]
     for c in pod_spec["containers"] + pod_spec.get("initContainers", []):
@@ -276,6 +302,18 @@ def check_buildkit_bundle(docs, label):
 bk_job = check_buildkit_bundle(load_docs("buildkit-job.json"), "buildkit-job-template")
 assert bk_job["spec"]["activeDeadlineSeconds"] == 7200
 assert bk_job["spec"]["ttlSecondsAfterFinished"] == 1800
+bk_job_container = bk_job["spec"]["template"]["spec"]["containers"][0]
+bk_job_env = {e["name"]: e["value"] for e in bk_job_container["env"]}
+assert bk_job_env.get("BUILD_CONTEXT_URL", "").strip(), (
+    "buildkit-job-template: BUILD_CONTEXT_URL must be non-empty"
+)
+assert "BUILD_CONTEXT_URL" in " ".join(bk_job_container.get("command") or []), (
+    "buildkit-job-template: command must reference BUILD_CONTEXT_URL"
+)
+assert all(
+    v.get("name") != "workspace"
+    for v in (bk_job["spec"]["template"]["spec"].get("volumes") or [])
+), "buildkit-job-template: must not rely on an empty /workspace emptyDir context"
 
 bk_sess = check_buildkit_bundle(load_docs("buildkit-session.json"), "spark-buildkit-session-template")
 assert bk_sess["spec"]["activeDeadlineSeconds"] == 7200
@@ -284,11 +322,18 @@ sess_container = bk_sess["spec"]["template"]["spec"]["containers"][0]
 sess_env = {e["name"]: e["value"] for e in sess_container["env"]}
 assert sess_env["IDLE_TIMEOUT_SECONDS"] == "900", "expected default 900s idle timeout"
 assert sess_container.get("readinessProbe"), "expected readinessProbe on interactive BuildKit session"
+sess_script = sess_container["command"][-1]
+assert "/proc/net/unix" not in sess_script, (
+    "spark-buildkit-session-template: must not inspect /proc/net/unix (readiness probe would reset idle timer)"
+)
+assert "/proc/net/tcp" in sess_script and "/proc/[0-9]*/comm" in sess_script, (
+    "spark-buildkit-session-template: idle watchdog must check /proc/net/tcp and /proc/[0-9]*/comm"
+)
 
 # Validate rendered --dry-run defaults and custom overrides.
-check_buildkit_bundle(load_docs("rendered-default.json"), "rendered-default")
+check_buildkit_bundle(load_docs("rendered-default.json"), "rendered-default", expected_ns="build-jobs")
 custom_docs = load_docs("rendered-custom.json")
-custom_job = check_buildkit_bundle(custom_docs, "rendered-custom")
+custom_job = check_buildkit_bundle(custom_docs, "rendered-custom", expected_ns="build-jobs")
 assert custom_job["metadata"]["name"] == "test-bk-session"
 assert custom_job["spec"]["activeDeadlineSeconds"] == 3600
 assert custom_job["spec"]["template"]["metadata"]["labels"]["storage.home.kelch.io/s3-direct"] == "true"
@@ -299,8 +344,12 @@ assert custom_env["IDLE_TIMEOUT_SECONDS"] == "600"
 nix_docs = load_docs("nix-session.json")
 nix_by_kind = {d["kind"]: d for d in nix_docs}
 assert set(nix_by_kind.keys()) == {"ConfigMap", "Job"}, "nix-session: expected ConfigMap + Job"
+nix_cm = nix_by_kind["ConfigMap"]
 nix_job = nix_by_kind["Job"]
-check_pod_guardrails(nix_job, "spark-nix-session-template", "build", "2", "4Gi", expect_privileged=True)
+assert nix_cm["metadata"]["namespace"] == "build-jobs", (
+    f"spark-nix-session-template: expected ConfigMap namespace build-jobs, got {nix_cm['metadata']['namespace']}"
+)
+check_pod_guardrails(nix_job, "spark-nix-session-template", "build-jobs", "2", "4Gi", expect_privileged=True)
 assert nix_job["spec"]["activeDeadlineSeconds"] == 7200
 assert nix_job["spec"]["ttlSecondsAfterFinished"] == 1800
 nix_container = nix_job["spec"]["template"]["spec"]["containers"][0]
@@ -309,6 +358,10 @@ assert nix_container["securityContext"]["privileged"] is True
 assert nix_container.get("readinessProbe"), "expected readinessProbe on spark-nix session"
 nix_env = {e["name"]: e["value"] for e in nix_container["env"]}
 assert nix_env["IDLE_TIMEOUT_SECONDS"] == "900"
+nix_start = nix_cm["data"]["nix-session-start.sh"]
+assert "/proc/[0-9]*/comm" in nix_start and "/proc/net/tcp" in nix_start, (
+    "spark-nix-session-template: idle watchdog must check /proc/[0-9]*/comm and /proc/net/tcp"
+)
 
 # Verify spark-residual 28Gi pool arithmetic: 24Gi BuildKit + 4Gi Nix <= 28Gi.
 bk_mem = parse_qty(bk_job["spec"]["template"]["spec"]["containers"][0]["resources"]["requests"]["memory"])
