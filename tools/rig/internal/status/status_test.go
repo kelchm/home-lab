@@ -416,3 +416,87 @@ func TestBuildStatus_InferenceReadyClusterQueueActiveAndInitContainers(t *testin
 		t.Errorf("expected initContainerStatuses wait reason, got %+v", rep.Workloads)
 	}
 }
+
+func TestBuildStatus_NonTerminalJobIgnoresPodTerminalPhaseAndMismatchedOwnerUID(t *testing.T) {
+	now := time.Date(2027, 1, 2, 6, 0, 0, 0, time.UTC)
+	snap := k8s.ClusterSnapshot{
+		Namespace: "compute",
+		ComputeJobs: []k8s.Job{
+			{
+				Metadata: k8s.ObjectMeta{Name: "retrying-job", Namespace: "compute", UID: "uid-retry"},
+				Status:   k8s.JobStatus{Failed: 1}, // No Failed=True condition yet.
+			},
+			{
+				Metadata: k8s.ObjectMeta{Name: "multi-comp-job", Namespace: "compute", UID: "uid-multi"},
+				Status:   k8s.JobStatus{Active: 1, Succeeded: 1}, // No Complete=True condition yet.
+			},
+			{
+				Metadata: k8s.ObjectMeta{Name: "recreated-job", Namespace: "compute", UID: "uid-new"},
+			},
+		},
+		ComputePods: []k8s.Pod{
+			{
+				Metadata: k8s.ObjectMeta{
+					Name:      "retrying-job-1",
+					Namespace: "compute",
+					Labels:    map[string]string{"batch.kubernetes.io/job-name": "retrying-job"},
+					OwnerReferences: []k8s.OwnerReference{
+						{Kind: "Job", Name: "retrying-job", UID: "uid-retry"},
+					},
+				},
+				Spec: k8s.PodSpec{NodeName: "k8s-prod-1"},
+				Status: k8s.PodStatus{
+					Phase: "Failed",
+					ContainerStatuses: []k8s.ContainerStatus{
+						{
+							Name: "main",
+							State: k8s.ContainerState{
+								Terminated: &k8s.ContainerStateTerminated{ExitCode: 1, Reason: "Error"},
+							},
+						},
+					},
+				},
+			},
+			{
+				Metadata: k8s.ObjectMeta{
+					Name:      "multi-comp-job-1",
+					Namespace: "compute",
+					Labels:    map[string]string{"batch.kubernetes.io/job-name": "multi-comp-job"},
+					OwnerReferences: []k8s.OwnerReference{
+						{Kind: "Job", Name: "multi-comp-job", UID: "uid-multi"},
+					},
+				},
+				Spec:   k8s.PodSpec{NodeName: "k8s-prod-1"},
+				Status: k8s.PodStatus{Phase: "Succeeded"},
+			},
+			{
+				Metadata: k8s.ObjectMeta{
+					Name:      "recreated-job-stale",
+					Namespace: "compute",
+					Labels:    map[string]string{"batch.kubernetes.io/job-name": "recreated-job"},
+					OwnerReferences: []k8s.OwnerReference{
+						{Kind: "Job", Name: "recreated-job", UID: "uid-old"},
+					},
+				},
+				Spec:   k8s.PodSpec{NodeName: "k8s-prod-spark-2"},
+				Status: k8s.PodStatus{Phase: "Running"},
+			},
+		},
+	}
+
+	rep := Build(snap, now)
+	byName := make(map[string]WorkloadSummary)
+	for _, w := range rep.Workloads {
+		byName[w.Name] = w
+	}
+
+	if got := byName["retrying-job"]; got.State != "Pending" || !strings.Contains(got.WaitReason, "Error(exit=1)") {
+		t.Errorf("retrying-job should stay non-terminal Pending with pod failure reason, got %+v", got)
+	}
+	if got := byName["multi-comp-job"]; got.State != "Running" {
+		t.Errorf("multi-comp-job with Active=1 and no Complete=True should be Running (not Succeeded), got %+v", got)
+	}
+	if got := byName["recreated-job"]; got.State != "Pending" || got.Node != "" {
+		t.Errorf("recreated-job must reject pod with mismatched ownerReference UID, got %+v", got)
+	}
+}

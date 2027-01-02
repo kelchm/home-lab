@@ -232,7 +232,12 @@ func TestCLIBuild_DryRunAndSubmit(t *testing.T) {
 		"kueue.x-k8s.io/queue-name: spark",
 		"memory: 24Gi",
 		"podAntiAffinity:",
-		"build.home.kelch.io/cache: spark-buildkit",
+		"build.home.kelch.io/cache-lock: spark-1-buildkit",
+		"app.kubernetes.io/name: spark-builder",
+		"kubernetes.io/hostname: k8s-prod-spark-1",
+		"name: buildkit-cache-owner",
+		"name: init-buildkit-config",
+		"--config /etc/buildkit/buildkitd.toml --oci-worker-no-process-sandbox",
 		"appArmorProfile:",
 		"seccompProfile:",
 		"path: /var/mnt/spark-data/buildkit",
@@ -263,7 +268,7 @@ func TestCLIBuild_DryRunAndSubmit(t *testing.T) {
 	if err := json.Unmarshal(stdout2.Bytes(), &payload); err != nil {
 		t.Fatalf("invalid build JSON: %v", err)
 	}
-	if payload["ok"] != true || payload["namespace"] != "build-jobs" || payload["queue"] != "spark" || payload["cacheLock"] != "spark-buildkit" {
+	if payload["ok"] != true || payload["namespace"] != "build-jobs" || payload["queue"] != "spark" || payload["cacheLock"] != "spark-1-buildkit" {
 		t.Errorf("unexpected build submit payload: %+v", payload)
 	}
 }
@@ -457,6 +462,104 @@ func TestCLIShell_PropagatesRemoteExitCodeAnd45sCleanup(t *testing.T) {
 	if cleanupDeadline < 40*time.Second || cleanupDeadline > 46*time.Second {
 		t.Errorf("expected ~45s cleanup timeout, got %s", cleanupDeadline)
 	}
+}
+
+func TestCLIShell_PollsTerminationAfterAttach(t *testing.T) {
+	origSuffix := spec.NameSuffixFn
+	spec.NameSuffixFn = func() string { return "1234" }
+	defer func() { spec.NameSuffixFn = origSuffix }()
+
+	t.Run("first GetPod Running, second GetPod Terminated exitCode 42", func(t *testing.T) {
+		getCount := 0
+		fr := &fakeRunner{
+			runFn: func(_ context.Context, _ string, args []string) ([]byte, []byte, error) {
+				if len(args) >= 2 && args[0] == "get" && args[1] == "pod" {
+					getCount++
+					if getCount == 1 {
+						return []byte(`{"metadata":{"name":"rig-shell-alpine-1234"},"status":{"phase":"Running","containerStatuses":[{"name":"main","state":{"running":{}}}]}}`), nil, nil
+					}
+					return []byte(`{"metadata":{"name":"rig-shell-alpine-1234"},"status":{"phase":"Failed","containerStatuses":[{"name":"main","state":{"terminated":{"exitCode":42,"reason":"Error"}}}]}}`), nil, nil
+				}
+				return nil, nil, nil
+			},
+			streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+				fmt.Fprintln(stdout, `{"metadata":{"name":"rig-shell-alpine-1234","namespace":"compute"},"status":{"phase":"Running"}}`)
+				return nil
+			},
+			interFn: func(_ context.Context, _ io.Reader, _, _ io.Writer, _ []string) error {
+				return nil
+			},
+		}
+
+		app, _, stderr := newTestApp(fr)
+		app.ShellTerminateTimeout = 2 * time.Second
+		app.WatchRetryDelay = 5 * time.Millisecond
+		code := app.Execute(context.Background(), []string{"shell", "--image", "alpine:3.21"})
+		if code != 42 {
+			t.Fatalf("exit=%d, want 42; stderr=%s", code, stderr.String())
+		}
+		if getCount != 2 {
+			t.Errorf("expected 2 get pod calls before observing termination, got %d", getCount)
+		}
+	})
+
+	t.Run("never terminates within bounded window returns non-zero", func(t *testing.T) {
+		fr := &fakeRunner{
+			runFn: func(_ context.Context, _ string, args []string) ([]byte, []byte, error) {
+				if len(args) >= 2 && args[0] == "get" && args[1] == "pod" {
+					return []byte(`{"metadata":{"name":"rig-shell-alpine-1234"},"status":{"phase":"Running"}}`), nil, nil
+				}
+				return nil, nil, nil
+			},
+			streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+				fmt.Fprintln(stdout, `{"metadata":{"name":"rig-shell-alpine-1234","namespace":"compute"},"status":{"phase":"Running"}}`)
+				return nil
+			},
+			interFn: func(_ context.Context, _ io.Reader, _, _ io.Writer, _ []string) error {
+				return nil
+			},
+		}
+
+		app, _, stderr := newTestApp(fr)
+		app.ShellTerminateTimeout = 30 * time.Millisecond
+		app.WatchRetryDelay = 5 * time.Millisecond
+		code := app.Execute(context.Background(), []string{"shell", "--image", "alpine:3.21"})
+		if code == ExitOK {
+			t.Fatalf("expected non-zero exit when pod never reports termination, got ExitOK")
+		}
+		if !strings.Contains(stderr.String(), "did not report termination") {
+			t.Errorf("expected clear termination timeout error in stderr, got: %s", stderr.String())
+		}
+	})
+
+	t.Run("GetPod API error returns non-zero", func(t *testing.T) {
+		fr := &fakeRunner{
+			runFn: func(_ context.Context, _ string, args []string) ([]byte, []byte, error) {
+				if len(args) >= 2 && args[0] == "get" && args[1] == "pod" {
+					return nil, nil, errors.New("Error from server (Forbidden): pods is forbidden")
+				}
+				return nil, nil, nil
+			},
+			streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+				fmt.Fprintln(stdout, `{"metadata":{"name":"rig-shell-alpine-1234","namespace":"compute"},"status":{"phase":"Running"}}`)
+				return nil
+			},
+			interFn: func(_ context.Context, _ io.Reader, _, _ io.Writer, _ []string) error {
+				return nil
+			},
+		}
+
+		app, _, stderr := newTestApp(fr)
+		app.ShellTerminateTimeout = 500 * time.Millisecond
+		app.WatchRetryDelay = 5 * time.Millisecond
+		code := app.Execute(context.Background(), []string{"shell", "--image", "alpine:3.21"})
+		if code == ExitOK {
+			t.Fatalf("expected non-zero exit when GetPod fails, got ExitOK")
+		}
+		if !strings.Contains(stderr.String(), "Forbidden") {
+			t.Errorf("expected Forbidden error in stderr, got: %s", stderr.String())
+		}
+	})
 }
 
 func TestCLIRunAndBuild_PrevalidateWaitTimeoutBeforeSubmit(t *testing.T) {

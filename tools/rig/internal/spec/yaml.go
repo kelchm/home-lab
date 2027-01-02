@@ -690,6 +690,7 @@ func splitTopLevelCommas(s string) []string {
 	inSingle := false
 	inDouble := false
 	escaped := false
+	atTokenStart := true
 	depth := 0
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -698,36 +699,62 @@ func splitTopLevelCommas(s string) []string {
 			escaped = false
 			continue
 		}
-		if c == '\\' && inDouble {
+		if inDouble {
 			cur.WriteByte(c)
-			escaped = true
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inDouble = false
+			}
 			continue
 		}
-		if c == '\'' && !inDouble {
-			inSingle = !inSingle
+		if inSingle {
 			cur.WriteByte(c)
-			continue
-		}
-		if c == '"' && !inSingle {
-			inDouble = !inDouble
-			cur.WriteByte(c)
-			continue
-		}
-		if !inSingle && !inDouble {
-			switch c {
-			case '[', '{':
-				depth++
-			case ']', '}':
-				if depth > 0 {
-					depth--
-				}
-			case ',':
-				if depth == 0 {
-					parts = append(parts, cur.String())
-					cur.Reset()
-					continue
+			if c == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					cur.WriteByte(s[i])
+				} else {
+					inSingle = false
 				}
 			}
+			continue
+		}
+		if atTokenStart && c == '\'' {
+			inSingle = true
+			atTokenStart = false
+			cur.WriteByte(c)
+			continue
+		}
+		if atTokenStart && c == '"' {
+			inDouble = true
+			atTokenStart = false
+			cur.WriteByte(c)
+			continue
+		}
+		switch c {
+		case ' ', '\t':
+			// Preserve atTokenStart across leading whitespace.
+		case '[', '{':
+			depth++
+			atTokenStart = true
+		case ']', '}':
+			if depth > 0 {
+				depth--
+			}
+			atTokenStart = false
+		case ':':
+			atTokenStart = true
+		case ',':
+			if depth == 0 {
+				parts = append(parts, cur.String())
+				cur.Reset()
+				atTokenStart = true
+				continue
+			}
+			atTokenStart = true
+		default:
+			atTokenStart = false
 		}
 		cur.WriteByte(c)
 	}
@@ -741,28 +768,46 @@ func splitYAMLKeyValue(line string) (string, string, bool) {
 	inSingle := false
 	inDouble := false
 	escaped := false
+	atTokenStart := true
 	for i := 0; i < len(line); i++ {
 		c := line[i]
 		if escaped {
 			escaped = false
 			continue
 		}
-		if c == '\\' && inDouble {
-			escaped = true
-			continue
-		}
-		if c == '\'' && !inDouble {
-			inSingle = !inSingle
-			continue
-		}
-		if c == '"' && !inSingle {
-			inDouble = !inDouble
-			continue
-		}
-		if !inSingle && !inDouble && c == ':' {
-			if i+1 == len(line) || line[i+1] == ' ' {
-				return strings.TrimSpace(line[:i]), strings.TrimSpace(line[i+1:]), true
+		if inDouble {
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inDouble = false
 			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				if i+1 < len(line) && line[i+1] == '\'' {
+					i++
+				} else {
+					inSingle = false
+				}
+			}
+			continue
+		}
+		if atTokenStart && c == '\'' {
+			inSingle = true
+			atTokenStart = false
+			continue
+		}
+		if atTokenStart && c == '"' {
+			inDouble = true
+			atTokenStart = false
+			continue
+		}
+		if c == ':' && (i+1 == len(line) || line[i+1] == ' ') {
+			return strings.TrimSpace(line[:i]), strings.TrimSpace(line[i+1:]), true
+		}
+		if c != ' ' && c != '\t' {
+			atTokenStart = false
 		}
 	}
 	return "", "", false
@@ -772,26 +817,49 @@ func stripYAMLComment(line string) string {
 	inSingle := false
 	inDouble := false
 	escaped := false
+	atTokenStart := true
 	for i := 0; i < len(line); i++ {
 		c := line[i]
 		if escaped {
 			escaped = false
 			continue
 		}
-		if c == '\\' && inDouble {
-			escaped = true
+		if inDouble {
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inDouble = false
+			}
 			continue
 		}
-		if c == '\'' && !inDouble {
-			inSingle = !inSingle
+		if inSingle {
+			if c == '\'' {
+				if i+1 < len(line) && line[i+1] == '\'' {
+					i++
+				} else {
+					inSingle = false
+				}
+			}
 			continue
 		}
-		if c == '"' && !inSingle {
-			inDouble = !inDouble
+		if atTokenStart && c == '\'' {
+			inSingle = true
+			atTokenStart = false
 			continue
 		}
-		if !inSingle && !inDouble && c == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
+		if atTokenStart && c == '"' {
+			inDouble = true
+			atTokenStart = false
+			continue
+		}
+		if c == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
 			return strings.TrimRight(line[:i], " \t")
+		}
+		switch c {
+		case ' ', '\t', '[', '{', ',', ':':
+			atTokenStart = true
+		default:
+			atTokenStart = false
 		}
 	}
 	return line

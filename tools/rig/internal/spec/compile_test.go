@@ -35,8 +35,12 @@ func assertGuardrailCompliantPodSpec(t *testing.T, namespace string, podSpec Pod
 		}
 	}
 
+	allContainers := make([]Container, 0, len(podSpec.InitContainers)+len(podSpec.Containers))
+	allContainers = append(allContainers, podSpec.InitContainers...)
+	allContainers = append(allContainers, podSpec.Containers...)
+
 	requestsGPU := false
-	for _, c := range podSpec.Containers {
+	for _, c := range allContainers {
 		// 1a & 1b & LimitRange: 64Mi <= requests.memory <= limits.memory <= 112Gi
 		reqMemStr := c.Resources.Requests["memory"]
 		limMemStr := c.Resources.Limits["memory"]
@@ -432,9 +436,87 @@ func TestCompileBuildJob(t *testing.T) {
 	if job.Spec.Template.Spec.PriorityClassName != PriorityInteractive {
 		t.Errorf("priority = %q, want compute-interactive", job.Spec.Template.Spec.PriorityClassName)
 	}
-	c := job.Spec.Template.Spec.Containers[0]
+	ps := job.Spec.Template.Spec
+	if ps.NodeSelector["kubernetes.io/hostname"] != DefaultBuildHostNode {
+		t.Errorf("nodeSelector hostname = %q, want %q", ps.NodeSelector["kubernetes.io/hostname"], DefaultBuildHostNode)
+	}
+	if ps.NodeSelector["kubernetes.io/arch"] != "arm64" {
+		t.Errorf("nodeSelector arch = %q, want arm64", ps.NodeSelector["kubernetes.io/arch"])
+	}
+
+	// Verify initContainers: buildkit-cache-owner (chown) + init-buildkit-config (3-tier GC toml).
+	if len(ps.InitContainers) != 2 {
+		t.Fatalf("expected 2 initContainers (buildkit-cache-owner + init-buildkit-config), got %+v", ps.InitContainers)
+	}
+	chownInit := ps.InitContainers[0]
+	if chownInit.Name != "buildkit-cache-owner" || chownInit.Image != DefaultBuildImage {
+		t.Errorf("unexpected chown initContainer: %+v", chownInit)
+	}
+	if strings.Join(chownInit.Command, " ") != "chown 1000:1000 /cache" {
+		t.Errorf("chown command = %v, want [chown 1000:1000 /cache]", chownInit.Command)
+	}
+	if chownInit.SecurityContext == nil || chownInit.SecurityContext.RunAsUser == nil || *chownInit.SecurityContext.RunAsUser != 0 ||
+		chownInit.SecurityContext.Privileged == nil || *chownInit.SecurityContext.Privileged ||
+		chownInit.SecurityContext.AllowPrivilegeEscalation == nil || *chownInit.SecurityContext.AllowPrivilegeEscalation {
+		t.Errorf("unexpected chown initContainer securityContext: %+v", chownInit.SecurityContext)
+	}
+	if len(chownInit.VolumeMounts) != 1 || chownInit.VolumeMounts[0].Name != "buildkit-cache" || chownInit.VolumeMounts[0].MountPath != "/cache" {
+		t.Errorf("unexpected chown initContainer volumeMounts: %+v", chownInit.VolumeMounts)
+	}
+
+	cfgInit := ps.InitContainers[1]
+	if cfgInit.Name != "init-buildkit-config" || cfgInit.Image != DefaultBuildImage {
+		t.Errorf("unexpected config initContainer: %+v", cfgInit)
+	}
+	if len(cfgInit.VolumeMounts) != 1 || cfgInit.VolumeMounts[0].Name != "buildkit-config" || cfgInit.VolumeMounts[0].MountPath != DefaultBuildKitConfigDir {
+		t.Errorf("unexpected config initContainer volumeMounts: %+v", cfgInit.VolumeMounts)
+	}
+	var gotTOML string
+	for _, e := range cfgInit.Env {
+		if e.Name == "BUILDKITD_TOML" {
+			gotTOML = e.Value
+		}
+	}
+	wantTOML := `[worker.oci]
+  gc = true
+  maxUsedSpace = "150GB"
+
+# Replace BuildKit's default GC rules, whose first rule prunes stale cache
+# mounts and source checkouts after 48 hours whenever total cache exceeds
+# 512 MB, regardless of worker maxUsedSpace.
+[[worker.oci.gcpolicy]]
+  keepDuration = "1440h"
+  maxUsedSpace = "150GB"
+
+[[worker.oci.gcpolicy]]
+  maxUsedSpace = "150GB"
+
+[[worker.oci.gcpolicy]]
+  all = true
+  maxUsedSpace = "150GB"
+`
+	if gotTOML != wantTOML {
+		t.Errorf("rendered buildkitd.toml mismatch against #2196:\ngot:\n%q\nwant:\n%q", gotTOML, wantTOML)
+	}
+
+	c := ps.Containers[0]
 	if c.Resources.Requests["memory"] != "24Gi" || c.Resources.Limits["memory"] != "24Gi" {
 		t.Errorf("expected 24Gi memory, got %+v", c.Resources)
+	}
+	var gotFlags, gotXDG string
+	for _, e := range c.Env {
+		if e.Name == "BUILDKITD_FLAGS" {
+			gotFlags = e.Value
+		}
+		if e.Name == "XDG_RUNTIME_DIR" {
+			gotXDG = e.Value
+		}
+	}
+	if gotFlags != "--config /etc/buildkit/buildkitd.toml --oci-worker-no-process-sandbox" {
+		t.Errorf("BUILDKITD_FLAGS = %q, want --config /etc/buildkit/buildkitd.toml --oci-worker-no-process-sandbox", gotFlags)
+	}
+	if gotXDG != "/run/user/1000" {
+		t.Errorf("XDG_RUNTIME_DIR = %q, want /run/user/1000", gotXDG)
 	}
 	if c.SecurityContext == nil || c.SecurityContext.SeccompProfile == nil || c.SecurityContext.SeccompProfile.Type != "Unconfined" {
 		t.Errorf("expected seccompProfile: Unconfined, got %+v", c.SecurityContext)
@@ -442,33 +524,45 @@ func TestCompileBuildJob(t *testing.T) {
 	if c.SecurityContext == nil || c.SecurityContext.AppArmorProfile == nil || c.SecurityContext.AppArmorProfile.Type != "Unconfined" {
 		t.Errorf("expected appArmorProfile: Unconfined, got %+v", c.SecurityContext)
 	}
-	aff := job.Spec.Template.Spec.Affinity
-	if aff == nil || aff.PodAntiAffinity == nil || len(aff.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution) != 1 {
-		t.Fatalf("expected required podAntiAffinity for build cache lock, got %+v", aff)
+	aff := ps.Affinity
+	if aff == nil || aff.PodAntiAffinity == nil || len(aff.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution) != 2 {
+		t.Fatalf("expected 2 required podAntiAffinity terms (cache-lock + legacy spark-builder), got %+v", aff)
 	}
-	term := aff.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0]
-	if term.LabelSelector.MatchLabels[LabelBuildCache] != DefaultBuildCacheLock {
-		t.Errorf("unexpected cache anti-affinity selector: %+v", term.LabelSelector.MatchLabels)
+	term0 := aff.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0]
+	if term0.LabelSelector.MatchLabels["build.home.kelch.io/cache-lock"] != "spark-1-buildkit" {
+		t.Errorf("unexpected cache-lock anti-affinity selector: %+v", term0.LabelSelector.MatchLabels)
 	}
-	if term.NamespaceSelector == nil {
-		t.Errorf("expected cross-namespace namespaceSelector: {} on cache anti-affinity")
+	if term0.NamespaceSelector == nil || term0.TopologyKey != "kubernetes.io/hostname" {
+		t.Errorf("expected cross-namespace namespaceSelector: {} and hostname topologyKey on cache-lock term: %+v", term0)
 	}
-	if job.Spec.Template.Metadata.Labels[LabelBuildCache] != DefaultBuildCacheLock {
-		t.Errorf("pod missing %s=%s label", LabelBuildCache, DefaultBuildCacheLock)
+	term1 := aff.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution[1]
+	if term1.LabelSelector.MatchLabels["app.kubernetes.io/name"] != "spark-builder" {
+		t.Errorf("unexpected legacy spark-builder anti-affinity selector: %+v", term1.LabelSelector.MatchLabels)
 	}
-	if len(job.Spec.Template.Spec.Volumes) != 2 {
-		t.Fatalf("expected 2 volumes (hostPath + registry secret), got %+v", job.Spec.Template.Spec.Volumes)
+	if len(term1.Namespaces) != 1 || term1.Namespaces[0] != "build" || term1.TopologyKey != "kubernetes.io/hostname" {
+		t.Errorf("expected namespaces:[build] and hostname topologyKey on legacy spark-builder term: %+v", term1)
 	}
-	hp := job.Spec.Template.Spec.Volumes[0].HostPath
+	if job.Spec.Template.Metadata.Labels["build.home.kelch.io/cache-lock"] != "spark-1-buildkit" {
+		t.Errorf("pod missing build.home.kelch.io/cache-lock=spark-1-buildkit label, got %+v", job.Spec.Template.Metadata.Labels)
+	}
+	if len(ps.Volumes) != 3 {
+		t.Fatalf("expected 3 volumes (hostPath cache + emptyDir config + registry secret), got %+v", ps.Volumes)
+	}
+	hp := ps.Volumes[0].HostPath
 	if hp == nil || hp.Path != DefaultBuildHostCachePath || hp.Type != "DirectoryOrCreate" {
 		t.Errorf("expected hostPath %s DirectoryOrCreate, got %+v", DefaultBuildHostCachePath, hp)
 	}
-	sec := job.Spec.Template.Spec.Volumes[1].Secret
+	if ps.Volumes[1].Name != "buildkit-config" || ps.Volumes[1].EmptyDir == nil {
+		t.Errorf("expected buildkit-config emptyDir volume, got %+v", ps.Volumes[1])
+	}
+	sec := ps.Volumes[2].Secret
 	if sec == nil || sec.SecretName != "ghcr-push" || len(sec.Items) != 1 || sec.Items[0].Key != ".dockerconfigjson" || sec.Items[0].Path != "config.json" {
 		t.Errorf("unexpected registry secret volume: %+v", sec)
 	}
-	if len(c.VolumeMounts) != 2 || c.VolumeMounts[1].MountPath != DefaultBuildDockerMount || !c.VolumeMounts[1].ReadOnly {
-		t.Errorf("unexpected registry secret mount: %+v", c.VolumeMounts)
+	if len(c.VolumeMounts) != 3 ||
+		c.VolumeMounts[1].Name != "buildkit-config" || c.VolumeMounts[1].MountPath != DefaultBuildKitConfigDir || !c.VolumeMounts[1].ReadOnly ||
+		c.VolumeMounts[2].MountPath != DefaultBuildDockerMount || !c.VolumeMounts[2].ReadOnly {
+		t.Errorf("unexpected volume mounts: %+v", c.VolumeMounts)
 	}
 }
 
@@ -481,14 +575,35 @@ func TestCompileBuildJob_CSICacheSetsFSGroupAndRejectsLocalContext(t *testing.T)
 	if err != nil {
 		t.Fatalf("CompileBuildJob CSI failed: %v", err)
 	}
-	if job.Spec.Template.Spec.SecurityContext == nil || job.Spec.Template.Spec.SecurityContext.FSGroup == nil || *job.Spec.Template.Spec.SecurityContext.FSGroup != 1000 {
-		t.Errorf("expected pod securityContext.fsGroup=1000 for CSI cache, got %+v", job.Spec.Template.Spec.SecurityContext)
+	assertGuardrailCompliantJob(t, job)
+	ps := job.Spec.Template.Spec
+	if ps.SecurityContext == nil || ps.SecurityContext.FSGroup == nil || *ps.SecurityContext.FSGroup != 1000 {
+		t.Errorf("expected pod securityContext.fsGroup=1000 for CSI cache, got %+v", ps.SecurityContext)
 	}
-	if len(job.Spec.Template.Spec.Volumes) != 1 || job.Spec.Template.Spec.Volumes[0].Ephemeral == nil {
-		t.Errorf("expected ephemeral spark-nvme-scratch volume, got %+v", job.Spec.Template.Spec.Volumes)
+	if len(ps.Volumes) != 2 || ps.Volumes[0].Ephemeral == nil || ps.Volumes[1].Name != "buildkit-config" {
+		t.Errorf("expected ephemeral spark-nvme-scratch + buildkit-config volumes, got %+v", ps.Volumes)
+	}
+	if len(ps.InitContainers) != 1 || ps.InitContainers[0].Name != "init-buildkit-config" {
+		t.Errorf("expected only init-buildkit-config for CSI cache, got %+v", ps.InitContainers)
+	}
+	if _, pinned := ps.NodeSelector["kubernetes.io/hostname"]; pinned {
+		t.Errorf("CSI cache build should not hard-pin kubernetes.io/hostname, got %+v", ps.NodeSelector)
 	}
 
-	for _, badCtx := range []string{"", ".", "./subdir", "/tmp/build", "http://insecure.local/repo.git"} {
+	for _, badCtx := range []string{
+		"",
+		".",
+		"./subdir",
+		"/tmp/build",
+		"http://insecure.local/repo.git",
+		"https://#main",
+		"https://github.com#main",
+		"https://github.com/#main",
+		"https://:443/repo.git",
+		"git://example.com",
+		"git://example.com/",
+		"https://github.com/org/repo.git with-space",
+	} {
 		_, err := CompileBuildJob(BuildSpec{
 			Name:    "build-bad-ctx",
 			Context: badCtx,
@@ -498,6 +613,124 @@ func TestCompileBuildJob_CSICacheSetsFSGroupAndRejectsLocalContext(t *testing.T)
 		}
 		if !strings.Contains(err.Error(), "scripts/build/spark-buildkit-session.sh") {
 			t.Errorf("error for --context %q should point to spark-buildkit-session.sh, got: %v", badCtx, err)
+		}
+	}
+}
+
+func TestPoolQueueCompatibility(t *testing.T) {
+	t.Run("run rejects pool/queue mismatches", func(t *testing.T) {
+		cases := []struct {
+			name string
+			spec RunSpec
+		}{
+			{
+				name: "spark pool with core queue and 32Gi",
+				spec: RunSpec{Image: "alpine:3.21", Pool: "spark", Queue: "core", Mem: "32Gi"},
+			},
+			{
+				name: "spark pool with core-general queue",
+				spec: RunSpec{Image: "alpine:3.21", Pool: "spark", Queue: "core-general"},
+			},
+			{
+				name: "gpu workload (spark pool) with core queue",
+				spec: RunSpec{Image: "alpine:3.21", GPU: 1, Queue: "core"},
+			},
+			{
+				name: "core pool with spark queue",
+				spec: RunSpec{Image: "alpine:3.21", Pool: "core", Queue: "spark"},
+			},
+			{
+				name: "core pool with spark-exclusive queue",
+				spec: RunSpec{Image: "alpine:3.21", Pool: "core", Queue: "spark-exclusive"},
+			},
+			{
+				name: "kata workload (core pool) with spark queue",
+				spec: RunSpec{Image: "alpine:3.21", Kata: true, Queue: "spark"},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := CompileRunJob(tc.spec); err == nil {
+					t.Fatalf("expected pool/queue mismatch error for %+v, got nil", tc.spec)
+				}
+			})
+		}
+	})
+
+	t.Run("shell rejects pool/queue mismatches", func(t *testing.T) {
+		if _, err := CompileShellPod(ShellSpec{Image: "alpine:3.21", Pool: "spark", Queue: "core", Mem: "32Gi"}); err == nil {
+			t.Fatal("expected error for shell --pool spark --queue core")
+		}
+		if _, err := CompileShellPod(ShellSpec{Image: "alpine:3.21", Pool: "core", Queue: "spark"}); err == nil {
+			t.Fatal("expected error for shell --pool core --queue spark")
+		}
+	})
+
+	t.Run("build rejects pool/queue mismatches and defaults core queue on core pool", func(t *testing.T) {
+		if _, err := CompileBuildJob(BuildSpec{
+			Context: "https://github.com/kelchm/home-lab.git#main",
+			Pool:    "spark",
+			Queue:   "core",
+			Mem:     "32Gi",
+		}); err == nil {
+			t.Fatal("expected error for build --pool spark --queue core")
+		}
+		if _, err := CompileBuildJob(BuildSpec{
+			Context: "https://github.com/kelchm/home-lab.git#main",
+			Pool:    "core",
+			Queue:   "spark",
+			Scratch: "none",
+		}); err == nil {
+			t.Fatal("expected error for build --pool core --queue spark")
+		}
+		job, err := CompileBuildJob(BuildSpec{
+			Name:    "core-build",
+			Context: "https://github.com/kelchm/home-lab.git#main",
+			Pool:    "core",
+			Scratch: "none",
+		})
+		if err != nil {
+			t.Fatalf("expected core build with default queue to succeed, got: %v", err)
+		}
+		if job.Metadata.Labels[LabelKueueQueue] != QueueCore {
+			t.Errorf("core build queue = %q, want core", job.Metadata.Labels[LabelKueueQueue])
+		}
+	})
+}
+
+func TestParseRigYAML_MidScalarQuotes(t *testing.T) {
+	rf, err := ParseRigFile([]byte(`
+name: quote-test
+image: alpine:3.21
+why: echo don't fail # trailing comment
+env:
+  SINGLE: echo don't fail # comment after plain scalar with apostrophe
+  DOUBLE: foo"bar # comment after plain scalar with double quote
+  QUOTED: 'it''s # not a comment' # real trailing comment
+command: [sh, -c, echo don't fail, foo"bar] # comment after flow seq
+`))
+	if err != nil {
+		t.Fatalf("ParseRigFile failed: %v", err)
+	}
+	if rf.Why != "echo don't fail" {
+		t.Errorf("why = %q, want %q", rf.Why, "echo don't fail")
+	}
+	if rf.Env["SINGLE"] != "echo don't fail" {
+		t.Errorf("env SINGLE = %q, want %q", rf.Env["SINGLE"], "echo don't fail")
+	}
+	if rf.Env["DOUBLE"] != `foo"bar` {
+		t.Errorf("env DOUBLE = %q, want %q", rf.Env["DOUBLE"], `foo"bar`)
+	}
+	if rf.Env["QUOTED"] != "it's # not a comment" {
+		t.Errorf("env QUOTED = %q, want %q", rf.Env["QUOTED"], "it's # not a comment")
+	}
+	wantCmd := []string{"sh", "-c", "echo don't fail", `foo"bar`}
+	if len(rf.Command) != len(wantCmd) {
+		t.Fatalf("command = %#v, want %#v", rf.Command, wantCmd)
+	}
+	for i := range wantCmd {
+		if rf.Command[i] != wantCmd[i] {
+			t.Errorf("command[%d] = %q, want %q", i, rf.Command[i], wantCmd[i])
 		}
 	}
 }

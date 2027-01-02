@@ -208,10 +208,26 @@ func timeoutWaitResult(namespace, name string, timeout time.Duration) WaitResult
 	}
 }
 
+type watchEnvelope struct {
+	Kind    string          `json:"kind"`
+	Type    string          `json:"type"`
+	Code    int             `json:"code"`
+	Reason  string          `json:"reason"`
+	Message string          `json:"message"`
+	Object  json.RawMessage `json:"object"`
+}
+
+type apiStatusObject struct {
+	Kind    string `json:"kind"`
+	Code    int    `json:"code"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+}
+
 // WaitJob watches a Job via Kubernetes API streaming (`kubectl get job --watch -o json`,
 // zero polling loops), reconnecting transparently across normal API server watch
-// closures (EOF) or 410 Gone / expired resourceVersion errors until the Job
-// reaches Complete=True or Failed=True, or until timeout expires.
+// closures (EOF), 410 Gone Status objects, or transient API/network errors until
+// the Job reaches Complete=True or Failed=True, is deleted, or timeout expires.
 func (c *Client) WaitJob(ctx context.Context, namespace, name string, timeout time.Duration) (WaitResult, error) {
 	if err := spec.ValidateDNSLabel("namespace", namespace); err != nil {
 		return WaitResult{}, err
@@ -249,11 +265,69 @@ func (c *Client) WaitJob(ctx context.Context, namespace, name string, timeout ti
 		}()
 
 		dec := json.NewDecoder(pr)
-		var decodeErr error
-		gotEvent := false
+		var (
+			decodeErr     error
+			fatalErr      error
+			watchExpired  bool
+			transientStat bool
+			gotEvent      bool
+		)
 		for {
+			var raw json.RawMessage
+			if err := dec.Decode(&raw); err != nil {
+				decodeErr = err
+				break
+			}
+			var env watchEnvelope
+			if err := json.Unmarshal(raw, &env); err != nil {
+				decodeErr = err
+				break
+			}
+			if env.Kind == "Status" {
+				if env.Code == 410 || strings.EqualFold(env.Reason, "Expired") {
+					watchExpired = true
+					break
+				}
+				if env.Code == 404 || strings.EqualFold(env.Reason, "NotFound") {
+					fatalErr = fmt.Errorf("job %s/%s not found: %s", namespace, name, env.Message)
+					break
+				}
+				if env.Code >= 500 || env.Code == 429 {
+					transientStat = true
+					break
+				}
+				fatalErr = fmt.Errorf("watch job %s/%s failed (code=%d reason=%s): %s", namespace, name, env.Code, env.Reason, env.Message)
+				break
+			}
+
+			objBytes := raw
+			if env.Type != "" {
+				switch strings.ToUpper(env.Type) {
+				case "DELETED":
+					fatalErr = fmt.Errorf("job %s/%s was deleted while waiting", namespace, name)
+				case "ERROR":
+					var st apiStatusObject
+					if err := json.Unmarshal(env.Object, &st); err != nil {
+						decodeErr = err
+					} else if st.Code == 410 || strings.EqualFold(st.Reason, "Expired") {
+						watchExpired = true
+					} else if st.Code == 404 || strings.EqualFold(st.Reason, "NotFound") {
+						fatalErr = fmt.Errorf("job %s/%s not found: %s", namespace, name, st.Message)
+					} else if st.Code >= 500 || st.Code == 429 {
+						transientStat = true
+					} else {
+						fatalErr = fmt.Errorf("watch job %s/%s error (code=%d reason=%s): %s", namespace, name, st.Code, st.Reason, st.Message)
+					}
+				default:
+					objBytes = env.Object
+				}
+				if fatalErr != nil || decodeErr != nil || watchExpired || transientStat {
+					break
+				}
+			}
+
 			var job Job
-			if err := dec.Decode(&job); err != nil {
+			if err := json.Unmarshal(objBytes, &job); err != nil {
 				decodeErr = err
 				break
 			}
@@ -262,7 +336,13 @@ func (c *Client) WaitJob(ctx context.Context, namespace, name string, timeout ti
 				attemptCancel()
 				_ = pr.Close()
 				<-streamErrCh
-				c.enrichWaitResultFromPods(ctx, &res)
+				enrichCtx := watchCtx
+				var enrichCancel context.CancelFunc
+				if _, hasDeadline := watchCtx.Deadline(); !hasDeadline {
+					enrichCtx, enrichCancel = context.WithTimeout(watchCtx, 10*time.Second)
+					defer enrichCancel()
+				}
+				c.enrichWaitResultFromPods(enrichCtx, &res)
 				return res, nil
 			}
 		}
@@ -277,9 +357,15 @@ func (c *Client) WaitJob(ctx context.Context, namespace, name string, timeout ti
 		if watchCtx.Err() != nil {
 			return WaitResult{}, watchCtx.Err()
 		}
+		if fatalErr != nil {
+			return WaitResult{}, fatalErr
+		}
+		if runner.IsNotFound(streamErr) {
+			return WaitResult{}, fmt.Errorf("job %s/%s not found (deleted): %w", namespace, name, streamErr)
+		}
 
-		if isRecoverableWatchEnd(decodeErr, streamErr) {
-			if gotEvent {
+		if watchExpired || transientStat || isRecoverableWatchEnd(decodeErr, streamErr) {
+			if gotEvent && !transientStat {
 				backoff = c.retryDelay()
 			}
 			if err := sleepWithContext(watchCtx, backoff); err != nil {
@@ -308,26 +394,10 @@ func isRecoverableWatchEnd(decodeErr, streamErr error) bool {
 	if streamErr == nil && (errors.Is(decodeErr, io.EOF) || errors.Is(decodeErr, io.ErrUnexpectedEOF)) {
 		return true
 	}
-	if streamErr != nil && !runner.IsNotFound(streamErr) && isWatchStreamExpired(streamErr) {
+	if streamErr != nil && !runner.IsNotFound(streamErr) && (runner.IsWatchExpired(streamErr) || runner.IsTransient(streamErr)) {
 		return true
 	}
 	return false
-}
-
-func isWatchStreamExpired(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return true
-	}
-	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "410") ||
-		strings.Contains(s, "gone") ||
-		strings.Contains(s, "too old resource version") ||
-		strings.Contains(s, "expired") ||
-		strings.Contains(s, "unexpected eof") ||
-		strings.Contains(s, "response body closed")
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {
@@ -592,6 +662,79 @@ func (c *Client) GetPodIgnoreNotFound(ctx context.Context, namespace, name strin
 		return Pod{}, false, fmt.Errorf("decode pod %s/%s: %w", namespace, name, err)
 	}
 	return pod, true, nil
+}
+
+// WaitPodTerminated polls a Pod boundedly with short exponential backoff until
+// the target container's state.terminated is populated, the Pod reaches
+// Succeeded/Failed/DeadlineExceeded, the Pod disappears (found=false), or
+// timeout/ctx expires.
+func (c *Client) WaitPodTerminated(ctx context.Context, namespace, name, container string, timeout time.Duration) (Pod, bool, error) {
+	if err := spec.ValidateDNSLabel("namespace", namespace); err != nil {
+		return Pod{}, false, err
+	}
+	if err := spec.ValidateDNSLabel("name", name); err != nil {
+		return Pod{}, false, err
+	}
+	if container != "" {
+		if err := spec.ValidateDNSLabel("container", container); err != nil {
+			return Pod{}, false, err
+		}
+	}
+
+	waitCtx := ctx
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		waitCtx, cancel = context.WithTimeout(ctx, timeout)
+	} else {
+		waitCtx, cancel = context.WithCancel(ctx)
+	}
+	defer cancel()
+
+	backoff := c.retryDelay()
+	for {
+		if waitCtx.Err() != nil {
+			return Pod{}, false, waitCtx.Err()
+		}
+		pod, found, err := c.GetPodIgnoreNotFound(waitCtx, namespace, name)
+		if err != nil {
+			if waitCtx.Err() != nil {
+				return Pod{}, false, waitCtx.Err()
+			}
+			return Pod{}, false, err
+		}
+		if !found {
+			return Pod{}, false, nil
+		}
+		if isPodTerminated(pod, container) {
+			return pod, true, nil
+		}
+		if err := sleepWithContext(waitCtx, backoff); err != nil {
+			return pod, true, err
+		}
+		if backoff < 500*time.Millisecond {
+			backoff *= 2
+			if backoff > 500*time.Millisecond {
+				backoff = 500 * time.Millisecond
+			}
+		}
+	}
+}
+
+func isPodTerminated(pod Pod, container string) bool {
+	if pod.Status.Reason == "DeadlineExceeded" {
+		return true
+	}
+	for _, cs := range pod.Status.ContainerStatuses {
+		if (container == "" || cs.Name == container) && cs.State.Terminated != nil {
+			return true
+		}
+	}
+	for _, cs := range pod.Status.InitContainerStatuses {
+		if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
+			return true
+		}
+	}
+	return pod.Status.Phase == "Succeeded" || pod.Status.Phase == "Failed"
 }
 
 // AttachPod attaches interactive TTY streams to a running Pod container.
