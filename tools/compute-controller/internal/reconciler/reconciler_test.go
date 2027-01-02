@@ -2449,3 +2449,334 @@ func TestGlimmerOffExpiryEvictsOnlyReservationOwnedPods(t *testing.T) {
 		t.Fatal("expected Glimmer restored to PassThrough")
 	}
 }
+
+func TestTargetsSparkBySelector(t *testing.T) {
+	bothSparks := []string{types.NodeSpark1, types.NodeSpark2}
+	spark1Only := []string{types.NodeSpark1}
+
+	cases := []struct {
+		name        string
+		sel         map[string]string
+		targetNodes []string
+		want        bool
+	}{
+		{
+			name:        "nil selector",
+			sel:         nil,
+			targetNodes: bothSparks,
+			want:        false,
+		},
+		{
+			name:        "empty selector",
+			sel:         map[string]string{},
+			targetNodes: bothSparks,
+			want:        false,
+		},
+		{
+			name:        "hostname in targetNodes spark-1",
+			sel:         map[string]string{"kubernetes.io/hostname": types.NodeSpark1},
+			targetNodes: bothSparks,
+			want:        true,
+		},
+		{
+			name:        "hostname in targetNodes spark-2",
+			sel:         map[string]string{"kubernetes.io/hostname": types.NodeSpark2},
+			targetNodes: bothSparks,
+			want:        true,
+		},
+		{
+			name:        "hostname pinned to non-target spark",
+			sel:         map[string]string{"kubernetes.io/hostname": types.NodeSpark2, "lab.kelch.io/pool": "compute"},
+			targetNodes: spark1Only,
+			want:        false,
+		},
+		{
+			name:        "hostname pinned to core node",
+			sel:         map[string]string{"kubernetes.io/hostname": "k8s-prod-1"},
+			targetNodes: bothSparks,
+			want:        false,
+		},
+		{
+			name:        "live Spark pool label compute",
+			sel:         map[string]string{"lab.kelch.io/pool": "compute"},
+			targetNodes: bothSparks,
+			want:        true,
+		},
+		{
+			name:        "nvidia gpu present true",
+			sel:         map[string]string{"nvidia.com/gpu.present": "true"},
+			targetNodes: bothSparks,
+			want:        true,
+		},
+		{
+			name:        "arm64 architecture",
+			sel:         map[string]string{"kubernetes.io/arch": "arm64"},
+			targetNodes: bothSparks,
+			want:        true,
+		},
+		{
+			name:        "gpu-family dgx-spark-gb10",
+			sel:         map[string]string{"lab.kelch.io/gpu-family": "dgx-spark-gb10"},
+			targetNodes: bothSparks,
+			want:        true,
+		},
+		{
+			name:        "hardware-profile dgx-spark-gb10",
+			sel:         map[string]string{"lab.kelch.io/hardware-profile": "dgx-spark-gb10"},
+			targetNodes: bothSparks,
+			want:        true,
+		},
+		{
+			name:        "gpu-class gb10",
+			sel:         map[string]string{"lab.kelch.io/gpu-class": "gb10"},
+			targetNodes: bothSparks,
+			want:        true,
+		},
+		{
+			name:        "gpu nvidia",
+			sel:         map[string]string{"lab.kelch.io/gpu": "nvidia"},
+			targetNodes: bothSparks,
+			want:        true,
+		},
+		{
+			name:        "negative control core pool",
+			sel:         map[string]string{"lab.kelch.io/pool": "core"},
+			targetNodes: bothSparks,
+			want:        false,
+		},
+		{
+			name:        "negative control amd64 architecture",
+			sel:         map[string]string{"kubernetes.io/arch": "amd64"},
+			targetNodes: bothSparks,
+			want:        false,
+		},
+		{
+			name:        "negative control stale pool spark label",
+			sel:         map[string]string{"lab.kelch.io/pool": "spark"},
+			targetNodes: bothSparks,
+			want:        false,
+		},
+		{
+			name:        "negative control gpu none on core",
+			sel:         map[string]string{"lab.kelch.io/gpu": "none"},
+			targetNodes: bothSparks,
+			want:        false,
+		},
+		{
+			name:        "negative control contradictory core pool with gpu present",
+			sel:         map[string]string{"lab.kelch.io/pool": "core", "nvidia.com/gpu.present": "true"},
+			targetNodes: bothSparks,
+			want:        false,
+		},
+		{
+			name:        "negative control contradictory amd64 with compute pool",
+			sel:         map[string]string{"kubernetes.io/arch": "amd64", "lab.kelch.io/pool": "compute"},
+			targetNodes: bothSparks,
+			want:        false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := targetsSparkBySelector(tc.sel, tc.targetNodes); got != tc.want {
+				t.Fatalf("targetsSparkBySelector(%v, %v) = %v, want %v", tc.sel, tc.targetNodes, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFilterActiveResidualPodsSparkSelectorsAndLabels(t *testing.T) {
+	bothSparks := []string{types.NodeSpark1, types.NodeSpark2}
+
+	blockingCases := []struct {
+		name string
+		pod  PodSummary
+	}{
+		{
+			name: "nodeSelector lab.kelch.io/pool=compute",
+			pod: PodSummary{
+				Namespace:    "compute",
+				Name:         "pending-pool-compute",
+				Phase:        "Pending",
+				NodeSelector: map[string]string{"lab.kelch.io/pool": "compute"},
+			},
+		},
+		{
+			name: "nodeSelector nvidia.com/gpu.present=true",
+			pod: PodSummary{
+				Namespace:    "compute",
+				Name:         "pending-gpu-present",
+				Phase:        "Pending",
+				NodeSelector: map[string]string{"nvidia.com/gpu.present": "true"},
+			},
+		},
+		{
+			name: "nodeSelector kubernetes.io/arch=arm64",
+			pod: PodSummary{
+				Namespace:    "build-jobs",
+				Name:         "pending-arm64",
+				Phase:        "Pending",
+				NodeSelector: map[string]string{"kubernetes.io/arch": "arm64"},
+			},
+		},
+		{
+			name: "nodeSelector lab.kelch.io/gpu-family=dgx-spark-gb10",
+			pod: PodSummary{
+				Namespace:    "compute",
+				Name:         "pending-gpu-family",
+				Phase:        "Pending",
+				NodeSelector: map[string]string{"lab.kelch.io/gpu-family": "dgx-spark-gb10"},
+			},
+		},
+		{
+			name: "nodeSelector lab.kelch.io/hardware-profile=dgx-spark-gb10",
+			pod: PodSummary{
+				Namespace:    "compute",
+				Name:         "pending-hw-profile",
+				Phase:        "Pending",
+				NodeSelector: map[string]string{"lab.kelch.io/hardware-profile": "dgx-spark-gb10"},
+			},
+		},
+		{
+			name: "nodeSelector kubernetes.io/hostname=k8s-prod-spark-1",
+			pod: PodSummary{
+				Namespace:    "compute",
+				Name:         "pending-hostname",
+				Phase:        "Pending",
+				NodeSelector: map[string]string{"kubernetes.io/hostname": types.NodeSpark1},
+			},
+		},
+		{
+			name: "pod label compute.home.kelch.io/pool=spark without nodeSelector",
+			pod: PodSummary{
+				Namespace: "build-jobs",
+				Name:      "pending-pool-label",
+				Phase:     "Pending",
+				Labels:    map[string]string{PoolLabelKey: "spark"},
+			},
+		},
+	}
+
+	for _, tc := range blockingCases {
+		t.Run("blocks_"+tc.name, func(t *testing.T) {
+			got := filterActiveResidualPods([]PodSummary{tc.pod}, "spark-residual", "spark-exclusive", "", bothSparks)
+			if len(got) != 1 || got[0].Name != tc.pod.Name {
+				t.Fatalf("expected pod %s to be treated as active Spark borrower, got %+v", tc.pod.Name, got)
+			}
+
+			// Verify end-to-end VerifyingRelease keeps spark-exclusive Held.
+			cfg := DefaultConfig()
+			cfg.DryRun = false
+			r, fc, fm, _, _, clk, _ := newTestReconciler(cfg)
+			one := int32(1)
+			exp := clk.Now().Add(time.Hour)
+			fc.deployments["inference/glimmer15-mia"] = [2]int32{0, 0}
+			fc.lws["inference/glm53-native-tp2"] = [2]int32{0, 0}
+			fm.availBytes[types.TargetSpark1] = 100 << 30
+			fm.availBytes[types.TargetSpark2] = 100 << 30
+			fc.pods = []PodSummary{tc.pod}
+			fc.putReservation(&types.ComputeReservation{
+				Metadata: types.ObjectMeta{
+					Name:              "selector-guard",
+					Namespace:         "compute",
+					CreationTimestamp: clk.Now(),
+					Finalizers:        []string{types.FinalizerName},
+				},
+				Spec: types.ComputeReservationSpec{
+					Mode:    types.ModeGLMOff,
+					Targets: []string{types.TargetSpark1, types.TargetSpark2},
+					TTL:     "1h",
+					Reason:  "verify Spark selector detection blocks spark-exclusive",
+				},
+				Status: types.ComputeReservationStatus{
+					Phase:         types.PhaseVerifyingRelease,
+					ExpiresAt:     &exp,
+					SavedReplicas: &types.SavedReplicas{Glimmer: &one, GLM: &one},
+					Conditions: []types.Condition{
+						{Type: types.ConditionReleased, Status: types.ConditionFalse, LastTransitionTime: clk.Now(), Reason: "VerifyingRelease", Message: "waiting"},
+					},
+				},
+			})
+
+			if err := r.ReconcileOnce(context.Background()); err != nil {
+				t.Fatalf("ReconcileOnce: %v", err)
+			}
+			if fc.queues["spark-exclusive"] != StopPolicyHold {
+				t.Fatalf("spark-exclusive must remain Hold while %s is Pending, got %q", tc.pod.Name, fc.queues["spark-exclusive"])
+			}
+			if fc.getReservation("selector-guard").Status.Phase != types.PhaseVerifyingRelease {
+				t.Fatalf("expected reservation to stay in VerifyingRelease, got %q", fc.getReservation("selector-guard").Status.Phase)
+			}
+		})
+	}
+
+	nonBlockingCases := []struct {
+		name string
+		pod  PodSummary
+	}{
+		{
+			name: "core pool nodeSelector",
+			pod: PodSummary{
+				Namespace:    "compute",
+				Name:         "pending-core",
+				Phase:        "Pending",
+				NodeSelector: map[string]string{"lab.kelch.io/pool": "core"},
+			},
+		},
+		{
+			name: "amd64 nodeSelector",
+			pod: PodSummary{
+				Namespace:    "compute",
+				Name:         "pending-amd64",
+				Phase:        "Pending",
+				NodeSelector: map[string]string{"kubernetes.io/arch": "amd64"},
+			},
+		},
+		{
+			name: "empty selector and labels",
+			pod: PodSummary{
+				Namespace: "compute",
+				Name:      "pending-untargeted",
+				Phase:     "Pending",
+			},
+		},
+		{
+			name: "core pool pod label",
+			pod: PodSummary{
+				Namespace: "compute",
+				Name:      "pending-core-label",
+				Phase:     "Pending",
+				Labels:    map[string]string{PoolLabelKey: "core"},
+			},
+		},
+		{
+			name: "spark pool pod label overridden by core nodeSelector",
+			pod: PodSummary{
+				Namespace:    "compute",
+				Name:         "pending-spark-label-core-sel",
+				Phase:        "Pending",
+				Labels:       map[string]string{PoolLabelKey: "spark"},
+				NodeSelector: map[string]string{"lab.kelch.io/pool": "core"},
+			},
+		},
+		{
+			name: "spark pool pod label overridden by non-target hostname",
+			pod: PodSummary{
+				Namespace:    "compute",
+				Name:         "pending-spark-label-core-host",
+				Phase:        "Pending",
+				Labels:       map[string]string{PoolLabelKey: "spark"},
+				NodeSelector: map[string]string{"kubernetes.io/hostname": "k8s-prod-1"},
+			},
+		},
+	}
+
+	for _, tc := range nonBlockingCases {
+		t.Run("ignores_"+tc.name, func(t *testing.T) {
+			got := filterActiveResidualPods([]PodSummary{tc.pod}, "spark-residual", "spark-exclusive", "", bothSparks)
+			if len(got) != 0 {
+				t.Fatalf("expected non-Spark pod %s to be ignored, got %+v", tc.pod.Name, got)
+			}
+		})
+	}
+}

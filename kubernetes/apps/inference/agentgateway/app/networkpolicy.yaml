@@ -1,7 +1,8 @@
 ---
 # agentgateway accepts inference traffic only from the internal Traefik admin
 # gateway on :8080 and metrics scrapes only from vmagent on :15020. Egress is
-# restricted to CoreDNS and the configured local inference backends.
+# restricted to CoreDNS, the configured local inference backends, and
+# compute-controller's pre-dispatch handoff listener on :8081.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -57,4 +58,15 @@ spec:
       toPorts:
         - ports:
             - port: "8888"
+              protocol: TCP
+    # compute-controller embedded pre-dispatch Transition Holder / Refusal
+    # Responder in namespace compute (reached via compute/compute-controller-handoff
+    # Service on :8081).
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: compute
+            app.kubernetes.io/name: compute-controller
+      toPorts:
+        - ports:
+            - port: "8081"
               protocol: TCP

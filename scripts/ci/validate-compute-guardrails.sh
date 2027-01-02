@@ -175,9 +175,11 @@ function main() {
 
     # Verify narrow build-jobs exemptions in compute-pod-guardrails cover ONLY
     # spark-nix (privileged on container `nix`) and /var/mnt/spark-data/{buildkit,nix}
-    # (hostPath), while compute has ZERO privileged or hostPath exemptions.
+    # (hostPath), while compute has ZERO privileged or hostPath exemptions, and
+    # rule 3b restricts PriorityClass compute-reservation-control in compute
+    # strictly to compute-controller (matching both label and serviceAccountName).
     yq eval-all -o=json '[.]' "${GUARDRAILS_DIR}/validating-admission-policies.yaml" > "${tmpdir}/vap.json"
-    python3 - "${tmpdir}/vap.json" "${ROOT_DIR}/sparks/build" <<'PY'
+    python3 - "${tmpdir}/vap.json" "${ROOT_DIR}/sparks/build" "${COMPUTE_DIR}/compute-controller/app/deployment.yaml" <<'PY'
 import json
 import pathlib
 import re
@@ -186,6 +188,7 @@ import sys
 
 vap_docs = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 build_templates_dir = pathlib.Path(sys.argv[2])
+controller_deploy_path = pathlib.Path(sys.argv[3])
 
 pod_vap = next(
     (
@@ -224,6 +227,293 @@ for forbidden in ('"compute"', "isManagedComputeNs", "spark-buildkit"):
     assert forbidden not in nix_var, f"isBuildJobsSparkNix must not reference {forbidden}"
 
 validations = (pod_vap.get("spec") or {}).get("validations") or []
+
+# Rule 3b: evaluate the actual CEL expression for compute-reservation-control
+# against positive and negative pod admission fixtures (plus the real
+# compute-controller Deployment pod template).
+res_ctrl_rule = next(
+    (v for v in validations if "compute-reservation-control" in (v.get("expression") or "")),
+    None,
+)
+assert res_ctrl_rule is not None, "missing rule 3b (compute-reservation-control) in compute-pod-guardrails"
+res_ctrl_expr = res_ctrl_rule["expression"]
+assert 'request.namespace in ["kube-system", "compute-system"]' in res_ctrl_expr, (
+    "rule 3b must keep broad namespace allowlist restricted to kube-system and compute-system"
+)
+assert 'object.metadata.labels["app.kubernetes.io/name"] == "compute-controller"' in res_ctrl_expr, (
+    "rule 3b must require app.kubernetes.io/name == compute-controller in compute"
+)
+assert 'object.spec.?serviceAccountName.orValue("") == "compute-controller"' in res_ctrl_expr, (
+    "rule 3b must require spec.serviceAccountName == compute-controller in compute"
+)
+
+_TOKEN_RE = re.compile(
+    r'\s*(?:(\|\||&&|==|!=|\.\?|[()\[\],!.])|("(?:[^"\\]|\\.)*")|([A-Za-z_][A-Za-z0-9_]*))'
+)
+
+
+class _Opt:
+    def __init__(self, present, value=None):
+        self.present = present
+        self.value = value
+
+
+def _tokenize_cel(expr):
+    tokens = []
+    pos = 0
+    while pos < len(expr):
+        m = _TOKEN_RE.match(expr, pos)
+        if not m:
+            raise AssertionError(f"Unexpected CEL token at offset {pos}: {expr[pos:pos+30]!r}")
+        if m.group(1):
+            tokens.append(("OP", m.group(1)))
+        elif m.group(2):
+            tokens.append(("STR", json.loads(m.group(2))))
+        else:
+            ident = m.group(3)
+            tokens.append(("OP", "in") if ident == "in" else ("ID", ident))
+        pos = m.end()
+    tokens.append(("EOF", ""))
+    return tokens
+
+
+class _CELParser:
+    def __init__(self, tokens):
+        self.tokens = tokens
+        self.i = 0
+
+    def peek(self):
+        return self.tokens[self.i]
+
+    def eat(self, kind=None, val=None):
+        tok = self.tokens[self.i]
+        if (kind is not None and tok[0] != kind) or (val is not None and tok[1] != val):
+            raise AssertionError(f"Expected ({kind}, {val}), got {tok}")
+        self.i += 1
+        return tok
+
+    def parse(self):
+        node = self.parse_or()
+        self.eat("EOF")
+        return node
+
+    def parse_or(self):
+        left = self.parse_and()
+        while self.peek() == ("OP", "||"):
+            self.eat("OP", "||")
+            left = ("or", left, self.parse_and())
+        return left
+
+    def parse_and(self):
+        left = self.parse_rel()
+        while self.peek() == ("OP", "&&"):
+            self.eat("OP", "&&")
+            left = ("and", left, self.parse_rel())
+        return left
+
+    def parse_rel(self):
+        left = self.parse_unary()
+        if self.peek()[0] == "OP" and self.peek()[1] in ("==", "!=", "in"):
+            op = self.eat("OP")[1]
+            return (op, left, self.parse_unary())
+        return left
+
+    def parse_unary(self):
+        if self.peek() == ("OP", "!"):
+            self.eat("OP", "!")
+            return ("not", self.parse_unary())
+        return self.parse_postfix()
+
+    def parse_postfix(self):
+        node = self.parse_primary()
+        while True:
+            tok = self.peek()
+            if tok == ("OP", ".?"):
+                self.eat("OP", ".?")
+                field = self.eat("ID")[1]
+                node = ("opt_attr", node, field)
+            elif tok == ("OP", "."):
+                self.eat("OP", ".")
+                field = self.eat("ID")[1]
+                if self.peek() == ("OP", "("):
+                    self.eat("OP", "(")
+                    args = []
+                    if self.peek() != ("OP", ")"):
+                        args.append(self.parse_or())
+                        while self.peek() == ("OP", ","):
+                            self.eat("OP", ",")
+                            args.append(self.parse_or())
+                    self.eat("OP", ")")
+                    node = ("method", node, field, args)
+                else:
+                    node = ("attr", node, field)
+            elif tok == ("OP", "["):
+                self.eat("OP", "[")
+                key = self.parse_or()
+                self.eat("OP", "]")
+                node = ("index", node, key)
+            else:
+                break
+        return node
+
+    def parse_primary(self):
+        tok = self.peek()
+        if tok == ("OP", "("):
+            self.eat("OP", "(")
+            node = self.parse_or()
+            self.eat("OP", ")")
+            return node
+        if tok == ("OP", "["):
+            self.eat("OP", "[")
+            items = []
+            if self.peek() != ("OP", "]"):
+                items.append(self.parse_or())
+                while self.peek() == ("OP", ","):
+                    self.eat("OP", ",")
+                    items.append(self.parse_or())
+            self.eat("OP", "]")
+            return ("list", items)
+        if tok[0] == "STR":
+            return ("lit", self.eat("STR")[1])
+        if tok == ("ID", "has"):
+            self.eat("ID", "has")
+            self.eat("OP", "(")
+            target = self.parse_postfix()
+            self.eat("OP", ")")
+            return ("has", target)
+        if tok[0] == "ID":
+            return ("id", self.eat("ID")[1])
+        raise AssertionError(f"Unexpected CEL primary token: {tok}")
+
+
+def _eval_cel(node, env):
+    op = node[0]
+    if op == "lit":
+        return node[1]
+    if op == "id":
+        return env[node[1]]
+    if op == "list":
+        return [_eval_cel(item, env) for item in node[1]]
+    if op == "or":
+        return bool(_eval_cel(node[1], env) or _eval_cel(node[2], env))
+    if op == "and":
+        return bool(_eval_cel(node[1], env) and _eval_cel(node[2], env))
+    if op == "not":
+        return not bool(_eval_cel(node[1], env))
+    if op == "==":
+        return _eval_cel(node[1], env) == _eval_cel(node[2], env)
+    if op == "!=":
+        return _eval_cel(node[1], env) != _eval_cel(node[2], env)
+    if op == "in":
+        return _eval_cel(node[1], env) in _eval_cel(node[2], env)
+    if op == "has":
+        target = node[1]
+        if target[0] != "attr":
+            raise AssertionError(f"has() requires attribute selection, got {target}")
+        parent = _eval_cel(target[1], env)
+        return isinstance(parent, dict) and target[2] in parent and parent[target[2]] is not None
+    if op == "attr":
+        parent = _eval_cel(node[1], env)
+        if not isinstance(parent, dict) or node[2] not in parent or parent[node[2]] is None:
+            raise KeyError(f"missing field {node[2]!r}")
+        return parent[node[2]]
+    if op == "opt_attr":
+        parent = _eval_cel(node[1], env)
+        if isinstance(parent, dict) and node[2] in parent and parent[node[2]] is not None:
+            return _Opt(True, parent[node[2]])
+        return _Opt(False)
+    if op == "method":
+        recv = _eval_cel(node[1], env)
+        if node[2] == "orValue":
+            assert isinstance(recv, _Opt) and len(node[3]) == 1
+            return recv.value if recv.present else _eval_cel(node[3][0], env)
+        raise AssertionError(f"Unsupported CEL method: {node[2]}")
+    if op == "index":
+        container = _eval_cel(node[1], env)
+        key = _eval_cel(node[2], env)
+        return container[key]
+    raise AssertionError(f"Unsupported CEL AST node: {node}")
+
+
+res_ctrl_ast = _CELParser(_tokenize_cel(res_ctrl_expr)).parse()
+
+
+def _check_rule_3b(namespace, pod_obj, expected, desc):
+    actual = _eval_cel(res_ctrl_ast, {"request": {"namespace": namespace}, "object": pod_obj})
+    assert actual is expected, f"rule 3b {desc}: got {actual!r}, expected {expected!r}"
+
+
+# Cross-check the actual compute-controller Deployment pod template against rule 3b.
+deploy_docs = json.loads(
+    subprocess.check_output(["yq", "eval-all", "-o=json", "[.]", str(controller_deploy_path)], text=True)
+)
+controller_deploy = next(
+    (d for d in deploy_docs if d.get("kind") == "Deployment" and (d.get("metadata") or {}).get("name") == "compute-controller"),
+    None,
+)
+assert controller_deploy is not None, f"missing Deployment/compute-controller in {controller_deploy_path}"
+controller_ns = (controller_deploy.get("metadata") or {}).get("namespace")
+controller_pod_tmpl = (controller_deploy.get("spec") or {}).get("template") or {}
+assert controller_ns == "compute", f"expected compute-controller in namespace compute, got {controller_ns!r}"
+_check_rule_3b(controller_ns, controller_pod_tmpl, True, "live compute-controller Deployment pod template")
+
+# Additional positive controls.
+_check_rule_3b(
+    "kube-system",
+    {"metadata": {"labels": {"app.kubernetes.io/name": "spark-memguard"}}, "spec": {"priorityClassName": "compute-reservation-control"}},
+    True,
+    "kube-system pod with compute-reservation-control",
+)
+_check_rule_3b(
+    "compute-system",
+    {"metadata": {}, "spec": {"priorityClassName": "compute-reservation-control"}},
+    True,
+    "compute-system pod with compute-reservation-control",
+)
+_check_rule_3b(
+    "compute",
+    {"metadata": {"labels": {"app.kubernetes.io/name": "user-job"}}, "spec": {"priorityClassName": "compute-interactive", "serviceAccountName": "default"}},
+    True,
+    "unrelated compute pod with non-control priorityClassName",
+)
+
+# Negative controls: arbitrary pods in compute (or other namespaces) claiming compute-reservation-control.
+_check_rule_3b(
+    "compute",
+    {"metadata": {"labels": {"app.kubernetes.io/name": "user-job"}}, "spec": {"priorityClassName": "compute-reservation-control", "serviceAccountName": "default"}},
+    False,
+    "unrelated compute pod claiming compute-reservation-control",
+)
+_check_rule_3b(
+    "compute",
+    {"metadata": {}, "spec": {"priorityClassName": "compute-reservation-control"}},
+    False,
+    "unlabeled compute pod claiming compute-reservation-control",
+)
+_check_rule_3b(
+    "compute",
+    {"metadata": {"labels": {"app.kubernetes.io/name": "compute-controller"}}, "spec": {"priorityClassName": "compute-reservation-control", "serviceAccountName": "default"}},
+    False,
+    "compute pod spoofing compute-controller label with wrong serviceAccountName",
+)
+_check_rule_3b(
+    "compute",
+    {"metadata": {"labels": {"app.kubernetes.io/name": "compute-controller"}}, "spec": {"priorityClassName": "compute-reservation-control"}},
+    False,
+    "compute pod spoofing compute-controller label without serviceAccountName",
+)
+_check_rule_3b(
+    "compute",
+    {"metadata": {"labels": {"app.kubernetes.io/name": "user-job"}}, "spec": {"priorityClassName": "compute-reservation-control", "serviceAccountName": "compute-controller"}},
+    False,
+    "compute pod with compute-controller SA but wrong app label",
+)
+_check_rule_3b(
+    "build-jobs",
+    {"metadata": {"labels": {"app.kubernetes.io/name": "compute-controller"}}, "spec": {"priorityClassName": "compute-reservation-control", "serviceAccountName": "compute-controller"}},
+    False,
+    "build-jobs pod spoofing compute-controller label and SA",
+)
 
 priv_rule = next(
     (v for v in validations if "privileged" in (v.get("message") or "").lower()),

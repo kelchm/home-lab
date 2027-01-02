@@ -76,7 +76,7 @@ func TestClientCRUDScalingSubresourceFinalizerRVAndMemguardReadiness(t *testing.
 			_, _ = w.Write([]byte(`{}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/compute/pods":
 			_, _ = w.Write([]byte(`{"items":[
-				{"metadata":{"name":"pending-residual","namespace":"compute","labels":{"kueue.x-k8s.io/queue-name":"spark"}},"spec":{"nodeName":"","nodeSelector":{"lab.kelch.io/pool":"spark"}},"status":{"phase":"Pending"}},
+				{"metadata":{"name":"pending-residual","namespace":"compute","labels":{"kueue.x-k8s.io/queue-name":"spark"}},"spec":{"nodeName":"","nodeSelector":{"lab.kelch.io/pool":"compute"}},"status":{"phase":"Pending"}},
 				{"metadata":{"name":"gated-exclusive","namespace":"compute","labels":{"kueue.x-k8s.io/queue-name":"spark-exclusive"}},"spec":{"nodeName":"","schedulingGates":[{"name":"kueue.x-k8s.io/admission"}]},"status":{"phase":"Pending"}}
 			]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/kube-system/pods":
@@ -159,7 +159,7 @@ func TestClientCRUDScalingSubresourceFinalizerRVAndMemguardReadiness(t *testing.
 	if err != nil || len(allPods) != 2 {
 		t.Fatalf("ListPodsOnNodes(nil) = (%+v, %v), want 2 pods", allPods, err)
 	}
-	if allPods[0].NodeName != "" || allPods[0].HasSchedulingGates || allPods[0].NodeSelector["lab.kelch.io/pool"] != "spark" {
+	if allPods[0].NodeName != "" || allPods[0].HasSchedulingGates || allPods[0].NodeSelector["lab.kelch.io/pool"] != "compute" {
 		t.Fatalf("unexpected pending-residual pod summary: %+v", allPods[0])
 	}
 	if !allPods[1].HasSchedulingGates || len(allPods[1].SchedulingGates) != 1 || allPods[1].SchedulingGates[0] != "kueue.x-k8s.io/admission" {

@@ -20,7 +20,7 @@ import (
 	"github.com/kelchm/home-lab/tools/compute-controller/internal/types"
 )
 
-var version = "0.1.0"
+var version = "0.1.1"
 
 func main() {
 	var (

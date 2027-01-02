@@ -226,6 +226,15 @@ spec:
         - ports:
             - port: "15020"
               protocol: TCP
+    # compute-controller Prometheus metrics in namespace compute.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: compute
+            app.kubernetes.io/name: compute-controller
+      toPorts:
+        - ports:
+            - port: "9465"
+              protocol: TCP
     # Node, control-plane, hostNetwork CNI/kubelet, and inference rank-0 metrics.
     # Control-plane nodes also carry the kube-apiserver entity (covered by
     # default-deny), so non-control-plane workers rely on this remote-node rule
