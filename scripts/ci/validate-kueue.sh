@@ -328,7 +328,7 @@ PY
 
     yq eval --exit-status '
         select(.kind == "Kustomization" and .metadata.name == "build-jobs-kueue-queues") |
-        .spec.suspend == true and
+        (.spec.suspend // false) == false and
         ([.spec.dependsOn[] | select(.name == "kueue" and .namespace == "kube-system")] | length) == 1 and
         ([.spec.dependsOn[] | select(.name == "compute-kueue-queues" and .namespace == "compute")] | length) == 1
     ' "${BUILD_JOBS_QUEUES_DIR}/ks.yaml" > /dev/null
