@@ -53,7 +53,7 @@ spec:
           type: RuntimeDefault
       initContainers:
         - name: hangar-stage-in
-          image: ghcr.io/kelchm/home-lab/hangar:1.4.2-kelchm.6@sha256:fcd50d83625aace68da326c443c81248e2fe4efe720b10c4fd7e3e7668297c7d
+          image: ghcr.io/kelchm/home-lab/hangar:1.4.4-kelchm.1@sha256:ade3f11ed494136eab11f61af329eac3df29254f621b9f5feb4839b9c0acadc9
           imagePullPolicy: IfNotPresent
           args:
             - pull
@@ -166,5 +166,5 @@ spec:
             sizeLimit: 1Gi
         - name: hangar-tools
           image:
-            reference: ghcr.io/kelchm/home-lab/hangar:1.4.2-kelchm.6@sha256:fcd50d83625aace68da326c443c81248e2fe4efe720b10c4fd7e3e7668297c7d
+            reference: ghcr.io/kelchm/home-lab/hangar:1.4.4-kelchm.1@sha256:ade3f11ed494136eab11f61af329eac3df29254f621b9f5feb4839b9c0acadc9
             pullPolicy: IfNotPresent
