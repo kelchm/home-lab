@@ -107,10 +107,10 @@ func TestLeakedGenerationsOnIgnoreCancelDuringHoldFailsScenario(t *testing.T) {
 
 func TestLeakedGenerationsOnMidStreamIgnoreCancel(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		ignoreCancel   bool
-		wantLeaked     int64
-		wantCompleted  int64
+		name          string
+		ignoreCancel  bool
+		wantLeaked    int64
+		wantCompleted int64
 	}{
 		{name: "clean-cancel", ignoreCancel: false, wantLeaked: 0, wantCompleted: 0},
 		{name: "ignore-cancel-leaks", ignoreCancel: true, wantLeaked: 1, wantCompleted: 1},
@@ -541,7 +541,8 @@ func TestLiveModeHonestSkippingNullableCountersAndStrictAssertions(t *testing.T)
 		t.Fatalf("immediate 200 must fail all 5 opt-in live transition/refusal scenarios, got:\n%s", strictReport.FormatText())
 	}
 
-	// 3. Real live refusal (503 + Retry-After + model_reserved) PASSES with --live-expect-refusal.
+	// 3. Real live refusal (503 + Retry-After: 30 + model_reserved) PASSES with
+	// --live-expect-refusal under default flags (FastFailOnReserved: false, default timeout).
 	refusalSrv := NewMockServer(MockConfig{
 		Model:            "GLM-5.3-Flash",
 		ExpectedAPIKey:   sentinelSecret,
@@ -555,10 +556,20 @@ func TestLiveModeHonestSkippingNullableCountersAndStrictAssertions(t *testing.T)
 	refusalCfg := cfg
 	refusalCfg.BaseURL = refusalSrv.BaseURL()
 	refusalCfg.LiveExpectRefusal = true
-	refusalCfg.FastFailOnReserved = true
+	refusalCfg.FastFailOnReserved = false
+	refusalStart := time.Now()
 	refusalReport, err := Run(context.Background(), refusalCfg, []string{ScenarioExtendedRefusal503})
 	if err != nil || !refusalReport.Passed {
-		t.Fatalf("expected live refusal with real 503 + Retry-After + model_reserved to pass: err=%v\n%s", err, refusalReport.FormatText())
+		t.Fatalf("expected live refusal with default flags and 503 + Retry-After: 30 + model_reserved to pass: err=%v\n%s", err, refusalReport.FormatText())
+	}
+	if time.Since(refusalStart) >= 5*time.Second {
+		t.Fatalf("live extended-refusal-503 blocked too long (%v); expected immediate first-response verification", time.Since(refusalStart))
+	}
+	if got := refusalReport.Scenarios[0].Attempts; got != 1 {
+		t.Fatalf("expected single attempt for live refusal verification, got %d", got)
+	}
+	if got := refusalSrv.Stats().HTTPRequests; got != 1 {
+		t.Fatalf("expected 1 HTTP request on live refusal stub, got %d", got)
 	}
 
 	// 4. Real live hold latency >= LiveMinHold PASSES with --live-expect-transition.
@@ -584,7 +595,8 @@ func TestLiveModeHonestSkippingNullableCountersAndStrictAssertions(t *testing.T)
 		t.Fatalf("expected live transition hold with real latency to pass: err=%v\n%s", err, holdReport.FormatText())
 	}
 
-	// 5. Real live cancel during hold PASSES with --live-expect-transition.
+	// 5. Real live cancel during hold PASSES with --live-expect-transition after
+	// waiting at least LiveMinHold and reports honest pass wording.
 	cancelHoldSrv := NewMockServer(MockConfig{
 		Model:          "GLM-5.3-Flash",
 		ExpectedAPIKey: sentinelSecret,
@@ -594,10 +606,290 @@ func TestLiveModeHonestSkippingNullableCountersAndStrictAssertions(t *testing.T)
 	cancelCfg := cfg
 	cancelCfg.BaseURL = cancelHoldSrv.BaseURL()
 	cancelCfg.LiveExpectTransition = true
+	cancelCfg.LiveMinHold = 150 * time.Millisecond
+	cancelStart := time.Now()
 	cancelReport, err := Run(context.Background(), cancelCfg, []string{ScenarioClientCancelDuringHold})
 	if err != nil || !cancelReport.Passed {
 		t.Fatalf("expected live cancel during active hold to pass: err=%v\n%s", err, cancelReport.FormatText())
 	}
+	if elapsed := time.Since(cancelStart); elapsed < cancelCfg.LiveMinHold {
+		t.Fatalf("expected live cancel to wait at least %v, elapsed=%v", cancelCfg.LiveMinHold, elapsed)
+	}
+	if !strings.Contains(cancelReport.Scenarios[0].Message, "no HTTP response received before client cancel") {
+		t.Fatalf("unexpected live cancel pass message: %q", cancelReport.Scenarios[0].Message)
+	}
+}
+
+func TestLiveExtendedRefusalDefaultFlagsAndStatusChecks(t *testing.T) {
+	const apiKey = "sk-live-refusal-default-flags"
+
+	t.Run("default-flags-pass-on-503-retry-after-30-model-reserved", func(t *testing.T) {
+		var hits atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"type":"model_reserved","code":"model_reserved","message":"GLM-5.3-Flash reserved for exclusive Spark job"}}`))
+		}))
+		defer srv.Close()
+
+		cfg := DefaultConfig()
+		cfg.Mode = ModeLive
+		cfg.BaseURL = srv.URL + "/v1"
+		cfg.APIKey = apiKey
+		cfg.BackoffScale = 1.0
+		cfg.LiveExpectRefusal = true
+		// Explicitly assert defaults: FastFailOnReserved=false, Timeout=30s.
+		if cfg.FastFailOnReserved || cfg.Timeout != 30*time.Second {
+			t.Fatalf("unexpected default config: FastFailOnReserved=%t Timeout=%v", cfg.FastFailOnReserved, cfg.Timeout)
+		}
+
+		start := time.Now()
+		report, err := Run(context.Background(), cfg, []string{ScenarioExtendedRefusal503})
+		elapsed := time.Since(start)
+		if err != nil || !report.Passed {
+			t.Fatalf("expected live extended-refusal-503 to PASS with default flags: err=%v\n%s", err, report.FormatText())
+		}
+		if elapsed >= 5*time.Second {
+			t.Fatalf("expected immediate first-response pass, took %v", elapsed)
+		}
+		sc := report.Scenarios[0]
+		if sc.HTTPStatus != http.StatusServiceUnavailable || sc.Attempts != 1 || sc.RetryAfterSeconds != 30 || sc.ErrorCode != "model_reserved" {
+			t.Fatalf("unexpected refusal result: %+v", sc)
+		}
+		if got := hits.Load(); got != 1 {
+			t.Fatalf("expected 1 HTTP request, got %d", got)
+		}
+	})
+
+	t.Run("429-model-reserved-fails-extended-refusal", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"type":"model_reserved","code":"model_reserved","message":"rate limited"}}`))
+		}))
+		defer srv.Close()
+
+		cfg := DefaultConfig()
+		cfg.Mode = ModeLive
+		cfg.BaseURL = srv.URL + "/v1"
+		cfg.APIKey = apiKey
+		cfg.BackoffScale = 1.0
+		cfg.LiveExpectRefusal = true
+
+		report, err := Run(context.Background(), cfg, []string{ScenarioExtendedRefusal503})
+		if err != nil {
+			t.Fatalf("Run error: %v", err)
+		}
+		if report.Passed || report.Scenarios[0].Status != StatusFail {
+			t.Fatalf("429 must FAIL live extended-refusal-503:\n%s", report.FormatText())
+		}
+	})
+}
+
+func TestLiveTransition429RejectionAndCancelHoldGuards(t *testing.T) {
+	const apiKey = "sk-live-transition-guards"
+
+	writeOpenAISSE := func(w http.ResponseWriter, text string) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", text)
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}
+
+	t.Run("429-retry-after-fails-brief-503-and-transition-hold", func(t *testing.T) {
+		// Stub returns 429 + Retry-After: 1 on the first attempt of each scenario,
+		// then 200 OK on attempt 2. Because Retry-After: 1 sleeps ~1s (> LiveMinHold),
+		// this proves 429 retry backoff is never counted as a 503 recovery or hold.
+		for _, scenario := range []string{
+			ScenarioBrief503RetryAfter,
+			ScenarioTransitionHoldWake,
+			ScenarioTransitionHoldShrink,
+		} {
+			t.Run(scenario, func(t *testing.T) {
+				var attempt atomic.Int64
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if attempt.Add(1) == 1 {
+						w.Header().Set("Content-Type", "application/json")
+						w.Header().Set("Retry-After", "1")
+						w.WriteHeader(http.StatusTooManyRequests)
+						_, _ = w.Write([]byte(`{"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"slow down"}}`))
+						return
+					}
+					writeOpenAISSE(w, "OK")
+				}))
+				defer srv.Close()
+
+				cfg := DefaultConfig()
+				cfg.Mode = ModeLive
+				cfg.BaseURL = srv.URL + "/v1"
+				cfg.APIKey = apiKey
+				cfg.BackoffScale = 0.2 // 1s Retry-After -> 200ms (> 100ms LiveMinHold)
+				cfg.LiveExpectTransition = true
+				cfg.LiveMinHold = 100 * time.Millisecond
+
+				report, err := Run(context.Background(), cfg, []string{scenario})
+				if err != nil {
+					t.Fatalf("Run error: %v", err)
+				}
+				if report.Passed || report.Scenarios[0].Status != StatusFail {
+					t.Fatalf("429 + Retry-After must FAIL live %s:\n%s", scenario, report.FormatText())
+				}
+				if report.Scenarios[0].Attempts != 2 {
+					t.Fatalf("expected 2 attempts (429 then 200), got %d", report.Scenarios[0].Attempts)
+				}
+			})
+		}
+	})
+
+	t.Run("429-retry-after-fails-client-cancel-during-hold", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "5")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"rate limited"}}`))
+		}))
+		defer srv.Close()
+
+		cfg := DefaultConfig()
+		cfg.Mode = ModeLive
+		cfg.BaseURL = srv.URL + "/v1"
+		cfg.APIKey = apiKey
+		cfg.BackoffScale = 1.0
+		cfg.LiveExpectTransition = true
+		cfg.LiveMinHold = 200 * time.Millisecond
+
+		report, err := Run(context.Background(), cfg, []string{ScenarioClientCancelDuringHold})
+		if err != nil {
+			t.Fatalf("Run error: %v", err)
+		}
+		if report.Passed || report.Scenarios[0].Status != StatusFail {
+			t.Fatalf("429 + Retry-After must FAIL live client-cancel-during-hold:\n%s", report.FormatText())
+		}
+		if report.Scenarios[0].HTTPStatus != http.StatusTooManyRequests {
+			t.Fatalf("expected recorded HTTPStatus 429, got %d", report.Scenarios[0].HTTPStatus)
+		}
+	})
+
+	t.Run("immediate-503-model-reserved-fails-client-cancel-during-hold", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"type":"model_reserved","code":"model_reserved","message":"reserved"}}`))
+		}))
+		defer srv.Close()
+
+		cfg := DefaultConfig()
+		cfg.Mode = ModeLive
+		cfg.BaseURL = srv.URL + "/v1"
+		cfg.APIKey = apiKey
+		cfg.BackoffScale = 1.0
+		cfg.LiveExpectTransition = true
+		cfg.LiveMinHold = 200 * time.Millisecond
+
+		report, err := Run(context.Background(), cfg, []string{ScenarioClientCancelDuringHold})
+		if err != nil {
+			t.Fatalf("Run error: %v", err)
+		}
+		if report.Passed || report.Scenarios[0].Status != StatusFail {
+			t.Fatalf("immediate 503 model_reserved must FAIL live client-cancel-during-hold:\n%s", report.FormatText())
+		}
+		if report.Scenarios[0].HTTPStatus != http.StatusServiceUnavailable {
+			t.Fatalf("expected recorded HTTPStatus 503, got %d", report.Scenarios[0].HTTPStatus)
+		}
+	})
+
+	t.Run("healthy-600ms-backend-fails-client-cancel-when-live-min-hold-is-longer", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(600 * time.Millisecond):
+				writeOpenAISSE(w, "OK")
+			case <-r.Context().Done():
+			}
+		}))
+		defer srv.Close()
+
+		cfg := DefaultConfig()
+		cfg.Mode = ModeLive
+		cfg.BaseURL = srv.URL + "/v1"
+		cfg.APIKey = apiKey
+		cfg.BackoffScale = 1.0
+		cfg.LiveExpectTransition = true
+		cfg.LiveMinHold = time.Second // Longer than the 600ms healthy backend latency.
+
+		report, err := Run(context.Background(), cfg, []string{ScenarioClientCancelDuringHold})
+		if err != nil {
+			t.Fatalf("Run error: %v", err)
+		}
+		if report.Passed || report.Scenarios[0].Status != StatusFail {
+			t.Fatalf("healthy 600ms backend must FAIL live client-cancel-during-hold when --live-min-hold (1s) > 600ms:\n%s", report.FormatText())
+		}
+		if report.Scenarios[0].HTTPStatus != http.StatusOK || !report.Scenarios[0].StreamComplete {
+			t.Fatalf("expected backend to complete 200 before 1s cancel, got %+v", report.Scenarios[0])
+		}
+	})
+
+	t.Run("real-503-retry-after-passes-brief-503-and-transition-hold", func(t *testing.T) {
+		for _, scenario := range []string{ScenarioBrief503RetryAfter, ScenarioTransitionHoldWake} {
+			t.Run(scenario, func(t *testing.T) {
+				srv := NewMockServer(MockConfig{
+					Model:                "GLM-5.3-Flash",
+					ExpectedAPIKey:       apiKey,
+					Initial503Count:      1,
+					Initial503RetryAfter: 1,
+					Chunks:               []string{"OK"},
+				})
+				defer srv.Close()
+
+				cfg := DefaultConfig()
+				cfg.Mode = ModeLive
+				cfg.BaseURL = srv.BaseURL()
+				cfg.APIKey = apiKey
+				cfg.BackoffScale = 0.05
+				cfg.LiveExpectTransition = true
+				cfg.LiveMinHold = 500 * time.Millisecond
+
+				report, err := Run(context.Background(), cfg, []string{scenario})
+				if err != nil || !report.Passed {
+					t.Fatalf("real 503 + Retry-After recovery must PASS live %s: err=%v\n%s", scenario, err, report.FormatText())
+				}
+			})
+		}
+	})
+
+	t.Run("immediate-200-headers-with-slow-sse-body-fails-transition-hold", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			flusher, _ := w.(http.Flusher)
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			time.Sleep(150 * time.Millisecond)
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"slow-body\"}}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		}))
+		defer srv.Close()
+
+		cfg := DefaultConfig()
+		cfg.Mode = ModeLive
+		cfg.BaseURL = srv.URL + "/v1"
+		cfg.APIKey = apiKey
+		cfg.BackoffScale = 1.0
+		cfg.LiveExpectTransition = true
+		cfg.LiveMinHold = 80 * time.Millisecond
+
+		report, err := Run(context.Background(), cfg, []string{ScenarioTransitionHoldWake})
+		if err != nil {
+			t.Fatalf("Run error: %v", err)
+		}
+		if report.Passed || report.Scenarios[0].Status != StatusFail {
+			t.Fatalf("immediate 200 headers with slow SSE body must FAIL live transition-hold (not a pre-header hold):\n%s", report.FormatText())
+		}
+	})
 }
 
 func TestSecuritySanitizationRedirectsAndBaseURLValidation(t *testing.T) {

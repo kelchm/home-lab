@@ -34,9 +34,9 @@ func run(args []string, stdout, stderr io.Writer, lookupEnv func(string) (string
 		wakeHoldFlag             = fs.Duration("wake-hold", 150*time.Millisecond, "Simulated Glimmer 0->1 wake hold duration in --mode offline")
 		shrinkHold               = fs.Duration("shrink-hold", 250*time.Millisecond, "Simulated GLM TP2<->1-Spark shrink hold duration in --mode offline")
 		fastFailOnReservedFlag   = fs.Bool("fast-fail-on-reserved", false, "Enable synthetic fast-fail on 503 model_reserved instead of measured client retry counts")
-		liveExpectRefusalFlag    = fs.Bool("live-expect-refusal", false, "In --mode live, run extended-refusal-503 and require an actual 503 + Retry-After + model_reserved response")
-		liveExpectTransitionFlag = fs.Bool("live-expect-transition", false, "In --mode live, run transition/cancel scenarios and require observed hold latency, 503 retry, or pre-completion cancel")
-		liveMinHoldFlag          = fs.Duration("live-min-hold", time.Second, "Minimum observed TTFT hold duration required by --live-expect-transition when no 503 retry occurs")
+		liveExpectRefusalFlag    = fs.Bool("live-expect-refusal", false, "In --mode live, run extended-refusal-503 and require an actual first-response 503 + Retry-After + model_reserved")
+		liveExpectTransitionFlag = fs.Bool("live-expect-transition", false, "In --mode live, run transition/cancel scenarios and require observed single-attempt pre-header hold latency, 503 recovery, or pre-response cancel")
+		liveMinHoldFlag          = fs.Duration("live-min-hold", time.Second, "Minimum single-attempt pre-header hold duration (and pre-cancel wait) required by --live-expect-transition")
 		listFlag                 = fs.Bool("list-scenarios", false, "Print available scenario names and exit")
 	)
 

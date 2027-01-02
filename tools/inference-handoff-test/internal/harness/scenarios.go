@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -752,24 +753,34 @@ func runLiveScenario(ctx context.Context, cfg RunnerConfig, name string) Scenari
 		if !cfg.LiveExpectRefusal {
 			return liveSkippedResult(name, profile, "requires controlled fault injection or --live-expect-refusal during active reservation rehearsal")
 		}
+		// Judge the server's refusal on the first response so a valid
+		// 503 + Retry-After: 30 + model_reserved passes immediately under
+		// default CLI flags instead of blocking in client retry backoff until
+		// the 30s scenario timeout expires.
+		probeProfile := profile
+		probeProfile.MaxRetries = 0
 		client := &Client{
 			BaseURL:      cfg.BaseURL,
 			Model:        cfg.Model,
 			APIKey:       cfg.APIKey,
-			Profile:      profile,
+			Profile:      probeProfile,
 			BackoffScale: cfg.BackoffScale,
 		}
 		out := client.Send(ctx, "Reply with OK.", true)
 		ok := errors.Is(out.Err, ErrExtendedRefusal) &&
-			out.HTTPStatus == 503 &&
+			out.HTTPStatus == http.StatusServiceUnavailable &&
+			out.Attempts == 1 &&
 			out.RetryAfterSeconds > 0 &&
 			out.ErrorCode == "model_reserved"
-		msg := fmt.Sprintf("observed live 503 + Retry-After: %d + model_reserved refusal (corroborate 0 engine acceptances via TensorFold /metrics)", out.RetryAfterSeconds)
+		msg := fmt.Sprintf("observed live 503 + Retry-After: %d + model_reserved refusal on first response (corroborate 0 engine acceptances via TensorFold /metrics)", out.RetryAfterSeconds)
 		if !ok {
-			msg = fmt.Sprintf("expected live 503 + Retry-After + model_reserved refusal; got status=%d retry_after=%d code=%q err=%v",
-				out.HTTPStatus, out.RetryAfterSeconds, out.ErrorCode, out.Err)
+			msg = fmt.Sprintf("expected live 503 + Retry-After + model_reserved refusal on first response; got status=%d statuses=%v retry_after=%d code=%q err=%v",
+				out.HTTPStatus, out.AttemptStatuses, out.RetryAfterSeconds, out.ErrorCode, out.Err)
 		}
-		return buildLiveResult(name, profile, ok, out, msg, nil)
+		return buildLiveResult(name, probeProfile, ok, out, msg, map[string]any{
+			"single_attempt_probe": true,
+			"attempt_statuses":     out.AttemptStatuses,
+		})
 
 	case ScenarioBrief503RetryAfter:
 		profile := profileFor(cfg, ProfilePi)
@@ -786,23 +797,29 @@ func runLiveScenario(ctx context.Context, cfg RunnerConfig, name string) Scenari
 		out := client.Send(ctx, "Reply with the single word OK.", true)
 		timingOK := true
 		var minWait time.Duration
-		if profile.HonorRetryAfter && out.RetryAfterSeconds > 0 {
-			timingOK, minWait = retryAfterTimingSatisfied(out.RetryAfterWait, out.RetryAfterSeconds, cfg.BackoffScale)
+		if profile.HonorRetryAfter && out.Observed503RetryAfterSeconds > 0 {
+			timingOK, minWait = retryAfterTimingSatisfied(out.Observed503RetryAfterWait, out.Observed503RetryAfterSeconds, cfg.BackoffScale)
 		}
+		observed503 := out.ObservedStatus(http.StatusServiceUnavailable)
 		ok := out.Err == nil &&
-			out.HTTPStatus == 200 &&
+			out.HTTPStatus == http.StatusOK &&
 			out.StreamComplete &&
 			strings.TrimSpace(out.Payload) != "" &&
 			out.Attempts >= 2 &&
-			out.RetryAfterSeconds > 0 &&
-			(!profile.HonorRetryAfter || (out.RetryAfterHonored && timingOK))
-		msg := fmt.Sprintf("observed live 503 + Retry-After: %d recovery in %d attempts", out.RetryAfterSeconds, out.Attempts)
+			observed503 &&
+			out.Observed503RetryAfterSeconds > 0 &&
+			(!profile.HonorRetryAfter || (out.Observed503RetryAfterHonored && timingOK))
+		msg := fmt.Sprintf("observed live 503 + Retry-After: %d recovery in %d attempts", out.Observed503RetryAfterSeconds, out.Attempts)
 		if !ok {
-			msg = fmt.Sprintf("expected observed 503 retry recovery (immediate 200 fails): status=%d attempts=%d retry_after=%d honored=%t wait=%dms min=%dms err=%v",
-				out.HTTPStatus, out.Attempts, out.RetryAfterSeconds, out.RetryAfterHonored, out.RetryAfterWait.Milliseconds(), minWait.Milliseconds(), out.Err)
+			msg = fmt.Sprintf("expected observed 503 + Retry-After recovery (immediate 200 and 429 retry fail): status=%d statuses=%v attempts=%d observed_503=%t retry_after_503=%d honored_503=%t wait_503=%dms min=%dms err=%v",
+				out.HTTPStatus, out.AttemptStatuses, out.Attempts, observed503, out.Observed503RetryAfterSeconds, out.Observed503RetryAfterHonored, out.Observed503RetryAfterWait.Milliseconds(), minWait.Milliseconds(), out.Err)
 		}
 		return buildLiveResult(name, profile, ok, out, msg, map[string]any{
-			"retry_after_wait_ms": out.RetryAfterWait.Milliseconds(),
+			"attempt_statuses":        out.AttemptStatuses,
+			"observed_503":            observed503,
+			"retry_after_503_seconds": out.Observed503RetryAfterSeconds,
+			"retry_after_503_wait_ms": out.Observed503RetryAfterWait.Milliseconds(),
+			"retry_after_wait_ms":     out.RetryAfterWait.Milliseconds(),
 		})
 
 	case ScenarioTransitionHoldWake, ScenarioTransitionHoldShrink:
@@ -818,22 +835,25 @@ func runLiveScenario(ctx context.Context, cfg RunnerConfig, name string) Scenari
 			BackoffScale: cfg.BackoffScale,
 		}
 		out := client.Send(ctx, "Reply with the single word OK.", true)
-		observedHold := out.TTFT >= cfg.LiveMinHold
-		observed503Retry := out.Attempts >= 2 && out.RetryAfterSeconds > 0
+		observedHold := out.Attempts == 1 && out.PreHeaderWait >= cfg.LiveMinHold
+		observed503Recovery := out.Attempts >= 2 && out.ObservedStatus(http.StatusServiceUnavailable)
 		ok := out.Err == nil &&
-			out.HTTPStatus == 200 &&
+			out.HTTPStatus == http.StatusOK &&
 			out.StreamComplete &&
 			strings.TrimSpace(out.Payload) != "" &&
-			(observedHold || observed503Retry)
-		msg := fmt.Sprintf("observed live transition completion (ttft=%dms, attempts=%d); corroborate single acceptance via TensorFold /metrics", out.TTFT.Milliseconds(), out.Attempts)
+			(observedHold || observed503Recovery)
+		msg := fmt.Sprintf("observed live transition completion (pre_header_wait=%dms, ttft=%dms, attempts=%d, statuses=%v); corroborate single acceptance via TensorFold /metrics",
+			out.PreHeaderWait.Milliseconds(), out.TTFT.Milliseconds(), out.Attempts, out.AttemptStatuses)
 		if !ok {
-			msg = fmt.Sprintf("expected observed transition evidence (ttft >= %dms or 503 retry; immediate 200 fails): status=%d attempts=%d ttft=%dms retry_after=%d complete=%t err=%v",
-				cfg.LiveMinHold.Milliseconds(), out.HTTPStatus, out.Attempts, out.TTFT.Milliseconds(), out.RetryAfterSeconds, out.StreamComplete, out.Err)
+			msg = fmt.Sprintf("expected observed transition evidence (single-attempt pre_header_wait >= %dms with 0 retries or observed 503 recovery; immediate 200 and 429 retry fail): status=%d statuses=%v attempts=%d pre_header_wait=%dms ttft=%dms complete=%t err=%v",
+				cfg.LiveMinHold.Milliseconds(), out.HTTPStatus, out.AttemptStatuses, out.Attempts, out.PreHeaderWait.Milliseconds(), out.TTFT.Milliseconds(), out.StreamComplete, out.Err)
 		}
 		return buildLiveResult(name, profile, ok, out, msg, map[string]any{
-			"live_min_hold_ms":   cfg.LiveMinHold.Milliseconds(),
-			"observed_hold":      observedHold,
-			"observed_503_retry": observed503Retry,
+			"live_min_hold_ms":      cfg.LiveMinHold.Milliseconds(),
+			"pre_header_wait_ms":    out.PreHeaderWait.Milliseconds(),
+			"attempt_statuses":      out.AttemptStatuses,
+			"observed_hold":         observedHold,
+			"observed_503_recovery": observed503Recovery,
 		})
 
 	case ScenarioClientCancelDuringHold:
@@ -841,30 +861,50 @@ func runLiveScenario(ctx context.Context, cfg RunnerConfig, name string) Scenari
 		if !cfg.LiveExpectTransition {
 			return liveSkippedResult(name, profile, "requires controlled fault injection or --live-expect-transition during active reservation rehearsal")
 		}
+		cancelAfter := cfg.LiveMinHold
+		if cancelAfter <= 0 {
+			cancelAfter = time.Second
+		}
+		if cfg.Timeout > 0 && cfg.Timeout < cancelAfter {
+			msg := fmt.Sprintf("--timeout (%s) is shorter than --live-min-hold (%s); cannot wait at least --live-min-hold before client cancel", cfg.Timeout, cancelAfter)
+			return buildLiveResult(name, profile, false, CallOutcome{}, msg, map[string]any{
+				"live_min_hold_ms":  cfg.LiveMinHold.Milliseconds(),
+				"cancel_timeout_ms": cancelAfter.Milliseconds(),
+			})
+		}
+		probeProfile := profile
+		probeProfile.MaxRetries = 0
 		client := &Client{
 			BaseURL:      cfg.BaseURL,
 			Model:        cfg.Model,
 			APIKey:       cfg.APIKey,
-			Profile:      profile,
+			Profile:      probeProfile,
 			BackoffScale: cfg.BackoffScale,
 		}
-		cancelAfter := 250 * time.Millisecond
-		if cfg.Timeout < cancelAfter {
-			cancelAfter = cfg.Timeout
-		}
+		callStarted := time.Now()
 		cancelCtx, cancel := context.WithTimeout(ctx, cancelAfter)
 		defer cancel()
 		out := client.Send(cancelCtx, "Reply with OK.", true)
-		ok := (errors.Is(out.Err, context.DeadlineExceeded) || errors.Is(out.Err, context.Canceled)) &&
-			out.HTTPStatus != 200 &&
+		elapsed := time.Since(callStarted)
+		outerOK := ctx.Err() == nil || errors.Is(ctx.Err(), context.DeadlineExceeded)
+		ok := outerOK &&
+			errors.Is(out.Err, context.DeadlineExceeded) &&
+			elapsed >= cancelAfter &&
+			len(out.AttemptStatuses) == 0 &&
+			out.HTTPStatus == 0 &&
+			out.PreHeaderDrops == 0 &&
+			out.Attempts == 1 &&
 			!out.StreamComplete
-		msg := "live request canceled before response completion; corroborate 0 leaked generations via TensorFold /metrics"
+		msg := fmt.Sprintf("no HTTP response received before client cancel (waited %dms >= %dms); corroborate 0 leaked generations via TensorFold /metrics",
+			elapsed.Milliseconds(), cancelAfter.Milliseconds())
 		if !ok {
-			msg = fmt.Sprintf("expected pre-completion cancel during active hold (immediate 200 fails): status=%d complete=%t err=%v",
-				out.HTTPStatus, out.StreamComplete, out.Err)
+			msg = fmt.Sprintf("expected no HTTP response before client cancel after %dms (any 200/429/503 response fails): status=%d statuses=%v attempts=%d pre_header_drops=%d elapsed=%dms complete=%t err=%v",
+				cancelAfter.Milliseconds(), out.HTTPStatus, out.AttemptStatuses, out.Attempts, out.PreHeaderDrops, elapsed.Milliseconds(), out.StreamComplete, out.Err)
 		}
-		return buildLiveResult(name, profile, ok, out, msg, map[string]any{
+		return buildLiveResult(name, probeProfile, ok, out, msg, map[string]any{
+			"live_min_hold_ms":  cfg.LiveMinHold.Milliseconds(),
 			"cancel_timeout_ms": cancelAfter.Milliseconds(),
+			"attempt_statuses":  out.AttemptStatuses,
 		})
 
 	case ScenarioPreHeaderDrop, ScenarioMidSSECut, ScenarioInFlightDrainBarrier:
