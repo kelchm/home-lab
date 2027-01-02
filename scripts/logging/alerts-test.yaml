@@ -590,14 +590,14 @@ tests:
               severity: warning
             exp_annotations:
               summary: spark-memguard metrics are missing on k8s-prod-spark-1
-              description: No healthy spark-memguard scrape target has answered on k8s-prod-spark-1 for five minutes. With Talos OOMConfig disabled on DGX Sparks, spark-memguard is the sole userspace unified-memory guard protecting primary inference. Check the kube-system/spark-memguard DaemonSet pod, /healthz, and vmagent scraping.
+              description: No healthy spark-memguard scrape target has answered on k8s-prod-spark-1 for five minutes. With Talos OOMConfig disabled on DGX Sparks, check the kube-system/spark-memguard DaemonSet pod, /healthz, and vmagent scraping so unified-memory monitoring and shedding stay available.
           - exp_labels:
               cluster: k8s-prod
               instance: k8s-prod-spark-2
               severity: warning
             exp_annotations:
               summary: spark-memguard metrics are missing on k8s-prod-spark-2
-              description: No healthy spark-memguard scrape target has answered on k8s-prod-spark-2 for five minutes. With Talos OOMConfig disabled on DGX Sparks, spark-memguard is the sole userspace unified-memory guard protecting primary inference. Check the kube-system/spark-memguard DaemonSet pod, /healthz, and vmagent scraping.
+              description: No healthy spark-memguard scrape target has answered on k8s-prod-spark-2 for five minutes. With Talos OOMConfig disabled on DGX Sparks, check the kube-system/spark-memguard DaemonSet pod, /healthz, and vmagent scraping so unified-memory monitoring and shedding stay available.
       - eval_time: 8m
         alertname: SparkMemGuardMetricsMissing
         exp_alerts:
@@ -607,7 +607,7 @@ tests:
               severity: warning
             exp_annotations:
               summary: spark-memguard metrics are missing on k8s-prod-spark-2
-              description: No healthy spark-memguard scrape target has answered on k8s-prod-spark-2 for five minutes. With Talos OOMConfig disabled on DGX Sparks, spark-memguard is the sole userspace unified-memory guard protecting primary inference. Check the kube-system/spark-memguard DaemonSet pod, /healthz, and vmagent scraping.
+              description: No healthy spark-memguard scrape target has answered on k8s-prod-spark-2 for five minutes. With Talos OOMConfig disabled on DGX Sparks, check the kube-system/spark-memguard DaemonSet pod, /healthz, and vmagent scraping so unified-memory monitoring and shedding stay available.
 
   - name: SparkMemGuardStaleTick fires after 2m when the guard loop freezes and resolves on recovery
     interval: 1m
@@ -658,10 +658,12 @@ tests:
               severity: warning
             exp_annotations:
               summary: spark-memguard pod cache is unsynced on k8s-prod-spark-1
-              description: spark-memguard on k8s-prod-spark-1 has reported spark_memguard_pod_cache_synced=0 for five minutes. Without a synced local Pod cache, spark-memguard cannot classify PriorityClasses or enforce unified-memory shedding. Inspect pod logs, kube-apiserver connectivity, and spark-memguard RBAC.
+              description: spark-memguard on k8s-prod-spark-1 has reported spark_memguard_pod_cache_synced=0 for five minutes after startup. Without initial Pod cache sync, spark-memguard cannot classify PriorityClasses or enforce unified-memory shedding. Inspect pod logs, kube-apiserver connectivity, and spark-memguard RBAC.
 
   - name: SparkMemGuardShedTriggered fires warning for enforce and info for dry_run then clears after 15m
     interval: 1m
+    # promtool requires a leading 0 sample to observe counter creation; live
+    # VictoriaMetrics increase() also fires on absent -> 1 transitions.
     input_series:
       - series: spark_memguard_shed_total{cluster="k8s-prod",job="spark-memguard",instance="k8s-prod-spark-1",mode="enforce",tier="hard",priority_class="compute-batch"}
         values: 0 1+0x25
