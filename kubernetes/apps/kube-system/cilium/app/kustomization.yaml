@@ -5,6 +5,7 @@ resources:
   - ./helmrelease.yaml
   - ./ocirepository.yaml
   - ./node-config.yaml
+  - ./spark-vlan25-policy.yaml
   - ./alerts.yaml
 
 # Drops are the only Hubble metric exported, so the chart's Hubble dashboards

@@ -1,11 +1,14 @@
 ---
 # Override Cilium's device list and BPF map sizing for arm64 GPU worker nodes
 # (DGX Sparks) without changing the global HelmRelease or rolling x86 agents.
-# enP7s7 is the unaddressed MTU-9000 physical trunk; enP7s7.30 is the tagged
-# VLAN 30 (MTU 1500) management interface. Keeping Cilium scoped to enP7s7.30
-# preserves 1500-byte pod/node MTU while excluding VLAN 25 storage (enP7s7.25),
-# future VLAN 242 SDR (enP7s7.242), and the ConnectX-7 RoCE fabric interfaces
-# (enp1s0f0np0, enP2p1s0f0np0) from Cilium attachment.
+# enP7s7 is the unaddressed MTU-9000 physical trunk; enP7s7.30 (VLAN 30
+# management) and enP7s7.25 (VLAN 25 storage) are both MTU 1500 tagged
+# sub-interfaces. Attaching Cilium to enP7s7.25 enables local eBPF SNAT for
+# Spark pods reaching Athena S3 (10.32.25.5:9000) without hostNetwork: true,
+# paired with the fail-closed spark-vlan25-* CiliumClusterwideNetworkPolicies.
+# Both attached devices share MTU 1500, preserving 1500-byte pod/node MTU while
+# keeping the enP7s7 trunk, future VLAN 242 SDR (enP7s7.242), and the ConnectX-7
+# RoCE fabric interfaces (enp1s0f0np0, enP2p1s0f0np0) excluded from Cilium.
 # Any ratio in (0.0, 1.0] clamps to Cilium's built-in 128Ki/64Ki table floors
 # (~63 MiB total vs ~556 MiB preallocated at the 0.0025 default on 128 GiB).
 apiVersion: cilium.io/v2
@@ -17,5 +20,5 @@ spec:
     matchLabels:
       kubernetes.io/arch: arm64
   defaults:
-    devices: "enP7s7.30"
+    devices: "enP7s7.30,enP7s7.25"
     bpf-map-dynamic-size-ratio: "0.0001"
