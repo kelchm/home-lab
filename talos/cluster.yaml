@@ -3,7 +3,7 @@ clusterName: kubernetes
 endpoint: https://10.32.30.8:6443
 # Talos Image Factory schematic matching talos/schematic.yaml.
 # The tag comes from talosVersion in talos/talenv.yaml.
-defaultInstallImage: factory.talos.dev/installer/7c9e329e408b058e4bdb5e18e4af75eed95d5b53944d6024fa59f8fa235e1741:${talosVersion}
+defaultInstallImage: factory.talos.dev/installer/660ac73543566c3325ccc61b1fb14f9f3d904cada441f562fb466c7c2c891cf6:${talosVersion}
 additionalSANs:
   - "127.0.0.1"
   - "10.32.30.8"
