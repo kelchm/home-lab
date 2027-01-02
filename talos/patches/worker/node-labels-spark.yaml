@@ -1,0 +1,15 @@
+# Additive orthogonal capability labels for the DGX Spark GPU compute pool.
+# Strategic-merges onto KubeNodeConfig while preserving nvidia.com/gpu.present
+# from worker/machine-kubelet-gpu.yaml and nodeIP.validSubnets from global.
+apiVersion: v1alpha1
+kind: KubeNodeConfig
+labels:
+  lab.kelch.io/pool: compute
+  lab.kelch.io/hardware-profile: dgx-spark-gb10
+  lab.kelch.io/page-size: 64k
+  lab.kelch.io/memory-model: unified
+  lab.kelch.io/gpu: nvidia
+  lab.kelch.io/gpu-class: gb10
+  lab.kelch.io/fabric: roce-200g-p2p
+  lab.kelch.io/fabric-domain: spark-p2p-a
+  lab.kelch.io/storage-local-nvme: "true"

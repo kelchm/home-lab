@@ -1,6 +1,12 @@
-# Dedicated XFS user volume for staged Hugging Face model weights and
-# TensorFold persistent caches. Talos auto-mounts at /var/mnt/spark-data
-# (partition label u-spark-data) and preserves it across OS upgrades.
+# Dedicated XFS user volume for staged Hugging Face model weights,
+# TensorFold persistent caches, and local NVMe volumes. Talos auto-mounts
+# at /var/mnt/spark-data (partition label u-spark-data) and preserves it
+# across OS upgrades.
+#
+# projectQuotaSupport enables XFS prjquota non-destructively on mount
+# during a planned Spark reboot (no data wipe of /var/mnt/spark-data),
+# enabling hard per-PVC EDQUOT quotas for scylladb/local-csi-driver
+# Generic Ephemeral Volumes.
 apiVersion: v1alpha1
 kind: UserVolumeConfig
 name: spark-data
@@ -11,3 +17,4 @@ provisioning:
   grow: true
 filesystem:
   type: xfs
+  projectQuotaSupport: true

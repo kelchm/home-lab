@@ -22,6 +22,7 @@ patches:
 controlPlane:
   patches:
     - patches/controller/cluster.yaml
+    - patches/controller/node-labels-core.yaml
     - patches/controller/terminated-pod-gc.yaml
     - patches/controller/volume-ephemeral.yaml
     - patches/controller/user-volume-longhorn.yaml
@@ -34,6 +35,7 @@ worker:
     - patches/worker/machine-memory-thp.yaml
     - patches/worker/machine-sysctls-build.yaml
     - patches/worker/machine-sysctls-fabric.yaml
+    - patches/worker/node-labels-spark.yaml
     - patches/worker/oom-config.yaml
     - patches/worker/volume-ephemeral.yaml
     - patches/worker/user-volume-spark-data.yaml
