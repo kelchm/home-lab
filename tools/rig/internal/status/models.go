@@ -16,55 +16,152 @@ import (
 // ReservationSummary is the normalized view of a ComputeReservation used by
 // `rig reserve list`, `rig models`, and `rig status`.
 type ReservationSummary struct {
-	Name         string   `json:"name"`
-	Namespace    string   `json:"namespace"`
-	Mode         string   `json:"mode"`
-	Targets      []string `json:"targets"`
-	Phase        string   `json:"phase"`
-	Active       bool     `json:"active"`
-	Holder       string   `json:"holder,omitempty"`
-	TTL          string   `json:"ttl,omitempty"`
-	DrainTimeout string   `json:"drainTimeout,omitempty"`
-	Reason       string   `json:"reason,omitempty"`
-	Message      string   `json:"message,omitempty"`
-	Age          string   `json:"age,omitempty"`
-	ExpiresIn    string   `json:"expiresIn,omitempty"`
+	Name            string   `json:"name"`
+	Namespace       string   `json:"namespace"`
+	Mode            string   `json:"mode"`
+	Targets         []string `json:"targets"`
+	Phase           string   `json:"phase"`
+	Active          bool     `json:"active"`
+	Pending         bool     `json:"pending,omitempty"`
+	Holder          string   `json:"holder,omitempty"`
+	TTL             string   `json:"ttl,omitempty"`
+	DrainTimeout    string   `json:"drainTimeout,omitempty"`
+	Reason          string   `json:"reason,omitempty"`
+	ConditionReason string   `json:"conditionReason,omitempty"`
+	Message         string   `json:"message,omitempty"`
+	Age             string   `json:"age,omitempty"`
+	ExpiresIn       string   `json:"expiresIn,omitempty"`
 }
 
 // IsReservationLive reports whether a ComputeReservation phase is currently
-// active or in-flight (not yet completed/expired/failed).
+// occupying or transitioning Spark capacity (Draining, VerifyingRelease,
+// Active, or Restoring). Queued Pending reservations are tracked separately so
+// they never inflate active occupancy counts or obscure an occupying lease.
 func IsReservationLive(phase string) bool {
 	switch strings.ToLower(strings.TrimSpace(phase)) {
-	case "", "pending", "draining", "active", "restoring":
+	case "draining", "verifyingrelease", "active", "restoring":
 		return true
 	default:
 		return false
 	}
 }
 
+// IsReservationPending reports whether a ComputeReservation is queued waiting
+// for admission (empty phase or Pending).
+func IsReservationPending(phase string) bool {
+	switch strings.ToLower(strings.TrimSpace(phase)) {
+	case "", "pending":
+		return true
+	default:
+		return false
+	}
+}
+
+// CountPendingReservations returns the number of queued Pending reservations.
+func CountPendingReservations(items []ReservationSummary) int {
+	n := 0
+	for _, r := range items {
+		if r.Pending {
+			n++
+		}
+	}
+	return n
+}
+
 func reservationPhaseRank(phase string) int {
 	switch strings.ToLower(strings.TrimSpace(phase)) {
 	case "active":
 		return 0
-	case "draining":
+	case "verifyingrelease":
 		return 1
-	case "pending", "":
+	case "draining":
 		return 2
 	case "restoring":
 		return 3
-	case "completed", "restored":
+	case "pending", "":
 		return 4
-	case "expired":
+	case "completed", "restored":
 		return 5
-	case "failed":
+	case "expired":
 		return 6
-	default:
+	case "failed":
 		return 7
+	default:
+		return 8
 	}
 }
 
+func summarizeReservationCondition(r k8s.ComputeReservation) (string, string) {
+	msg := strings.TrimSpace(r.Status.Message)
+	condReason := ""
+	condMsg := ""
+
+	var prefer []string
+	switch strings.ToLower(strings.TrimSpace(r.Status.Phase)) {
+	case "restoring", "completed", "restored", "expired":
+		prefer = []string{"Restored", "Ready"}
+	case "verifyingrelease":
+		prefer = []string{"Released", "Ready"}
+	case "draining":
+		prefer = []string{"Drained", "Ready"}
+	default:
+		prefer = []string{"Ready"}
+	}
+
+	for _, wantType := range prefer {
+		for i := len(r.Status.Conditions) - 1; i >= 0; i-- {
+			c := r.Status.Conditions[i]
+			if !strings.EqualFold(c.Type, wantType) {
+				continue
+			}
+			if cr := strings.TrimSpace(c.Reason); cr != "" {
+				condReason = cr
+				condMsg = strings.TrimSpace(c.Message)
+				break
+			}
+			if condMsg == "" {
+				condMsg = strings.TrimSpace(c.Message)
+			}
+		}
+		if condReason != "" {
+			break
+		}
+	}
+
+	if condReason == "" {
+		bestIdx := -1
+		for i, c := range r.Status.Conditions {
+			if strings.TrimSpace(c.Reason) == "" && strings.TrimSpace(c.Message) == "" {
+				continue
+			}
+			if bestIdx < 0 {
+				bestIdx = i
+				continue
+			}
+			bestTime := r.Status.Conditions[bestIdx].LastTransitionTime
+			if !c.LastTransitionTime.IsZero() && (bestTime.IsZero() || !c.LastTransitionTime.Before(bestTime)) {
+				bestIdx = i
+			} else if c.LastTransitionTime.IsZero() && bestTime.IsZero() {
+				bestIdx = i
+			}
+		}
+		if bestIdx >= 0 {
+			condReason = strings.TrimSpace(r.Status.Conditions[bestIdx].Reason)
+			if condMsg == "" {
+				condMsg = strings.TrimSpace(r.Status.Conditions[bestIdx].Message)
+			}
+		}
+	}
+
+	if msg == "" {
+		msg = condMsg
+	}
+	return condReason, msg
+}
+
 // SummarizeReservations normalizes and sorts ComputeReservations, returning
-// the summary slice and count of live/active reservations.
+// the summary slice and count of live occupying reservations
+// (Draining | VerifyingRelease | Active | Restoring).
 func SummarizeReservations(items []k8s.ComputeReservation, now time.Time) ([]ReservationSummary, int) {
 	out := make([]ReservationSummary, 0, len(items))
 	activeCount := 0
@@ -74,6 +171,7 @@ func SummarizeReservations(items []k8s.ComputeReservation, now time.Time) ([]Res
 			phase = "Pending"
 		}
 		live := IsReservationLive(phase)
+		pending := IsReservationPending(phase)
 		if live {
 			activeCount++
 		}
@@ -93,30 +191,24 @@ func SummarizeReservations(items []k8s.ComputeReservation, now time.Time) ([]Res
 			}
 		}
 
-		msg := strings.TrimSpace(r.Status.Message)
-		if msg == "" {
-			for i := len(r.Status.Conditions) - 1; i >= 0; i-- {
-				if m := strings.TrimSpace(r.Status.Conditions[i].Message); m != "" {
-					msg = m
-					break
-				}
-			}
-		}
+		condReason, msg := summarizeReservationCondition(r)
 
 		out = append(out, ReservationSummary{
-			Name:         r.Metadata.Name,
-			Namespace:    r.Metadata.Namespace,
-			Mode:         r.Spec.Mode,
-			Targets:      targets,
-			Phase:        phase,
-			Active:       live,
-			Holder:       r.Spec.Holder,
-			TTL:          r.Spec.TTL,
-			DrainTimeout: r.Spec.DrainTimeout,
-			Reason:       r.Spec.Reason,
-			Message:      msg,
-			Age:          formatAge(r.Metadata.CreationTimestamp, now),
-			ExpiresIn:    expiresIn,
+			Name:            r.Metadata.Name,
+			Namespace:       r.Metadata.Namespace,
+			Mode:            r.Spec.Mode,
+			Targets:         targets,
+			Phase:           phase,
+			Active:          live,
+			Pending:         pending,
+			Holder:          r.Spec.Holder,
+			TTL:             r.Spec.TTL,
+			DrainTimeout:    r.Spec.DrainTimeout,
+			Reason:          r.Spec.Reason,
+			ConditionReason: condReason,
+			Message:         msg,
+			Age:             formatAge(r.Metadata.CreationTimestamp, now),
+			ExpiresIn:       expiresIn,
 		})
 	}
 
@@ -170,6 +262,7 @@ type ModelsReport struct {
 	ReservationsInstalled bool                 `json:"reservationsInstalled"`
 	Models                []ModelSummary       `json:"models"`
 	ActiveReservations    []ReservationSummary `json:"activeReservations"`
+	PendingReservations   []ReservationSummary `json:"pendingReservations,omitempty"`
 }
 
 // ModelSummary captures one inference model workload and its live serving state.
@@ -218,9 +311,19 @@ func BuildModels(snap k8s.ModelsSnapshot, now time.Time) ModelsReport {
 
 	allRes, _ := SummarizeReservations(snap.Reservations, now)
 	activeRes := make([]ReservationSummary, 0, len(allRes))
+	pendingRes := make([]ReservationSummary, 0)
 	for _, r := range allRes {
 		if r.Active {
 			activeRes = append(activeRes, r)
+		} else if r.Pending {
+			pendingRes = append(pendingRes, r)
+		}
+	}
+
+	configMaps := make(map[string]map[string]string, len(snap.InferenceConfigMaps))
+	for _, cm := range snap.InferenceConfigMaps {
+		if name := strings.TrimSpace(cm.Metadata.Name); name != "" {
+			configMaps[name] = cm.Data
 		}
 	}
 
@@ -229,22 +332,32 @@ func BuildModels(snap k8s.ModelsSnapshot, now time.Time) ModelsReport {
 
 	for _, lws := range snap.LeaderWorkerSets {
 		matched := matchLWSPods(lws, snap.InferencePods, claimed)
-		m := summarizeLWSModel(infNS, lws, matched, activeRes)
+		m := summarizeLWSModel(infNS, lws, matched, activeRes, configMaps)
 		models = append(models, m)
 	}
 
 	for _, dep := range snap.Deployments {
+		// Always claim pods owned by this Deployment before filtering so
+		// infrastructure Deployment pods (e.g. agentgateway) are not re-emitted
+		// as standalone model pods below.
 		matched := matchDeploymentPods(dep, snap.InferencePods, claimed)
-		m := summarizeDeploymentModel(infNS, dep, matched, activeRes)
+		if !isModelDeployment(dep, matched) {
+			continue
+		}
+		m := summarizeDeploymentModel(infNS, dep, matched, activeRes, configMaps)
 		models = append(models, m)
 	}
 
-	// Surface any unmatched inference Pods so standalone models remain visible.
+	// Surface any unmatched inference engine Pods so standalone models remain visible,
+	// excluding non-model infrastructure pods (such as agentgateway).
 	for i, p := range snap.InferencePods {
 		if claimed[i] {
 			continue
 		}
-		models = append(models, summarizeStandaloneModelPod(infNS, p, activeRes))
+		if !isModelPod(p) {
+			continue
+		}
+		models = append(models, summarizeStandaloneModelPod(infNS, p, activeRes, configMaps))
 	}
 
 	sort.Slice(models, func(i, j int) bool {
@@ -264,6 +377,7 @@ func BuildModels(snap k8s.ModelsSnapshot, now time.Time) ModelsReport {
 		ReservationsInstalled: snap.ReservationsInstalled,
 		Models:                models,
 		ActiveReservations:    activeRes,
+		PendingReservations:   pendingRes,
 	}
 }
 
@@ -377,7 +491,101 @@ func deploymentModelName(dep k8s.Deployment) string {
 	return dep.Metadata.Name
 }
 
-func summarizeLWSModel(defaultNS string, lws k8s.LeaderWorkerSet, pods []k8s.Pod, activeRes []ReservationSummary) ModelSummary {
+func hasModelLabels(labels map[string]string) bool {
+	if len(labels) == 0 {
+		return false
+	}
+	for _, key := range []string{"inference.model", "inference.runtime", "inference.recipe"} {
+		if strings.TrimSpace(labels[key]) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasGPUResourceOrRuntime(ps k8s.PodSpec) bool {
+	if strings.EqualFold(strings.TrimSpace(ps.RuntimeClassName), "nvidia") {
+		return true
+	}
+	for _, c := range ps.Containers {
+		for _, resMap := range []map[string]string{c.Resources.Requests, c.Resources.Limits} {
+			if q := strings.TrimSpace(resMap["nvidia.com/gpu"]); q != "" && q != "0" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasInferencePriorityClass(ps k8s.PodSpec) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(ps.PriorityClassName)), "inference-")
+}
+
+func isNonModelInfraName(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if n == "" {
+		return false
+	}
+	for _, tok := range []string{"agentgateway", "gateway", "envoy", "proxy", "ingress", "exporter", "metrics", "controller"} {
+		if strings.Contains(n, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasKnownModelName(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if n == "" {
+		return false
+	}
+	for _, tok := range []string{"glm", "glimmer", "tensorfold", "vllm", "llamacpp", "llama-cpp", "sglang", "ollama"} {
+		if strings.Contains(n, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func isModelDeployment(dep k8s.Deployment, pods []k8s.Pod) bool {
+	if hasModelLabels(dep.Metadata.Labels) || hasModelLabels(dep.Spec.Template.Metadata.Labels) {
+		return true
+	}
+	if hasGPUResourceOrRuntime(dep.Spec.Template.Spec) || hasInferencePriorityClass(dep.Spec.Template.Spec) {
+		return true
+	}
+	for _, p := range pods {
+		if hasModelLabels(p.Metadata.Labels) || hasGPUResourceOrRuntime(p.Spec) || hasInferencePriorityClass(p.Spec) {
+			return true
+		}
+	}
+	if isNonModelInfraName(dep.Metadata.Name) ||
+		isNonModelInfraName(dep.Metadata.Labels["app.kubernetes.io/name"]) ||
+		isNonModelInfraName(dep.Spec.Template.Metadata.Labels["app.kubernetes.io/name"]) {
+		return false
+	}
+	if hasKnownModelName(dep.Metadata.Name) ||
+		hasKnownModelName(dep.Metadata.Labels["app.kubernetes.io/name"]) ||
+		hasKnownModelName(dep.Spec.Template.Metadata.Labels["app.kubernetes.io/name"]) {
+		return true
+	}
+	return false
+}
+
+func isModelPod(p k8s.Pod) bool {
+	if hasModelLabels(p.Metadata.Labels) || hasGPUResourceOrRuntime(p.Spec) || hasInferencePriorityClass(p.Spec) {
+		return true
+	}
+	if isNonModelInfraName(p.Metadata.Name) || isNonModelInfraName(p.Metadata.Labels["app.kubernetes.io/name"]) {
+		return false
+	}
+	if hasKnownModelName(p.Metadata.Name) || hasKnownModelName(p.Metadata.Labels["app.kubernetes.io/name"]) {
+		return true
+	}
+	return false
+}
+
+func summarizeLWSModel(defaultNS string, lws k8s.LeaderWorkerSet, pods []k8s.Pod, activeRes []ReservationSummary, configMaps map[string]map[string]string) ModelSummary {
 	ns := lws.Metadata.Namespace
 	if ns == "" {
 		ns = defaultNS
@@ -402,7 +610,7 @@ func summarizeLWSModel(defaultNS string, lws k8s.LeaderWorkerSet, pods []k8s.Pod
 	}
 	desiredPods := desiredReplicas * groupSize
 
-	podStates, readyPods, hasLivePods, hasTerminating := buildModelPodStates(pods)
+	podStates, readyPods, hasLivePods, hasTerminating := buildModelPodStates(pods, configMaps)
 
 	readyReplicas := lws.Status.ReadyReplicas
 	if readyReplicas == 0 && desiredPods > 0 && readyPods >= desiredPods {
@@ -417,7 +625,7 @@ func summarizeLWSModel(defaultNS string, lws k8s.LeaderWorkerSet, pods []k8s.Pod
 
 	nodes := collectTargetNodes(pods, templateSpecs...)
 	priority := extractPriorityClass(pods, templateSpecs...)
-	oomAdj := extractOOMScoreAdj(pods, templateSpecs...)
+	oomAdj := extractOOMScoreAdj(pods, configMaps, templateSpecs...)
 
 	m := ModelSummary{
 		Model:           model,
@@ -439,7 +647,7 @@ func summarizeLWSModel(defaultNS string, lws k8s.LeaderWorkerSet, pods []k8s.Pod
 	return m
 }
 
-func summarizeDeploymentModel(defaultNS string, dep k8s.Deployment, pods []k8s.Pod, activeRes []ReservationSummary) ModelSummary {
+func summarizeDeploymentModel(defaultNS string, dep k8s.Deployment, pods []k8s.Pod, activeRes []ReservationSummary, configMaps map[string]map[string]string) ModelSummary {
 	ns := dep.Metadata.Namespace
 	if ns == "" {
 		ns = defaultNS
@@ -458,11 +666,11 @@ func summarizeDeploymentModel(defaultNS string, dep k8s.Deployment, pods []k8s.P
 	if dep.Spec.Replicas != nil {
 		desiredReplicas = *dep.Spec.Replicas
 	}
-	podStates, readyPods, hasLivePods, hasTerminating := buildModelPodStates(pods)
+	podStates, readyPods, hasLivePods, hasTerminating := buildModelPodStates(pods, configMaps)
 
 	nodes := collectTargetNodes(pods, dep.Spec.Template.Spec)
 	priority := extractPriorityClass(pods, dep.Spec.Template.Spec)
-	oomAdj := extractOOMScoreAdj(pods, dep.Spec.Template.Spec)
+	oomAdj := extractOOMScoreAdj(pods, configMaps, dep.Spec.Template.Spec)
 
 	m := ModelSummary{
 		Model:           model,
@@ -483,7 +691,7 @@ func summarizeDeploymentModel(defaultNS string, dep k8s.Deployment, pods []k8s.P
 	return m
 }
 
-func summarizeStandaloneModelPod(defaultNS string, p k8s.Pod, activeRes []ReservationSummary) ModelSummary {
+func summarizeStandaloneModelPod(defaultNS string, p k8s.Pod, activeRes []ReservationSummary, configMaps map[string]map[string]string) ModelSummary {
 	ns := p.Metadata.Namespace
 	if ns == "" {
 		ns = defaultNS
@@ -496,10 +704,10 @@ func summarizeStandaloneModelPod(defaultNS string, p k8s.Pod, activeRes []Reserv
 		model = p.Metadata.Name
 	}
 
-	podStates, readyPods, hasLivePods, hasTerminating := buildModelPodStates([]k8s.Pod{p})
+	podStates, readyPods, hasLivePods, hasTerminating := buildModelPodStates([]k8s.Pod{p}, configMaps)
 	nodes := collectTargetNodes([]k8s.Pod{p})
 	priority := extractPriorityClass([]k8s.Pod{p})
-	oomAdj := extractOOMScoreAdj([]k8s.Pod{p})
+	oomAdj := extractOOMScoreAdj([]k8s.Pod{p}, configMaps)
 
 	m := ModelSummary{
 		Model:           model,
@@ -520,7 +728,7 @@ func summarizeStandaloneModelPod(defaultNS string, p k8s.Pod, activeRes []Reserv
 	return m
 }
 
-func buildModelPodStates(pods []k8s.Pod) ([]ModelPodState, int32, bool, bool) {
+func buildModelPodStates(pods []k8s.Pod, configMaps map[string]map[string]string) ([]ModelPodState, int32, bool, bool) {
 	states := make([]ModelPodState, 0, len(pods))
 	var readyCount int32
 	var hasLive, hasTerminating bool
@@ -542,6 +750,14 @@ func buildModelPodStates(pods []k8s.Pod) ([]ModelPodState, int32, bool, bool) {
 		} else if phase == "Running" && !ready {
 			phase = "Running(NotReady)"
 		}
+		resolvedOOM, fallbackOOM := podOOMScoreAdj(p.Spec, configMaps)
+		oom := resolvedOOM
+		if oom == "" {
+			oom = fallbackOOM
+		}
+		if oom == "" {
+			oom = "unknown"
+		}
 		states = append(states, ModelPodState{
 			Name:          p.Metadata.Name,
 			Node:          p.Spec.NodeName,
@@ -549,7 +765,7 @@ func buildModelPodStates(pods []k8s.Pod) ([]ModelPodState, int32, bool, bool) {
 			Ready:         ready && !terminating,
 			Terminating:   terminating,
 			PriorityClass: p.Spec.PriorityClassName,
-			OOMScoreAdj:   podOOMScoreAdj(p.Spec),
+			OOMScoreAdj:   oom,
 		})
 	}
 	sort.Slice(states, func(i, j int) bool {
@@ -606,40 +822,108 @@ func extractPriorityClass(pods []k8s.Pod, templates ...k8s.PodSpec) string {
 	return ""
 }
 
-func extractOOMScoreAdj(pods []k8s.Pod, templates ...k8s.PodSpec) string {
-	seen := make(map[string]struct{})
-	var vals []string
-	add := func(v string) {
-		v = strings.TrimSpace(v)
-		if v == "" {
-			return
-		}
-		if _, ok := seen[v]; !ok {
-			seen[v] = struct{}{}
-			vals = append(vals, v)
-		}
-	}
-	for _, p := range pods {
-		add(podOOMScoreAdj(p.Spec))
-	}
-	if len(vals) == 0 {
-		for _, tmpl := range templates {
-			add(podOOMScoreAdj(tmpl))
-		}
-	}
-	sort.Strings(vals)
-	return strings.Join(vals, ",")
-}
-
-func podOOMScoreAdj(ps k8s.PodSpec) string {
-	for _, c := range ps.Containers {
-		for _, e := range c.Env {
-			if e.Name == "MEMGUARD_OOM_SCORE_ADJ" && strings.TrimSpace(e.Value) != "" {
-				return strings.TrimSpace(e.Value)
+func extractOOMScoreAdj(pods []k8s.Pod, configMaps map[string]map[string]string, templates ...k8s.PodSpec) string {
+	addUnique := func(seen map[string]struct{}, dst *[]string, v string) {
+		for _, part := range strings.Split(v, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			if _, ok := seen[part]; !ok {
+				seen[part] = struct{}{}
+				*dst = append(*dst, part)
 			}
 		}
 	}
-	return ""
+
+	resolvedSeen := make(map[string]struct{})
+	var resolved []string
+	fallbackSeen := make(map[string]struct{})
+	var fallbacks []string
+
+	for _, p := range pods {
+		r, fb := podOOMScoreAdj(p.Spec, configMaps)
+		addUnique(resolvedSeen, &resolved, r)
+		addUnique(fallbackSeen, &fallbacks, fb)
+	}
+	if len(resolved) == 0 {
+		for _, tmpl := range templates {
+			r, fb := podOOMScoreAdj(tmpl, configMaps)
+			addUnique(resolvedSeen, &resolved, r)
+			addUnique(fallbackSeen, &fallbacks, fb)
+		}
+	}
+	if len(resolved) > 0 {
+		sort.Strings(resolved)
+		return strings.Join(resolved, ",")
+	}
+	if len(fallbacks) > 0 {
+		sort.Strings(fallbacks)
+		return strings.Join(fallbacks, ",")
+	}
+	return "unknown"
+}
+
+func podOOMScoreAdj(ps k8s.PodSpec, configMaps map[string]map[string]string) (string, string) {
+	var fallbacks []string
+	seenFB := make(map[string]struct{})
+	addFB := func(fb string) {
+		if fb == "" {
+			return
+		}
+		if _, ok := seenFB[fb]; !ok {
+			seenFB[fb] = struct{}{}
+			fallbacks = append(fallbacks, fb)
+		}
+	}
+
+	for _, c := range ps.Containers {
+		for _, e := range c.Env {
+			if e.Name != "MEMGUARD_OOM_SCORE_ADJ" {
+				continue
+			}
+			if v := strings.TrimSpace(e.Value); v != "" {
+				return v, ""
+			}
+			if e.ValueFrom != nil && e.ValueFrom.ConfigMapKeyRef != nil {
+				cmName := strings.TrimSpace(e.ValueFrom.ConfigMapKeyRef.Name)
+				cmKey := strings.TrimSpace(e.ValueFrom.ConfigMapKeyRef.Key)
+				if cmKey == "" {
+					cmKey = "MEMGUARD_OOM_SCORE_ADJ"
+				}
+				if cmName != "" {
+					if data, ok := configMaps[cmName]; ok {
+						if v := strings.TrimSpace(data[cmKey]); v != "" {
+							return v, ""
+						}
+					}
+					addFB("configMap:" + cmName)
+				}
+			}
+		}
+		for _, ef := range c.EnvFrom {
+			if ef.ConfigMapRef == nil {
+				continue
+			}
+			cmName := strings.TrimSpace(ef.ConfigMapRef.Name)
+			if cmName == "" {
+				continue
+			}
+			if data, ok := configMaps[cmName]; ok {
+				key := "MEMGUARD_OOM_SCORE_ADJ"
+				if ef.Prefix == "" || strings.HasPrefix(key, ef.Prefix) {
+					lookup := strings.TrimPrefix(key, ef.Prefix)
+					if v := strings.TrimSpace(data[lookup]); v != "" {
+						return v, ""
+					}
+				}
+			}
+			addFB("envFrom:" + cmName)
+		}
+	}
+
+	sort.Strings(fallbacks)
+	return "", strings.Join(fallbacks, ",")
 }
 
 func attachReservationAndState(m *ModelSummary, activeRes []ReservationSummary, hasLivePods, hasTerminating bool) {
@@ -799,6 +1083,13 @@ func (r ModelsReport) RenderTable(w io.Writer) error {
 			fmt.Fprintln(w, "  (none)")
 		} else {
 			if err := RenderReservationsTable(w, r.ActiveReservations); err != nil {
+				return err
+			}
+		}
+		if len(r.PendingReservations) > 0 {
+			fmt.Fprintln(w)
+			fmt.Fprintf(w, "PENDING RESERVATIONS (namespace: %s)\n", r.ReservationNamespace)
+			if err := RenderReservationsTable(w, r.PendingReservations); err != nil {
 				return err
 			}
 		}

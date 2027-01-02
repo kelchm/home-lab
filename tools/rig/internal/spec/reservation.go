@@ -3,11 +3,16 @@ package spec
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
+
+// reservationDurationPattern matches the exact OpenAPI pattern on
+// ComputeReservation spec.ttl and spec.drainTimeout in compute-controller's CRD.
+var reservationDurationPattern = regexp.MustCompile(`^([0-9]+(\.[0-9]+)?(s|m|h))+$`)
 
 // ComputeReservation API and guardrail constants aligned with
 // compute.home.kelch.io/v1alpha1 CRD CEL rules.
@@ -249,6 +254,9 @@ func resolveReservationTargets(mode string, rawTargets []string) ([]string, erro
 func parseStrictGoDuration(flagName, raw string) (time.Duration, error) {
 	if strings.HasPrefix(raw, "+") || strings.HasPrefix(raw, "-") {
 		return 0, fmt.Errorf("%s %q must be a positive unsigned Go duration (e.g. 2h, 30m, 120s)", flagName, raw)
+	}
+	if !reservationDurationPattern.MatchString(raw) {
+		return 0, fmt.Errorf("invalid %s %q: must be a Go duration using s/m/h units matching CRD pattern ^([0-9]+(\\.[0-9]+)?(s|m|h))+$ (e.g. 2h, 2h30m, 120s, 2m0s)", flagName, raw)
 	}
 	d, err := time.ParseDuration(raw)
 	if err != nil {

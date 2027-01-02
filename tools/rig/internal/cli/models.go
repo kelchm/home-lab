@@ -43,6 +43,7 @@ func (a *App) cmdModels(ctx context.Context, args []string, clientFactory func(s
 		fmt.Fprintf(a.Stderr, "rig models: %v\n", err)
 		return ExitUsageError
 	}
+	a.warnNonDefaultReservationNamespace("rig models", namespace)
 
 	client := clientFactory(kubeconfig, kubeContext)
 	snap, err := client.SnapshotModels(ctx, namespace)

@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -76,7 +77,7 @@ func TestReleaseReservation_ExactArgsAndInjectionGuard(t *testing.T) {
 		t.Fatalf("expected 1 call, got %d", len(mr.runCalls))
 	}
 	got := strings.Join(mr.runCalls[0], " ")
-	want := "delete computereservation --cascade=background -n compute -- res-glm-off-1"
+	want := "delete computereservation --cascade=background --wait=false -n compute -- res-glm-off-1"
 	if got != want {
 		t.Errorf("kubectl args = %q, want %q", got, want)
 	}
@@ -164,10 +165,10 @@ func TestWaitReservation_ForbiddenBeforeWatchExpiredAndMissingCRD(t *testing.T) 
 
 func TestWaitReservation_TerminalFailuresAndRestoredDeleted(t *testing.T) {
 	for _, phase := range []string{"Failed", "Expired", "Completed"} {
-		t.Run("active fails on "+phase, func(t *testing.T) {
+		t.Run("active fails on "+phase+" without masking condition reason", func(t *testing.T) {
 			mr := &mockRunner{
 				streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
-					fmt.Fprintf(stdout, `{"type":"MODIFIED","object":{"metadata":{"name":"res-x","namespace":"compute"},"status":{"phase":%q,"reason":"LeaseEnded","message":"ended"}}}`, phase)
+					fmt.Fprintf(stdout, `{"type":"MODIFIED","object":{"metadata":{"name":"res-x","namespace":"compute"},"status":{"phase":%q,"message":"ended","conditions":[{"type":"Ready","status":"False","observedGeneration":2,"lastTransitionTime":"2027-01-02T06:00:00Z","reason":"LeaseEnded","message":"ended"}]}}}`, phase)
 					fmt.Fprintln(stdout)
 					return nil
 				},
@@ -179,6 +180,9 @@ func TestWaitReservation_TerminalFailuresAndRestoredDeleted(t *testing.T) {
 			}
 			if res.OK || res.ExitCode == 0 || res.Phase != phase {
 				t.Errorf("expected non-OK result for phase %s, got %+v", phase, res)
+			}
+			if res.Reason != "LeaseEnded" || res.Message != "ended" {
+				t.Errorf("expected condition reason LeaseEnded preserved alongside status.message, got reason=%q message=%q", res.Reason, res.Message)
 			}
 		})
 	}
@@ -268,6 +272,229 @@ func TestWaitReservation_TerminalFailuresAndRestoredDeleted(t *testing.T) {
 			t.Errorf("expected timeout result with exitCode=124, got %+v", res)
 		}
 	})
+}
+
+func TestWaitReservation_AllTargetsExpiredAndActiveGuards(t *testing.T) {
+	fixedNow := time.Date(2027, 1, 2, 6, 0, 0, 0, time.UTC)
+
+	for _, target := range []string{WaitReservationForRestored, WaitReservationForCompleted} {
+		t.Run(target+" succeeds on Expired with Restored=True", func(t *testing.T) {
+			mr := &mockRunner{
+				streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+					fmt.Fprintln(stdout, `{"type":"MODIFIED","object":{"metadata":{"name":"res-exp-ok","namespace":"compute"},"spec":{"mode":"glm-off","targets":["spark-1","spark-2"]},"status":{"phase":"Restoring"}}}`)
+					fmt.Fprintln(stdout, `{"type":"MODIFIED","object":{"metadata":{"name":"res-exp-ok","namespace":"compute"},"spec":{"mode":"glm-off","targets":["spark-1","spark-2"]},"status":{"phase":"Expired","restoredAt":"2027-01-02T06:00:00Z","message":"inference restored and verified via real-token smoke test","conditions":[{"type":"Restored","status":"True","observedGeneration":1,"lastTransitionTime":"2027-01-02T06:00:00Z","reason":"Restored","message":"inference restored"},{"type":"Ready","status":"False","observedGeneration":1,"lastTransitionTime":"2027-01-02T06:00:00Z","reason":"Expired","message":"lease expired"}]}}}`)
+					return nil
+				},
+			}
+			c := NewClient(mr)
+			c.Now = func() time.Time { return fixedNow }
+			res, err := c.WaitReservation(context.Background(), "compute", "res-exp-ok", target, 5*time.Second)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !res.OK || res.ExitCode != 0 || res.Phase != "Expired" || res.Reason != "Restored" {
+				t.Errorf("expected OK Expired+Restored=True for target=%s, got %+v", target, res)
+			}
+		})
+
+		t.Run(target+" fails on Expired with Restored=False", func(t *testing.T) {
+			mr := &mockRunner{
+				streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+					fmt.Fprintln(stdout, `{"type":"MODIFIED","object":{"metadata":{"name":"res-exp-fail","namespace":"compute"},"status":{"phase":"Expired","message":"smoke test failed","conditions":[{"type":"Restored","status":"False","observedGeneration":1,"lastTransitionTime":"2027-01-02T06:00:00Z","reason":"SmokeTestFailed","message":"smoke test failed"}]}}}`)
+					return nil
+				},
+			}
+			c := NewClient(mr)
+			res, err := c.WaitReservation(context.Background(), "compute", "res-exp-fail", target, 5*time.Second)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if res.OK || res.ExitCode != 1 || res.Phase != "Expired" || res.Reason != "SmokeTestFailed" {
+				t.Errorf("expected failure for Expired+Restored=False (target=%s), got %+v", target, res)
+			}
+		})
+
+		t.Run(target+" fails on Expired without Restored condition (ExpiredWhilePending)", func(t *testing.T) {
+			mr := &mockRunner{
+				streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+					fmt.Fprintln(stdout, `{"type":"MODIFIED","object":{"metadata":{"name":"res-exp-pend","namespace":"compute"},"status":{"phase":"Expired","message":"reservation TTL expired before admission","conditions":[{"type":"Ready","status":"False","observedGeneration":1,"lastTransitionTime":"2027-01-02T06:00:00Z","reason":"ExpiredWhilePending","message":"reservation TTL expired before admission"}]}}}`)
+					return nil
+				},
+			}
+			c := NewClient(mr)
+			res, err := c.WaitReservation(context.Background(), "compute", "res-exp-pend", target, 5*time.Second)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if res.OK || res.ExitCode != 1 || res.Phase != "Expired" || res.Reason != "ExpiredWhilePending" {
+				t.Errorf("expected failure for ExpiredWhilePending (target=%s), got %+v", target, res)
+			}
+		})
+
+		t.Run(target+" fails on Completed with Restored=False", func(t *testing.T) {
+			mr := &mockRunner{
+				streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+					fmt.Fprintln(stdout, `{"type":"MODIFIED","object":{"metadata":{"name":"res-comp-bad","namespace":"compute"},"status":{"phase":"Completed","conditions":[{"type":"Restored","status":"False","reason":"SmokeTestFailed","message":"failed"}]}}}`)
+					return nil
+				},
+			}
+			c := NewClient(mr)
+			res, err := c.WaitReservation(context.Background(), "compute", "res-comp-bad", target, 5*time.Second)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if res.OK || res.ExitCode != 1 {
+				t.Errorf("expected failure for Completed+Restored=False (target=%s), got %+v", target, res)
+			}
+		})
+	}
+
+	t.Run("active rejects Active reservation with deletionTimestamp", func(t *testing.T) {
+		mr := &mockRunner{
+			streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+				fmt.Fprintln(stdout, `{"type":"ADDED","object":{"metadata":{"name":"res-del-ts","namespace":"compute","deletionTimestamp":"2027-01-02T05:59:55Z"},"spec":{"mode":"glimmer-off","targets":["spark-2"]},"status":{"phase":"Active","expiresAt":"2027-01-02T08:00:00Z","conditions":[{"type":"Ready","status":"True","reason":"ReservationActive","message":"active"}]}}}`)
+				return nil
+			},
+		}
+		c := NewClient(mr)
+		c.Now = func() time.Time { return fixedNow }
+		res, err := c.WaitReservation(context.Background(), "compute", "res-del-ts", WaitReservationForActive, 5*time.Second)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.OK || res.ExitCode != 1 || res.Reason != "Deleting" {
+			t.Errorf("expected Active+deletionTimestamp to fail with Reason=Deleting, got %+v", res)
+		}
+	})
+
+	t.Run("active rejects Active reservation with spec.canceled=true", func(t *testing.T) {
+		mr := &mockRunner{
+			streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+				fmt.Fprintln(stdout, `{"type":"ADDED","object":{"metadata":{"name":"res-canceled","namespace":"compute"},"spec":{"mode":"glimmer-off","targets":["spark-2"],"canceled":true},"status":{"phase":"Active","expiresAt":"2027-01-02T08:00:00Z"}}}`)
+				return nil
+			},
+		}
+		c := NewClient(mr)
+		c.Now = func() time.Time { return fixedNow }
+		res, err := c.WaitReservation(context.Background(), "compute", "res-canceled", WaitReservationForActive, 5*time.Second)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.OK || res.ExitCode != 1 || res.Reason != "Canceled" {
+			t.Errorf("expected Active+canceled to fail with Reason=Canceled, got %+v", res)
+		}
+	})
+
+	t.Run("active rejects Active reservation with expiresAt <= now", func(t *testing.T) {
+		for _, exp := range []string{"2027-01-02T05:59:59Z", "2027-01-02T06:00:00Z"} {
+			mr := &mockRunner{
+				streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+					fmt.Fprintf(stdout, `{"type":"ADDED","object":{"metadata":{"name":"res-exp","namespace":"compute"},"spec":{"mode":"quiet","targets":["spark-1"]},"status":{"phase":"Active","expiresAt":%q}}}`, exp)
+					fmt.Fprintln(stdout)
+					return nil
+				},
+			}
+			c := NewClient(mr)
+			c.Now = func() time.Time { return fixedNow }
+			res, err := c.WaitReservation(context.Background(), "compute", "res-exp", WaitReservationForActive, 5*time.Second)
+			if err != nil {
+				t.Fatalf("expiresAt=%s unexpected error: %v", exp, err)
+			}
+			if res.OK || res.ExitCode != 1 || res.Reason != "Expired" {
+				t.Errorf("expiresAt=%s expected Active+expired to fail with Reason=Expired, got %+v", exp, res)
+			}
+		}
+	})
+
+	t.Run("active succeeds across VerifyingRelease when Active is unexpired and live", func(t *testing.T) {
+		mr := &mockRunner{
+			streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+				fmt.Fprintln(stdout, `{"type":"MODIFIED","object":{"metadata":{"name":"res-ok","namespace":"compute"},"spec":{"mode":"glm-off","targets":["spark-1","spark-2"]},"status":{"phase":"VerifyingRelease","releasedBytes":0}}}`)
+				fmt.Fprintln(stdout, `{"type":"MODIFIED","object":{"metadata":{"name":"res-ok","namespace":"compute"},"spec":{"mode":"glm-off","targets":["spark-1","spark-2"]},"status":{"phase":"Active","activeSince":"2027-01-02T05:59:50Z","expiresAt":"2027-01-02T08:00:00Z","releasedBytes":103079215104,"conditions":[{"type":"Ready","status":"True","observedGeneration":1,"lastTransitionTime":"2027-01-02T05:59:50Z","reason":"ReservationActive","message":"reservation active"}]}}}`)
+				return nil
+			},
+		}
+		c := NewClient(mr)
+		c.Now = func() time.Time { return fixedNow }
+		res, err := c.WaitReservation(context.Background(), "compute", "res-ok", WaitReservationForActive, 5*time.Second)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !res.OK || res.ExitCode != 0 || res.Phase != "Active" || res.Reason != "ReservationActive" {
+			t.Errorf("expected Active success with Reason=ReservationActive, got %+v", res)
+		}
+	})
+
+	t.Run("deleted waits past Completed and Expired until DELETED event", func(t *testing.T) {
+		mr := &mockRunner{
+			streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+				fmt.Fprintln(stdout, `{"type":"MODIFIED","object":{"metadata":{"name":"res-wait-del","namespace":"compute"},"status":{"phase":"Completed"}}}`)
+				fmt.Fprintln(stdout, `{"type":"MODIFIED","object":{"metadata":{"name":"res-wait-del","namespace":"compute"},"status":{"phase":"Expired","conditions":[{"type":"Restored","status":"True","reason":"Restored","message":"ok"}]}}}`)
+				fmt.Fprintln(stdout, `{"type":"DELETED","object":{"metadata":{"name":"res-wait-del","namespace":"compute"},"spec":{"mode":"glimmer-off","targets":["spark-2"]}}}`)
+				return nil
+			},
+		}
+		c := NewClient(mr)
+		res, err := c.WaitReservation(context.Background(), "compute", "res-wait-del", WaitReservationForDeleted, 5*time.Second)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !res.OK || res.ExitCode != 0 || res.Phase != "Deleted" {
+			t.Errorf("expected OK Deleted for --for deleted, got %+v", res)
+		}
+	})
+}
+
+func TestComputeReservation_CRDJSONAlignment(t *testing.T) {
+	raw := `{
+		"apiVersion": "compute.home.kelch.io/v1alpha1",
+		"kind": "ComputeReservation",
+		"metadata": {"name": "res-crd-1", "namespace": "compute"},
+		"spec": {
+			"mode": "glm-off",
+			"targets": ["spark-1", "spark-2"],
+			"ttl": "2h",
+			"drainTimeout": "120s",
+			"reason": "training",
+			"holder": "kelchm",
+			"minAvailableBytes": 103079215104,
+			"canceled": true
+		},
+		"status": {
+			"phase": "Active",
+			"observedGeneration": 3,
+			"activeSince": "2027-01-02T05:00:00Z",
+			"expiresAt": "2027-01-02T07:00:00Z",
+			"restoredAt": "2027-01-02T06:30:00Z",
+			"releasedBytes": 105000000000,
+			"message": "physical memory release verified",
+			"savedReplicas": {"glimmer": 1, "glm": 1},
+			"conditions": [{
+				"type": "Ready",
+				"status": "True",
+				"observedGeneration": 3,
+				"lastTransitionTime": "2027-01-02T05:00:00Z",
+				"reason": "ReservationActive",
+				"message": "active"
+			}]
+		}
+	}`
+	var cr ComputeReservation
+	if err := json.Unmarshal([]byte(raw), &cr); err != nil {
+		t.Fatalf("unmarshal ComputeReservation: %v", err)
+	}
+	if cr.Spec.MinAvailableBytes != 103079215104 || !cr.Spec.Canceled {
+		t.Errorf("spec mismatch: %+v", cr.Spec)
+	}
+	if cr.Status.ActiveSince == nil || cr.Status.RestoredAt == nil || cr.Status.ReleasedBytes != 105000000000 {
+		t.Errorf("status timestamps/bytes mismatch: %+v", cr.Status)
+	}
+	if cr.Status.SavedReplicas == nil || cr.Status.SavedReplicas.Glimmer == nil || *cr.Status.SavedReplicas.Glimmer != 1 || cr.Status.SavedReplicas.GLM == nil || *cr.Status.SavedReplicas.GLM != 1 {
+		t.Errorf("savedReplicas mismatch: %+v", cr.Status.SavedReplicas)
+	}
+	if len(cr.Status.Conditions) != 1 || cr.Status.Conditions[0].ObservedGeneration != 3 || cr.Status.Conditions[0].LastTransitionTime.IsZero() {
+		t.Errorf("conditions mismatch: %+v", cr.Status.Conditions)
+	}
 }
 
 func TestSnapshotModels_GracefulAbsentCRDs(t *testing.T) {
