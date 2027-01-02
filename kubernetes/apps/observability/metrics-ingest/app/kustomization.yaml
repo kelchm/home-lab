@@ -4,6 +4,7 @@ kind: Kustomization
 resources:
   - ./vmauth.yaml
   - ./vmusers.yaml
+  - ./kvmkit.yaml
   - ./tokens.sops.yaml
   - ./httproute.yaml
   - ./networkpolicy.yaml
