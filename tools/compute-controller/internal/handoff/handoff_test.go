@@ -378,9 +378,9 @@ func TestBodyCapAndNoSecretLogging(t *testing.T) {
 		t.Fatalf("oversized body status = %d, want 413", overRec.Code)
 	}
 
-	// Upstream failure must NEVER log Authorization or x-api-key.
+	// Upstream failure must NEVER log Authorization, x-api-key, URL query params, or userinfo.
 	failRec := httptest.NewRecorder()
-	failReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"GLM-5.3-Flash"}`))
+	failReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions?api_key=super-secret-query-key", strings.NewReader(`{"model":"GLM-5.3-Flash"}`))
 	failReq.Header.Set("Authorization", "Bearer super-secret-bearer-token")
 	failReq.Header.Set("x-api-key", "super-secret-anthropic-key")
 	srv.ServeHTTP(failRec, failReq)
@@ -388,7 +388,237 @@ func TestBodyCapAndNoSecretLogging(t *testing.T) {
 		t.Fatalf("upstream down status = %d, want 502", failRec.Code)
 	}
 	logs := logBuf.String()
-	if strings.Contains(logs, "super-secret-bearer-token") || strings.Contains(logs, "super-secret-anthropic-key") {
-		t.Fatalf("sensitive auth header leaked into logs: %s", logs)
+	for _, secret := range []string{"super-secret-bearer-token", "super-secret-anthropic-key", "super-secret-query-key"} {
+		if strings.Contains(logs, secret) {
+			t.Fatalf("sensitive value %q leaked into logs: %s", secret, logs)
+		}
+	}
+
+	// Upstream URL with embedded userinfo must also be scrubbed from transport error logs.
+	logBuf.Reset()
+	srvUserInfo, err := NewServer(Config{
+		Upstreams: map[string]string{types.ModelGLM: "http://svcuser:super-secret-userinfo@127.0.0.1:1"},
+		Logger:    logger,
+	})
+	if err != nil {
+		t.Fatalf("NewServer userinfo: %v", err)
+	}
+	uiRec := httptest.NewRecorder()
+	uiReq := httptest.NewRequest(http.MethodPost, "/models/GLM-5.3-Flash/v1/chat/completions?token=another-secret", strings.NewReader(`{}`))
+	srvUserInfo.ServeHTTP(uiRec, uiReq)
+	if uiRec.Code != http.StatusBadGateway {
+		t.Fatalf("userinfo upstream down status = %d, want 502", uiRec.Code)
+	}
+	logs = logBuf.String()
+	for _, secret := range []string{"super-secret-userinfo", "svcuser", "another-secret"} {
+		if strings.Contains(logs, secret) {
+			t.Fatalf("sensitive URL credential/query %q leaked into logs: %s", secret, logs)
+		}
+	}
+}
+
+type countingReader struct {
+	reads atomic.Int32
+	data  *strings.Reader
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	c.reads.Add(1)
+	return c.data.Read(p)
+}
+
+func TestRefuseModeZeroBodyAllocation(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	srv, err := NewServer(Config{
+		Upstreams: map[string]string{types.ModelGLM: upstream.URL},
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	srv.SetState(types.ModelGLM, ModelState{Mode: ModeRefuse, ReservationName: "res-zero-alloc"})
+
+	for _, tc := range []struct {
+		name   string
+		path   string
+		header string
+	}{
+		{name: "path prefix", path: "/models/GLM-5.3-Flash/v1/chat/completions"},
+		{name: "header alias", path: "/v1/chat/completions", header: "spark"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := &countingReader{data: strings.NewReader(strings.Repeat("x", 1024))}
+			req := httptest.NewRequest(http.MethodPost, tc.path, body)
+			if tc.header != "" {
+				req.Header.Set("X-Compute-Model", tc.header)
+			}
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, req)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503", rec.Code)
+			}
+			if body.reads.Load() != 0 {
+				t.Fatalf("Refuse mode read body %d times, want 0", body.reads.Load())
+			}
+		})
+	}
+}
+
+func TestHoldAggregateBufferCapAndConcurrentHeldCap(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	reg := metrics.NewRegistry(false)
+	srv, err := NewServer(Config{
+		Upstreams:             map[string]string{types.ModelGlimmer: upstream.URL},
+		MaxBodyBytes:          1024,
+		MaxTotalBufferedBytes: 512,
+		MaxConcurrentHeld:     2,
+		Logger:                slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Metrics:               reg,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	// Verify default ResponseHeaderTimeout is 0 (no 5-minute mid-generation cutoff).
+	if tr, ok := srv.client.Transport.(*http.Transport); !ok || tr.ResponseHeaderTimeout != 0 {
+		t.Fatalf("expected ResponseHeaderTimeout == 0, got %+v", srv.client.Transport)
+	}
+
+	srv.SetState(types.ModelGlimmer, ModelState{
+		Mode:            ModeHold,
+		ReservationName: "cap-test",
+		HoldTTL:         5 * time.Second,
+	})
+
+	// 1. First held request consumes 400 bytes of the 512-byte aggregate cap.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	done1 := make(chan struct{})
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/models/Muse-Glimmer-1.5/v1/chat/completions",
+			strings.NewReader(strings.Repeat("a", 400))).WithContext(ctx1)
+		srv.ServeHTTP(httptest.NewRecorder(), req)
+		close(done1)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for reg.HandoffHeld(types.ModelGlimmer) != 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for first held request")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// 2. Second request with 200 bytes (400+200 > 512) MUST be rejected immediately with 503 Retry-After: 5 before buffering!
+	overBody := &countingReader{data: strings.NewReader(strings.Repeat("b", 200))}
+	overReq := httptest.NewRequest(http.MethodPost, "/models/Muse-Glimmer-1.5/v1/chat/completions", overBody)
+	overReq.ContentLength = 200
+	overRec := httptest.NewRecorder()
+	srv.ServeHTTP(overRec, overReq)
+	if overRec.Code != http.StatusServiceUnavailable || overRec.Header().Get("Retry-After") != "5" {
+		t.Fatalf("aggregate buffer cap rejection = (%d, Retry-After=%q), want (503, 5)", overRec.Code, overRec.Header().Get("Retry-After"))
+	}
+	if overBody.reads.Load() != 0 {
+		t.Fatalf("expected 0 body reads when ContentLength exceeds aggregate cap, got %d", overBody.reads.Load())
+	}
+
+	// 2b. Chunked (ContentLength == -1) request streaming 200 bytes (400+200 > 512) MUST also fail with 503 Retry-After: 5!
+	chunkedReq := httptest.NewRequest(http.MethodPost, "/models/Muse-Glimmer-1.5/v1/chat/completions", strings.NewReader(strings.Repeat("z", 200)))
+	chunkedReq.ContentLength = -1
+	chunkedRec := httptest.NewRecorder()
+	srv.ServeHTTP(chunkedRec, chunkedReq)
+	if chunkedRec.Code != http.StatusServiceUnavailable || chunkedRec.Header().Get("Retry-After") != "5" {
+		t.Fatalf("chunked aggregate buffer cap rejection = (%d, Retry-After=%q), want (503, 5)", chunkedRec.Code, chunkedRec.Header().Get("Retry-After"))
+	}
+
+	// 3. Second small request (50 bytes, total 450 <= 512) fills the 2nd held slot (MaxConcurrentHeld=2).
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	done2 := make(chan struct{})
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/models/Muse-Glimmer-1.5/v1/chat/completions",
+			strings.NewReader(strings.Repeat("c", 50))).WithContext(ctx2)
+		srv.ServeHTTP(httptest.NewRecorder(), req)
+		close(done2)
+	}()
+
+	deadline = time.Now().Add(2 * time.Second)
+	for reg.HandoffHeld(types.ModelGlimmer) != 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for second held request")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// 4. Third request exceeds MaxConcurrentHeld=2 -> immediate 503 Retry-After: 5 with zero body reads!
+	thirdBody := &countingReader{data: strings.NewReader("{}")}
+	thirdReq := httptest.NewRequest(http.MethodPost, "/models/Muse-Glimmer-1.5/v1/chat/completions", thirdBody)
+	thirdRec := httptest.NewRecorder()
+	srv.ServeHTTP(thirdRec, thirdReq)
+	if thirdRec.Code != http.StatusServiceUnavailable || thirdRec.Header().Get("Retry-After") != "5" {
+		t.Fatalf("concurrent held cap rejection = (%d, Retry-After=%q), want (503, 5)", thirdRec.Code, thirdRec.Header().Get("Retry-After"))
+	}
+	if thirdBody.reads.Load() != 0 {
+		t.Fatalf("expected 0 body reads when MaxConcurrentHeld exceeded, got %d", thirdBody.reads.Load())
+	}
+
+	// Cancel held requests and verify buffered bytes + held slots return to 0.
+	cancel1()
+	cancel2()
+	<-done1
+	<-done2
+	if bytesInFlight, held := srv.InFlightStats(); bytesInFlight != 0 || held != 0 {
+		t.Fatalf("expected (0, 0) in-flight stats after cleanup, got (%d, %d)", bytesInFlight, held)
+	}
+}
+
+func TestConnectionNominatedHopByHopHeadersStripped(t *testing.T) {
+	var seenReqHeaders http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenReqHeaders = r.Header.Clone()
+		w.Header().Add("Connection", "keep-alive, X-Upstream-Hop")
+		w.Header().Set("X-Upstream-Hop", "must-be-stripped")
+		w.Header().Set("X-Preserved-Resp", "keep-me")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	srv, err := NewServer(Config{
+		Upstreams: map[string]string{types.ModelGLM: upstream.URL},
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/models/GLM-5.3-Flash/v1/chat/completions", strings.NewReader(`{}`))
+	req.Header.Add("Connection", "keep-alive, X-Client-Hop, X-Another-Hop")
+	req.Header.Set("X-Client-Hop", "strip-me")
+	req.Header.Set("X-Another-Hop", "strip-me-too")
+	req.Header.Set("X-Request-Id", "req-123")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if seenReqHeaders.Get("X-Client-Hop") != "" || seenReqHeaders.Get("X-Another-Hop") != "" {
+		t.Fatalf("Connection-nominated request headers leaked upstream: %+v", seenReqHeaders)
+	}
+	if seenReqHeaders.Get("X-Request-Id") != "req-123" {
+		t.Fatalf("expected X-Request-Id forwarded, got %q", seenReqHeaders.Get("X-Request-Id"))
+	}
+	if rec.Header().Get("X-Upstream-Hop") != "" || rec.Header().Get("Connection") != "" {
+		t.Fatalf("Connection-nominated response headers leaked to client: %+v", rec.Header())
+	}
+	if rec.Header().Get("X-Preserved-Resp") != "keep-me" {
+		t.Fatalf("expected X-Preserved-Resp preserved, got %q", rec.Header().Get("X-Preserved-Resp"))
 	}
 }

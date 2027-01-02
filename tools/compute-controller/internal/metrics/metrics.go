@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const defaultHealthStaleThreshold = 60 * time.Second
+const defaultHealthStaleThreshold = 90 * time.Second
 
 // PhaseInfo identifies one ComputeReservation's current phase for gauge export.
 type PhaseInfo struct {
@@ -43,6 +43,7 @@ type Registry struct {
 	restorationBlocked bool
 	handoffHeld        map[string]int64
 	handoffReqs        map[handoffReqKey]uint64
+	preflightChecks    map[string]bool
 	reconcileErrors    uint64
 	hasReconciled      bool
 	lastReconcileOK    bool
@@ -56,12 +57,13 @@ type Registry struct {
 // NewRegistry constructs an initialized Registry.
 func NewRegistry(dryRun bool) *Registry {
 	return &Registry{
-		dryRun:         dryRun,
-		transitions:    make(map[transitionKey]uint64),
-		handoffHeld:    make(map[string]int64),
-		handoffReqs:    make(map[handoffReqKey]uint64),
-		staleThreshold: defaultHealthStaleThreshold,
-		nowFn:          time.Now,
+		dryRun:          dryRun,
+		transitions:     make(map[transitionKey]uint64),
+		handoffHeld:     make(map[string]int64),
+		handoffReqs:     make(map[handoffReqKey]uint64),
+		preflightChecks: make(map[string]bool),
+		staleThreshold:  defaultHealthStaleThreshold,
+		nowFn:           time.Now,
 	}
 }
 
@@ -108,7 +110,27 @@ func (r *Registry) RecordReconcile(now time.Time, active int, phases []PhaseInfo
 	r.mu.Unlock()
 }
 
-// RecordReconcileError increments reconcile error counters and marks /readyz degraded.
+// TouchHeartbeat refreshes the reconcile loop liveness timestamp without
+// modifying reconcile success state (used before and after slow probes).
+func (r *Registry) TouchHeartbeat(now time.Time) {
+	r.mu.Lock()
+	if now.After(r.lastReconcileTime) {
+		r.lastReconcileTime = now
+		r.lastReconcileUnix = float64(now.UnixNano()) / 1e9
+	}
+	r.mu.Unlock()
+}
+
+// SetPreflightStatus records the outcome of a read-only dry-run preflight check.
+func (r *Registry) SetPreflightStatus(check string, ok bool) {
+	r.mu.Lock()
+	r.preflightChecks[check] = ok
+	r.mu.Unlock()
+}
+
+// RecordReconcileError increments reconcile error counters while keeping the
+// reconcile loop heartbeat fresh; transient API blips do not flip /readyz off
+// Service endpoints once initial reconciliation has succeeded.
 func (r *Registry) RecordReconcileError(now time.Time, err error) {
 	r.mu.Lock()
 	r.reconcileErrors++
@@ -215,6 +237,13 @@ func (r *Registry) Render() string {
 		reqKeys = append(reqKeys, k)
 		reqCounts[k] = v
 	}
+
+	preflightKeys := make([]string, 0, len(r.preflightChecks))
+	preflightVals := make(map[string]bool, len(r.preflightChecks))
+	for k, v := range r.preflightChecks {
+		preflightKeys = append(preflightKeys, k)
+		preflightVals[k] = v
+	}
 	r.mu.RUnlock()
 
 	sort.Slice(transKeys, func(i, j int) bool {
@@ -227,6 +256,7 @@ func (r *Registry) Render() string {
 		return transKeys[i].to < transKeys[j].to
 	})
 	sort.Strings(heldModels)
+	sort.Strings(preflightKeys)
 	sort.Slice(reqKeys, func(i, j int) bool {
 		if reqKeys[i].model != reqKeys[j].model {
 			return reqKeys[i].model < reqKeys[j].model
@@ -296,6 +326,18 @@ func (r *Registry) Render() string {
 	b.WriteString("# TYPE compute_controller_reconcile_errors_total counter\n")
 	fmt.Fprintf(&b, "compute_controller_reconcile_errors_total %d\n", reconcileErrors)
 
+	if len(preflightKeys) > 0 {
+		b.WriteString("# HELP compute_controller_preflight_ok Read-only dry-run preflight check status (1=ok, 0=failed).\n")
+		b.WriteString("# TYPE compute_controller_preflight_ok gauge\n")
+		for _, k := range preflightKeys {
+			v := 0
+			if preflightVals[k] {
+				v = 1
+			}
+			fmt.Fprintf(&b, "compute_controller_preflight_ok{check=%q} %d\n", k, v)
+		}
+	}
+
 	return b.String()
 }
 
@@ -363,8 +405,6 @@ func (r *Registry) healthStatus() (bool, string) {
 func (r *Registry) readyStatus() (bool, string) {
 	r.mu.RLock()
 	hasReconciled := r.hasReconciled
-	lastOK := r.lastReconcileOK
-	lastErr := r.lastReconcileErr
 	lastTime := r.lastReconcileTime
 	stale := r.staleThreshold
 	nowFn := r.nowFn
@@ -372,9 +412,6 @@ func (r *Registry) readyStatus() (bool, string) {
 
 	if !hasReconciled {
 		return false, "not ready: initial reconcile not completed"
-	}
-	if !lastOK {
-		return false, "not ready: last reconcile failed: " + lastErr
 	}
 	if nowFn().Sub(lastTime) > stale {
 		return false, "not ready: reconcile loop stale"

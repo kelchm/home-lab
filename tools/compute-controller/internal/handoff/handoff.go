@@ -27,12 +27,16 @@ const (
 	ModeHold        Mode = "hold"
 	ModeRefuse      Mode = "refuse"
 
-	DefaultMaxBodyBytes   int64 = 64 << 20 // 64 MiB (matches agentgateway maxBufferSize)
-	DefaultHoldTTL              = 60 * time.Second
-	DefaultRefuseRetrySec       = "30"
-	DefaultHoldRetrySec         = "5"
-	StatusClientClosed          = 499
+	DefaultMaxBodyBytes          int64 = 64 << 20 // 64 MiB per request (matches agentgateway maxBufferSize)
+	DefaultMaxTotalBufferedBytes int64 = 64 << 20 // 64 MiB aggregate across all concurrent buffered requests
+	DefaultMaxConcurrentHeld     int   = 16
+	DefaultHoldTTL                     = 60 * time.Second
+	DefaultRefuseRetrySec              = "30"
+	DefaultHoldRetrySec                = "5"
+	StatusClientClosed                 = 499
 )
+
+var errAggregateBufferExceeded = errors.New("aggregate buffered body capacity exceeded")
 
 // ModelState describes the current transition handling policy for one canonical model.
 type ModelState struct {
@@ -49,8 +53,12 @@ type Config struct {
 	// to their internal backend base URLs (e.g. "http://tensorfold.inference.svc.cluster.local:8888").
 	Upstreams             map[string]string
 	MaxBodyBytes          int64
+	MaxTotalBufferedBytes int64
+	MaxConcurrentHeld     int
 	DefaultHoldTTL        time.Duration
 	UpstreamDialTimeout   time.Duration
+	// UpstreamHeaderTimeout defaults to 0 (no response header timeout) so long
+	// non-streaming LLM generations never time out mid-generation.
 	UpstreamHeaderTimeout time.Duration
 	HTTPClient            *http.Client
 	Metrics               *metrics.Registry
@@ -66,9 +74,11 @@ type Server struct {
 	metrics   *metrics.Registry
 	logger    *slog.Logger
 
-	mu       sync.Mutex
-	states   map[string]ModelState
-	notifyCh chan struct{}
+	mu                    sync.Mutex
+	states                map[string]ModelState
+	notifyCh              chan struct{}
+	inFlightBufferedBytes int64
+	inFlightHeld          int
 }
 
 // NewServer constructs a Transition Holder & Refusal Responder.
@@ -76,14 +86,17 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.MaxBodyBytes <= 0 {
 		cfg.MaxBodyBytes = DefaultMaxBodyBytes
 	}
+	if cfg.MaxTotalBufferedBytes <= 0 {
+		cfg.MaxTotalBufferedBytes = DefaultMaxTotalBufferedBytes
+	}
+	if cfg.MaxConcurrentHeld <= 0 {
+		cfg.MaxConcurrentHeld = DefaultMaxConcurrentHeld
+	}
 	if cfg.DefaultHoldTTL <= 0 {
 		cfg.DefaultHoldTTL = DefaultHoldTTL
 	}
 	if cfg.UpstreamDialTimeout <= 0 {
 		cfg.UpstreamDialTimeout = 5 * time.Second
-	}
-	if cfg.UpstreamHeaderTimeout <= 0 {
-		cfg.UpstreamHeaderTimeout = 5 * time.Minute
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -176,6 +189,13 @@ func (s *Server) GetState(model string) ModelState {
 	return st
 }
 
+// InFlightStats returns current aggregate buffered bytes and concurrent held count.
+func (s *Server) InFlightStats() (bufferedBytes int64, held int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.inFlightBufferedBytes, s.inFlightHeld
+}
+
 func (s *Server) snapshotState(model string) (ModelState, <-chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -189,6 +209,123 @@ func (s *Server) snapshotState(model string) (ModelState, <-chan struct{}) {
 	return st, s.notifyCh
 }
 
+func (s *Server) tryAcquireHeldSlot() (func(), bool) {
+	s.mu.Lock()
+	if s.inFlightHeld >= s.cfg.MaxConcurrentHeld {
+		s.mu.Unlock()
+		return nil, false
+	}
+	s.inFlightHeld++
+	s.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			if s.inFlightHeld > 0 {
+				s.inFlightHeld--
+			}
+			s.mu.Unlock()
+		})
+	}, true
+}
+
+func (s *Server) tryReserveBytes(n int64) bool {
+	if n <= 0 {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inFlightBufferedBytes+n > s.cfg.MaxTotalBufferedBytes {
+		return false
+	}
+	s.inFlightBufferedBytes += n
+	return true
+}
+
+func (s *Server) releaseBytes(n int64) {
+	if n <= 0 {
+		return
+	}
+	s.mu.Lock()
+	s.inFlightBufferedBytes -= n
+	if s.inFlightBufferedBytes < 0 {
+		s.inFlightBufferedBytes = 0
+	}
+	s.mu.Unlock()
+}
+
+func (s *Server) readBodyWithAggregateCap(w http.ResponseWriter, r *http.Request) ([]byte, func(), error) {
+	noop := func() {}
+	if r.Body == nil {
+		return nil, noop, nil
+	}
+	if r.ContentLength > s.cfg.MaxBodyBytes {
+		return nil, noop, &http.MaxBytesError{Limit: s.cfg.MaxBodyBytes}
+	}
+
+	var reserved int64
+	if r.ContentLength > 0 {
+		if !s.tryReserveBytes(r.ContentLength) {
+			return nil, noop, errAggregateBufferExceeded
+		}
+		reserved = r.ContentLength
+	} else if r.ContentLength < 0 {
+		// Chunked/unknown length: fast-fail before reading when buffer pool is already full.
+		s.mu.Lock()
+		full := s.inFlightBufferedBytes >= s.cfg.MaxTotalBufferedBytes
+		s.mu.Unlock()
+		if full {
+			return nil, noop, errAggregateBufferExceeded
+		}
+	}
+
+	limited := http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
+	var buf bytes.Buffer
+	if r.ContentLength > 0 && r.ContentLength <= 1<<20 {
+		buf.Grow(int(r.ContentLength))
+	}
+	chunk := make([]byte, 32*1024)
+	var totalRead int64
+
+	for {
+		n, readErr := limited.Read(chunk)
+		if n > 0 {
+			totalRead += int64(n)
+			if totalRead > reserved {
+				delta := totalRead - reserved
+				if !s.tryReserveBytes(delta) {
+					s.releaseBytes(reserved)
+					return nil, noop, errAggregateBufferExceeded
+				}
+				reserved += delta
+			}
+			_, _ = buf.Write(chunk[:n])
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			s.releaseBytes(reserved)
+			return nil, noop, readErr
+		}
+	}
+
+	if reserved > totalRead {
+		s.releaseBytes(reserved - totalRead)
+		reserved = totalRead
+	}
+
+	finalReserved := reserved
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			s.releaseBytes(finalReserved)
+		})
+	}
+	return buf.Bytes(), release, nil
+}
+
 // ServeHTTP handles incoming inference proxy requests on the handoff listener.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/healthz" {
@@ -198,25 +335,67 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Enforce 64 MiB body cap before buffering.
-	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			writeErrorJSON(w, http.StatusRequestEntityTooLarge, "", "invalid_request_error", "request_too_large",
-				fmt.Sprintf("request body exceeds maximum allowed size of %d bytes", s.cfg.MaxBodyBytes))
+	// Fast-path model identification from route prefix or X-Compute-Model header
+	// BEFORE touching r.Body, enabling zero-allocation Refusals, streaming
+	// PassThrough, and pre-buffer capacity enforcement in Hold mode.
+	model, upstreamPath := extractModelAndPathFromRequest(r)
+	if model != "" {
+		st, ch := s.snapshotState(model)
+		switch st.Mode {
+		case ModeRefuse:
+			s.recordReq(model, string(ModeRefuse), "refused")
+			s.writeRefuse(w, model, st)
+			return
+
+		case ModePassThrough:
+			if r.ContentLength > s.cfg.MaxBodyBytes {
+				writeErrorJSON(w, http.StatusRequestEntityTooLarge, "", "invalid_request_error", "request_too_large",
+					fmt.Sprintf("request body exceeds maximum allowed size of %d bytes", s.cfg.MaxBodyBytes))
+				return
+			}
+			var bodyReader io.Reader
+			if r.Body != nil {
+				bodyReader = http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
+			}
+			if err := s.forwardUpstream(w, r, model, upstreamPath, bodyReader, r.ContentLength); err != nil {
+				s.recordReq(model, string(ModePassThrough), "upstream_error")
+				return
+			}
+			s.recordReq(model, string(ModePassThrough), "forwarded")
+			return
+
+		case ModeHold:
+			releaseSlot, ok := s.tryAcquireHeldSlot()
+			if !ok {
+				s.recordReq(model, string(ModeHold), "capacity_exceeded")
+				writeErrorJSON(w, http.StatusServiceUnavailable, DefaultHoldRetrySec, "overloaded_error", "handoff_capacity_exceeded",
+					fmt.Sprintf("transition holder concurrent capacity (%d) exceeded; retry shortly", s.cfg.MaxConcurrentHeld))
+				return
+			}
+			defer releaseSlot()
+
+			body, releaseBytes, err := s.readBodyWithAggregateCap(w, r)
+			if err != nil {
+				s.handleBodyReadError(w, r, model, string(ModeHold), err)
+				return
+			}
+			defer releaseBytes()
+
+			s.serveHeld(w, r, model, upstreamPath, body, st, ch)
 			return
 		}
-		if r.Context().Err() != nil {
-			w.WriteHeader(StatusClientClosed)
-			return
-		}
-		writeErrorJSON(w, http.StatusBadRequest, "", "invalid_request_error", "body_read_error", "failed to read request body")
-		return
 	}
 
-	model, upstreamPath := extractModelAndPath(r, body)
+	// Fallback path: model not present in URL path or X-Compute-Model header, so
+	// read body under both per-request and aggregate memory caps to inspect JSON.
+	body, releaseBytes, err := s.readBodyWithAggregateCap(w, r)
+	if err != nil {
+		s.handleBodyReadError(w, r, "unknown", "buffer", err)
+		return
+	}
+	defer releaseBytes()
+
+	model = extractModelFromBody(body)
 	if model == "" {
 		writeErrorJSON(w, http.StatusBadRequest, "", "invalid_request_error", "missing_model",
 			"unable to determine target model from path, X-Compute-Model header, or JSON body")
@@ -227,48 +406,83 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch st.Mode {
 	case ModeRefuse:
+		releaseBytes()
 		s.recordReq(model, string(ModeRefuse), "refused")
 		s.writeRefuse(w, model, st)
 		return
 
 	case ModeHold:
-		finalState, outcome := s.waitHold(r.Context(), model, st, ch)
-		switch outcome {
-		case "client_canceled":
-			s.recordReq(model, string(ModeHold), "client_canceled")
-			w.WriteHeader(StatusClientClosed)
-			return
-		case "hold_timeout":
-			s.recordReq(model, string(ModeHold), "hold_timeout")
-			writeErrorJSON(w, http.StatusServiceUnavailable, DefaultHoldRetrySec, "overloaded_error", "model_transition_timeout",
-				formatHoldTimeoutMessage(model, finalState))
-			return
-		case "hold_refused":
-			s.recordReq(model, string(ModeHold), "hold_refused")
-			s.writeRefuse(w, model, finalState)
-			return
-		case "hold_forwarded":
-			// Final disconnect check before dispatching upstream so an abandoned
-			// request racing with state release never hits the inference engine.
-			if r.Context().Err() != nil {
-				s.recordReq(model, string(ModeHold), "client_canceled")
-				w.WriteHeader(StatusClientClosed)
-				return
-			}
-			if err := s.forwardUpstream(w, r, model, upstreamPath, body); err != nil {
-				s.recordReq(model, string(ModeHold), "upstream_error")
-				return
-			}
-			s.recordReq(model, string(ModeHold), "hold_forwarded")
+		releaseSlot, ok := s.tryAcquireHeldSlot()
+		if !ok {
+			releaseBytes()
+			s.recordReq(model, string(ModeHold), "capacity_exceeded")
+			writeErrorJSON(w, http.StatusServiceUnavailable, DefaultHoldRetrySec, "overloaded_error", "handoff_capacity_exceeded",
+				fmt.Sprintf("transition holder concurrent capacity (%d) exceeded; retry shortly", s.cfg.MaxConcurrentHeld))
 			return
 		}
+		defer releaseSlot()
+		s.serveHeld(w, r, model, upstreamPath, body, st, ch)
+		return
 
 	default:
-		if err := s.forwardUpstream(w, r, model, upstreamPath, body); err != nil {
+		if err := s.forwardUpstream(w, r, model, upstreamPath, bytes.NewReader(body), int64(len(body))); err != nil {
 			s.recordReq(model, string(ModePassThrough), "upstream_error")
 			return
 		}
 		s.recordReq(model, string(ModePassThrough), "forwarded")
+	}
+}
+
+func (s *Server) handleBodyReadError(w http.ResponseWriter, r *http.Request, model, mode string, err error) {
+	if errors.Is(err, errAggregateBufferExceeded) {
+		s.recordReq(model, mode, "capacity_exceeded")
+		writeErrorJSON(w, http.StatusServiceUnavailable, DefaultHoldRetrySec, "overloaded_error", "handoff_buffer_capacity_exceeded",
+			fmt.Sprintf("transition holder aggregate buffered memory cap (%d bytes) exceeded; retry shortly", s.cfg.MaxTotalBufferedBytes))
+		return
+	}
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		writeErrorJSON(w, http.StatusRequestEntityTooLarge, "", "invalid_request_error", "request_too_large",
+			fmt.Sprintf("request body exceeds maximum allowed size of %d bytes", s.cfg.MaxBodyBytes))
+		return
+	}
+	if r.Context().Err() != nil {
+		w.WriteHeader(StatusClientClosed)
+		return
+	}
+	writeErrorJSON(w, http.StatusBadRequest, "", "invalid_request_error", "body_read_error", "failed to read request body")
+}
+
+func (s *Server) serveHeld(w http.ResponseWriter, r *http.Request, model, upstreamPath string, body []byte, st ModelState, ch <-chan struct{}) {
+	finalState, outcome := s.waitHold(r.Context(), model, st, ch)
+	switch outcome {
+	case "client_canceled":
+		s.recordReq(model, string(ModeHold), "client_canceled")
+		w.WriteHeader(StatusClientClosed)
+		return
+	case "hold_timeout":
+		s.recordReq(model, string(ModeHold), "hold_timeout")
+		writeErrorJSON(w, http.StatusServiceUnavailable, DefaultHoldRetrySec, "overloaded_error", "model_transition_timeout",
+			formatHoldTimeoutMessage(model, finalState))
+		return
+	case "hold_refused":
+		s.recordReq(model, string(ModeHold), "hold_refused")
+		s.writeRefuse(w, model, finalState)
+		return
+	case "hold_forwarded":
+		// Final disconnect check before dispatching upstream so an abandoned
+		// request racing with state release never hits the inference engine.
+		if r.Context().Err() != nil {
+			s.recordReq(model, string(ModeHold), "client_canceled")
+			w.WriteHeader(StatusClientClosed)
+			return
+		}
+		if err := s.forwardUpstream(w, r, model, upstreamPath, bytes.NewReader(body), int64(len(body))); err != nil {
+			s.recordReq(model, string(ModeHold), "upstream_error")
+			return
+		}
+		s.recordReq(model, string(ModeHold), "hold_forwarded")
+		return
 	}
 }
 
@@ -306,7 +520,7 @@ func (s *Server) waitHold(ctx context.Context, model string, initial ModelState,
 	}
 }
 
-func (s *Server) forwardUpstream(w http.ResponseWriter, r *http.Request, model, upstreamPath string, body []byte) error {
+func (s *Server) forwardUpstream(w http.ResponseWriter, r *http.Request, model, upstreamPath string, body io.Reader, contentLength int64) error {
 	base, ok := s.upstreams[model]
 	if !ok {
 		writeErrorJSON(w, http.StatusBadGateway, "", "api_error", "upstream_unconfigured",
@@ -318,26 +532,34 @@ func (s *Server) forwardUpstream(w http.ResponseWriter, r *http.Request, model, 
 	target.Path = singleJoiningSlash(base.Path, upstreamPath)
 	target.RawQuery = r.URL.RawQuery
 
-	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, target.String(), bytes.NewReader(body))
+	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, target.String(), body)
 	if err != nil {
 		writeErrorJSON(w, http.StatusBadGateway, "", "api_error", "upstream_request_error", "failed to construct upstream request")
 		return err
 	}
 	copyRequestHeaders(upReq.Header, r.Header)
-	upReq.ContentLength = int64(len(body))
+	if contentLength >= 0 {
+		upReq.ContentLength = contentLength
+	}
 
 	resp, err := s.client.Do(upReq)
 	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeErrorJSON(w, http.StatusRequestEntityTooLarge, "", "invalid_request_error", "request_too_large",
+				fmt.Sprintf("request body exceeds maximum allowed size of %d bytes", s.cfg.MaxBodyBytes))
+			return err
+		}
 		if r.Context().Err() != nil {
 			w.WriteHeader(StatusClientClosed)
 			return err
 		}
-		// Never log Authorization or x-api-key headers; log only model, method, path, and error.
+		// Never log Authorization, x-api-key, URL query parameters, or userinfo.
 		s.logger.Warn("handoff upstream dispatch failed",
 			"model", model,
 			"method", r.Method,
 			"path", upstreamPath,
-			"error", err.Error(),
+			"error", sanitizeTransportError(err),
 		)
 		writeErrorJSON(w, http.StatusBadGateway, DefaultHoldRetrySec, "api_error", "upstream_unavailable",
 			fmt.Sprintf("upstream backend for model %s is unavailable", model))
@@ -370,6 +592,29 @@ func (s *Server) forwardUpstream(w http.ResponseWriter, r *http.Request, model, 
 			return readErr
 		}
 	}
+}
+
+func sanitizeTransportError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return fmt.Sprintf("%s %q: %s", urlErr.Op, sanitizeURLString(urlErr.URL), sanitizeTransportError(urlErr.Err))
+	}
+	return err.Error()
+}
+
+func sanitizeURLString(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "<redacted-url>"
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	return u.String()
 }
 
 func (s *Server) writeRefuse(w http.ResponseWriter, model string, st ModelState) {
@@ -433,10 +678,10 @@ func formatHoldTimeoutMessage(model string, st ModelState) string {
 	return b.String()
 }
 
-// extractModelAndPath resolves the canonical model name and upstream path from
-// either an explicit /models/{model}/... route prefix, X-Compute-Model header,
-// or the JSON request body's "model" field.
-func extractModelAndPath(r *http.Request, body []byte) (string, string) {
+// extractModelAndPathFromRequest resolves the canonical model name and upstream
+// path from the /models/{model}/... route prefix or X-Compute-Model header
+// without reading the request body.
+func extractModelAndPathFromRequest(r *http.Request) (string, string) {
 	path := r.URL.Path
 	if strings.HasPrefix(path, "/models/") {
 		rest := strings.TrimPrefix(path, "/models/")
@@ -453,16 +698,20 @@ func extractModelAndPath(r *http.Request, body []byte) (string, string) {
 		return types.NormalizeModel(hdr), path
 	}
 
-	if len(body) > 0 {
-		var peek struct {
-			Model string `json:"model"`
-		}
-		if err := json.Unmarshal(body, &peek); err == nil && strings.TrimSpace(peek.Model) != "" {
-			return types.NormalizeModel(peek.Model), path
-		}
-	}
-
 	return "", path
+}
+
+func extractModelFromBody(body []byte) string {
+	if len(body) == 0 {
+		return ""
+	}
+	var peek struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(body, &peek); err == nil && strings.TrimSpace(peek.Model) != "" {
+		return types.NormalizeModel(peek.Model)
+	}
+	return ""
 }
 
 func singleJoiningSlash(a, b string) string {
@@ -490,12 +739,25 @@ var hopByHopHeaders = map[string]struct{}{
 	"Upgrade":             {},
 }
 
-func copyRequestHeaders(dst, src http.Header) {
+func copyHeaders(dst, src http.Header, stripHost bool) {
+	nominated := make(map[string]struct{})
+	for _, connVal := range src.Values("Connection") {
+		for _, tok := range strings.Split(connVal, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok != "" {
+				nominated[http.CanonicalHeaderKey(tok)] = struct{}{}
+			}
+		}
+	}
 	for k, vals := range src {
-		if _, hop := hopByHopHeaders[http.CanonicalHeaderKey(k)]; hop {
+		canon := http.CanonicalHeaderKey(k)
+		if _, hop := hopByHopHeaders[canon]; hop {
 			continue
 		}
-		if strings.EqualFold(k, "Host") {
+		if _, nom := nominated[canon]; nom {
+			continue
+		}
+		if stripHost && canon == "Host" {
 			continue
 		}
 		for _, v := range vals {
@@ -504,13 +766,10 @@ func copyRequestHeaders(dst, src http.Header) {
 	}
 }
 
+func copyRequestHeaders(dst, src http.Header) {
+	copyHeaders(dst, src, true)
+}
+
 func copyResponseHeaders(dst, src http.Header) {
-	for k, vals := range src {
-		if _, hop := hopByHopHeaders[http.CanonicalHeaderKey(k)]; hop {
-			continue
-		}
-		for _, v := range vals {
-			dst.Add(k, v)
-		}
-	}
+	copyHeaders(dst, src, false)
 }

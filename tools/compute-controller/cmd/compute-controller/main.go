@@ -24,32 +24,32 @@ var version = "0.1.0"
 
 func main() {
 	var (
-		showVersion       bool
-		dryRun            bool
-		allowGLMShrink    bool
-		namespace         string
-		inferenceNS       string
-		glimmerDeployment string
-		glmLWS            string
-		residualQueue     string
-		exclusiveQueue    string
-		reconcileInterval time.Duration
-		metricsAddr       string
-		handoffAddr       string
-		healthAddr        string
-		holdTTL           time.Duration
-		glimmerHoldTTL    time.Duration
-		glmBaseURL        string
-		glimmerBaseURL    string
-		glmAPIKeyFile     string
-		glimmerAPIKeyFile string
-		memguardEndpoints string
-		memguardPort      int
+		showVersion          bool
+		dryRun               bool
+		namespace            string
+		inferenceNS          string
+		glimmerDeployment    string
+		glmLWS               string
+		residualQueue        string
+		exclusiveQueue       string
+		reconcileInterval    time.Duration
+		releaseTimeout       time.Duration
+		metricsAddr          string
+		handoffAddr          string
+		healthAddr           string
+		holdTTL              time.Duration
+		glimmerHoldTTL       time.Duration
+		glmBaseURL           string
+		glimmerBaseURL       string
+		glmAPIKeyFile        string
+		glimmerAPIKeyFile    string
+		memguardEndpoints    string
+		memguardPort         int
+		memguardMaxStaleness time.Duration
 	)
 
 	flag.BoolVar(&showVersion, "version", false, "Print version and exit.")
 	flag.BoolVar(&dryRun, "dry-run", true, "Observe and log planned transitions without mutating Kubernetes or gateway state.")
-	flag.BoolVar(&allowGLMShrink, "allow-glm-shrink", false, "Allow mode=glm-shrink reservations (requires hardware qualification first).")
 	flag.StringVar(&namespace, "namespace", "compute", "Namespace watched for ComputeReservation objects.")
 	flag.StringVar(&inferenceNS, "inference-namespace", "inference", "Namespace containing inference Deployment and LeaderWorkerSet workloads.")
 	flag.StringVar(&glimmerDeployment, "glimmer-deployment", "glimmer15-mia", "Deployment name for Muse-Glimmer-1.5.")
@@ -57,6 +57,7 @@ func main() {
 	flag.StringVar(&residualQueue, "residual-queue", "spark-residual", "Kueue ClusterQueue name for residual Spark jobs.")
 	flag.StringVar(&exclusiveQueue, "exclusive-queue", "spark-exclusive", "Kueue ClusterQueue name for exclusive Spark jobs.")
 	flag.DurationVar(&reconcileInterval, "reconcile-interval", 5*time.Second, "Reconciliation loop interval.")
+	flag.DurationVar(&releaseTimeout, "release-timeout", reconciler.DefaultReleaseTimeout, "Maximum wait in VerifyingRelease before automatically routing through Restoring.")
 	flag.StringVar(&metricsAddr, "metrics-addr", ":9465", "Listen address for Prometheus /metrics.")
 	flag.StringVar(&handoffAddr, "handoff-addr", ":8081", "Listen address for embedded Transition Holder / Refusal Responder.")
 	flag.StringVar(&healthAddr, "health-addr", ":8082", "Listen address for /healthz and /readyz.")
@@ -68,6 +69,7 @@ func main() {
 	flag.StringVar(&glimmerAPIKeyFile, "glimmer-api-key-file", "", "Optional path to Bearer token file for Glimmer /metrics and smoke tests.")
 	flag.StringVar(&memguardEndpoints, "memguard-endpoints", "", "Optional comma-separated target=url overrides for spark-memguard metrics (e.g. spark-1=http://...:9464/metrics).")
 	flag.IntVar(&memguardPort, "memguard-port", 9464, "Port used when scraping discovered spark-memguard pods.")
+	flag.DurationVar(&memguardMaxStaleness, "memguard-max-staleness", k8s.DefaultMemguardMaxStaleness, "Maximum allowed age of spark_memguard_last_tick_timestamp_seconds samples.")
 	flag.Parse()
 
 	if showVersion {
@@ -86,17 +88,19 @@ func main() {
 	}
 
 	reg := metrics.NewRegistry(dryRun)
-	reg.SetStaleThreshold(max(reconcileInterval*6, 30*time.Second))
+	reg.SetStaleThreshold(max(reconcileInterval*6, 90*time.Second))
 
 	handoffSrv, err := handoff.NewServer(handoff.Config{
 		Upstreams: map[string]string{
 			types.ModelGLM:     glmBaseURL,
 			types.ModelGlimmer: glimmerBaseURL,
 		},
-		MaxBodyBytes:   handoff.DefaultMaxBodyBytes,
-		DefaultHoldTTL: holdTTL,
-		Metrics:        reg,
-		Logger:         logger,
+		MaxBodyBytes:          handoff.DefaultMaxBodyBytes,
+		MaxTotalBufferedBytes: handoff.DefaultMaxTotalBufferedBytes,
+		MaxConcurrentHeld:     handoff.DefaultMaxConcurrentHeld,
+		DefaultHoldTTL:        holdTTL,
+		Metrics:               reg,
+		Logger:                logger,
 	})
 	if err != nil {
 		logger.Error("failed to initialize embedded handoff server", "error", err.Error())
@@ -112,9 +116,10 @@ func main() {
 			types.ModelGLM:     glmAPIKeyFile,
 			types.ModelGlimmer: glimmerAPIKeyFile,
 		},
-		MemguardURLs: parseKeyValueCSV(memguardEndpoints),
-		MemguardPort: memguardPort,
-		Discoverer:   k8sClient,
+		MemguardURLs:         parseKeyValueCSV(memguardEndpoints),
+		MemguardPort:         memguardPort,
+		MemguardMaxStaleness: memguardMaxStaleness,
+		Discoverer:           k8sClient,
 	})
 
 	probe := k8s.NewHTTPSmokeProbe(k8s.SmokeProbeConfig{
@@ -126,6 +131,7 @@ func main() {
 			types.ModelGLM:     glmAPIKeyFile,
 			types.ModelGlimmer: glimmerAPIKeyFile,
 		},
+		Timeout: k8s.DefaultSmokeProbeTimeout,
 	})
 
 	rec := reconciler.New(
@@ -138,8 +144,8 @@ func main() {
 			ResidualQueue:      residualQueue,
 			ExclusiveQueue:     exclusiveQueue,
 			DryRun:             dryRun,
-			AllowGLMShrink:     allowGLMShrink,
 			GlimmerHoldTTL:     glimmerHoldTTL,
+			ReleaseTimeout:     releaseTimeout,
 		},
 		k8sClient,
 		scraper,
@@ -185,10 +191,11 @@ func main() {
 	logger.Info("compute-controller starting",
 		"version", version,
 		"dry_run", dryRun,
-		"allow_glm_shrink", allowGLMShrink,
 		"namespace", namespace,
 		"inference_namespace", inferenceNS,
 		"reconcile_interval", reconcileInterval.String(),
+		"release_timeout", releaseTimeout.String(),
+		"memguard_max_staleness", memguardMaxStaleness.String(),
 		"metrics_addr", metricsAddr,
 		"handoff_addr", handoffAddr,
 		"health_addr", healthAddr,

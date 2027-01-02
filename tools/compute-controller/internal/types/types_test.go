@@ -153,6 +153,37 @@ func TestValidateSpec(t *testing.T) {
 			},
 			wantErr: "minAvailableBytes",
 		},
+		{
+			name: "accepts 256 multibyte UTF-8 runes in reason and 128 in holder",
+			spec: ComputeReservationSpec{
+				Mode:    ModeQuiet,
+				Targets: []string{TargetSpark1},
+				TTL:     "10m",
+				Reason:  strings.Repeat("é", MaxReasonLength),
+				Holder:  strings.Repeat("é", MaxHolderLength),
+			},
+		},
+		{
+			name: "rejects 257 multibyte UTF-8 runes in reason",
+			spec: ComputeReservationSpec{
+				Mode:    ModeQuiet,
+				Targets: []string{TargetSpark1},
+				TTL:     "10m",
+				Reason:  strings.Repeat("é", MaxReasonLength+1),
+			},
+			wantErr: "spec.reason length 257 exceeds maximum 256",
+		},
+		{
+			name: "rejects 129 multibyte UTF-8 runes in holder",
+			spec: ComputeReservationSpec{
+				Mode:    ModeQuiet,
+				Targets: []string{TargetSpark1},
+				TTL:     "10m",
+				Reason:  "valid",
+				Holder:  strings.Repeat("é", MaxHolderLength+1),
+			},
+			wantErr: "spec.holder length 129 exceeds maximum 128",
+		},
 	}
 
 	for _, tc := range tests {

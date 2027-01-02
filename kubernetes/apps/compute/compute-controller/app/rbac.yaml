@@ -68,9 +68,10 @@ subjects:
     name: compute-controller
     namespace: compute
 ---
-# Strictly named inference scaling (glimmer15-mia Deployment and
-# glm53-native-tp2 LeaderWorkerSet) plus read-only pod observation in inference.
-# Zero secrets access and zero direct inference pod deletion.
+# Strictly named inference scaling (glimmer15-mia Deployment/scale and
+# glm53-native-tp2 LeaderWorkerSet/scale) plus read-only parent observation and
+# pod listing in inference. Zero write access on parent Deployment/LWS specs,
+# zero secrets access, and zero direct inference pod deletion.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -78,11 +79,19 @@ metadata:
   namespace: inference
 rules:
   - apiGroups: ["apps"]
-    resources: ["deployments", "deployments/scale"]
+    resources: ["deployments"]
+    resourceNames: ["glimmer15-mia"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
     resourceNames: ["glimmer15-mia"]
     verbs: ["get", "patch", "update"]
   - apiGroups: ["leaderworkerset.x-k8s.io"]
-    resources: ["leaderworkersets", "leaderworkersets/scale"]
+    resources: ["leaderworkersets"]
+    resourceNames: ["glm53-native-tp2"]
+    verbs: ["get"]
+  - apiGroups: ["leaderworkerset.x-k8s.io"]
+    resources: ["leaderworkersets/scale"]
     resourceNames: ["glm53-native-tp2"]
     verbs: ["get", "patch", "update"]
   - apiGroups: [""]

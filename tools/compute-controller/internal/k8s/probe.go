@@ -14,6 +14,13 @@ import (
 	"github.com/kelchm/home-lab/tools/compute-controller/internal/types"
 )
 
+const (
+	// DefaultSmokeProbeTimeout bounds each post-restoration inference smoke
+	// check so a hung backend fails cleanly well below /healthz staleness.
+	DefaultSmokeProbeTimeout = 15 * time.Second
+	defaultSmokeMaxTokens    = 16
+)
+
 // SmokeProbeConfig configures real-token post-restoration inference smoke checks.
 type SmokeProbeConfig struct {
 	// BaseURLs maps canonical model IDs to their inference Service base URLs
@@ -21,24 +28,30 @@ type SmokeProbeConfig struct {
 	BaseURLs map[string]string
 	// APIKeyFiles maps canonical model IDs to optional Bearer token file paths.
 	APIKeyFiles map[string]string
+	Timeout     time.Duration
 	HTTPClient  *http.Client
 }
 
 // HTTPSmokeProbe implements reconciler.InferenceProbe by issuing a real,
-// non-cached /v1/chat/completions request (max_tokens: 1, temperature: 0)
-// and requiring HTTP 200 with a non-empty generated choice.
+// non-cached /v1/chat/completions request (max_tokens: 16, temperature: 0)
+// and requiring HTTP 200 with completion tokens or non-empty choice output.
 type HTTPSmokeProbe struct {
-	cfg    SmokeProbeConfig
-	client *http.Client
+	cfg     SmokeProbeConfig
+	timeout time.Duration
+	client  *http.Client
 }
 
 // NewHTTPSmokeProbe creates an HTTPSmokeProbe.
 func NewHTTPSmokeProbe(cfg SmokeProbeConfig) *HTTPSmokeProbe {
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = DefaultSmokeProbeTimeout
+	}
 	hc := cfg.HTTPClient
 	if hc == nil {
-		hc = &http.Client{Timeout: 60 * time.Second}
+		hc = &http.Client{Timeout: timeout}
 	}
-	return &HTTPSmokeProbe{cfg: cfg, client: hc}
+	return &HTTPSmokeProbe{cfg: cfg, timeout: timeout, client: hc}
 }
 
 type chatCompletionRequest struct {
@@ -63,6 +76,9 @@ type chatCompletionResponse struct {
 			Reasoning        string `json:"reasoning"`
 		} `json:"message"`
 	} `json:"choices"`
+	Usage *struct {
+		CompletionTokens int `json:"completion_tokens"`
+	} `json:"usage,omitempty"`
 }
 
 // SmokeTest verifies that model serves a real non-cached completion token.
@@ -73,12 +89,19 @@ func (p *HTTPSmokeProbe) SmokeTest(ctx context.Context, model string) error {
 		return fmt.Errorf("no smoke-test base URL configured for model %s", canon)
 	}
 
+	probeCtx := ctx
+	var cancel context.CancelFunc
+	if p.timeout > 0 {
+		probeCtx, cancel = context.WithTimeout(ctx, p.timeout)
+		defer cancel()
+	}
+
 	payload, err := json.Marshal(chatCompletionRequest{
 		Model: canon,
 		Messages: []chatMessage{
 			{Role: "user", Content: "Reply with OK."},
 		},
-		MaxTokens:   1,
+		MaxTokens:   defaultSmokeMaxTokens,
 		Temperature: 0,
 		Stream:      false,
 	})
@@ -87,7 +110,7 @@ func (p *HTTPSmokeProbe) SmokeTest(ctx context.Context, model string) error {
 	}
 
 	endpoint := strings.TrimRight(baseURL, "/") + "/v1/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
@@ -128,12 +151,13 @@ func (p *HTTPSmokeProbe) SmokeTest(ctx context.Context, model string) error {
 	}
 
 	ch := parsed.Choices[0]
+	hasTokens := parsed.Usage != nil && parsed.Usage.CompletionTokens > 0
 	hasOutput := strings.TrimSpace(ch.Message.Content) != "" ||
 		strings.TrimSpace(ch.Message.ReasoningContent) != "" ||
 		strings.TrimSpace(ch.Message.Reasoning) != "" ||
 		strings.TrimSpace(ch.Text) != ""
-	if !hasOutput {
-		return fmt.Errorf("smoke test for %s returned empty choice content", canon)
+	if !hasTokens && !hasOutput {
+		return fmt.Errorf("smoke test for %s returned empty choice content and zero completion tokens", canon)
 	}
 	return nil
 }
