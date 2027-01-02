@@ -360,3 +360,93 @@ spec:
           annotations:
             summary: VictoriaLogs stream creation is abnormally high
             description: More than 500 streams were created in one hour. Look for volatile stream fields, duplicated collectors, or runaway pod churn.
+
+    - name: compute-platform
+      labels:
+        cluster: k8s-prod
+      rules:
+        # Talos OOMConfig is disabled on DGX Sparks, making spark-memguard the
+        # sole userspace unified-memory guard protecting primary inference.
+        # Ending in MetricsMissing and preserving (cluster, instance) lets
+        # one-alert-per-machine hold this back under KubeNodeDown and
+        # KubeNodeCordoned during Spark outages or planned maintenance.
+        - alert: SparkMemGuardMetricsMissing
+          expr: |
+            group by (cluster, instance) (
+              node_uname_info{cluster="k8s-prod", job="node-exporter", machine="aarch64", instance=~"k8s-prod-spark-.*"}
+            )
+            unless on (cluster, instance)
+            (max by (cluster, instance) (up{cluster="k8s-prod", job="spark-memguard"}) == 1)
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: spark-memguard metrics are missing on {{ $labels.instance }}
+            description: No healthy spark-memguard scrape target has answered on {{ $labels.instance }} for five minutes. With Talos OOMConfig disabled on DGX Sparks, spark-memguard is the sole userspace unified-memory guard protecting primary inference. Check the kube-system/spark-memguard DaemonSet pod, /healthz, and vmagent scraping.
+
+        # Catches a wedged guard loop even if the HTTP /metrics server still
+        # responds 200. Normal tick interval is 250ms and scrape interval is 15s.
+        - alert: SparkMemGuardStaleTick
+          expr: |
+            (
+              time()
+              - max by (cluster, instance) (
+                  spark_memguard_last_tick_timestamp_seconds{cluster="k8s-prod", job="spark-memguard"}
+                )
+            ) > 30
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: spark-memguard sampling loop is stale on {{ $labels.instance }}
+            description: 'spark-memguard on {{ $labels.instance }} has not completed a memory sampling tick in {{ printf "%.0f" $value }} seconds (threshold: 30s). The /metrics endpoint may still answer while the guard loop is blocked or failing to read /proc memory telemetry.'
+
+        # Without a synced Pod cache, spark-memguard skips policy evaluation
+        # because it cannot classify PriorityClasses or protect primary inference.
+        - alert: SparkMemGuardPodCacheUnsynced
+          expr: |
+            min by (cluster, instance) (
+              spark_memguard_pod_cache_synced{cluster="k8s-prod", job="spark-memguard"}
+            ) == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: spark-memguard pod cache is unsynced on {{ $labels.instance }}
+            description: spark-memguard on {{ $labels.instance }} has reported spark_memguard_pod_cache_synced=0 for five minutes. Without a synced local Pod cache, spark-memguard cannot classify PriorityClasses or enforce unified-memory shedding. Inspect pod logs, kube-apiserver connectivity, and spark-memguard RBAC.
+
+        # Dual-severity split by exact mode label emitted in tools/spark-memguard:
+        # armed enforcement (mode="enforce") notifies as warning; soak decisions
+        # (mode="dry_run") surface as info without paging Pushover.
+        - alert: SparkMemGuardShedTriggered
+          expr: |
+            sum by (cluster, instance, mode, tier, priority_class) (
+              increase(spark_memguard_shed_total{cluster="k8s-prod", job="spark-memguard", mode="enforce"}[15m])
+            ) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: spark-memguard shed a {{ $labels.priority_class }} pod on {{ $labels.instance }} ({{ $labels.tier }})
+            description: spark-memguard recorded at least one enforce-mode {{ $labels.tier }} shedding decision for PriorityClass {{ $labels.priority_class }} on {{ $labels.instance }} in the last 15 minutes. Inspect spark-memguard logs and unified memory pressure on the Spark worker.
+
+        - alert: SparkMemGuardShedTriggered
+          expr: |
+            sum by (cluster, instance, mode, tier, priority_class) (
+              increase(spark_memguard_shed_total{cluster="k8s-prod", job="spark-memguard", mode="dry_run"}[15m])
+            ) > 0
+          labels:
+            severity: info
+          annotations:
+            summary: spark-memguard would shed a {{ $labels.priority_class }} pod on {{ $labels.instance }} ({{ $labels.tier }}, dry-run)
+            description: spark-memguard recorded at least one dry-run {{ $labels.tier }} WOULD_SHED decision for PriorityClass {{ $labels.priority_class }} on {{ $labels.instance }} in the last 15 minutes. Review spark-memguard logs and unified memory headroom before arming enforcement.
+
+        # Catches both scrape failure (up == 0) and missing metrics target so a
+        # Kueue controller outage cannot silently strand compute or build-jobs queues.
+        - alert: KueueControllerDown
+          expr: absent(up{cluster="k8s-prod", job="kueue-controller-manager-metrics-service"} == 1)
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Kueue controller manager is down
+            description: No healthy kueue-controller-manager-metrics-service scrape target has answered for five minutes. Queued workloads in compute and build-jobs will remain pending until the controller recovers. Check the kube-system/kueue-controller-manager Deployment, pods, and ServiceMonitor.
