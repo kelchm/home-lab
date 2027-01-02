@@ -1,0 +1,12 @@
+---
+# Cap aggregate local NVMe scratch PVCs in build-jobs (for example `rig build
+# --scratch`) so ephemeral build caches cannot starve /var/mnt/spark-data,
+# which also backs Hugging Face model caches, TensorFold data, and the shared
+# BuildKit cache alongside compute's 1Ti spark-scratch-storage quota.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: spark-scratch-storage
+spec:
+  hard:
+    spark-nvme-scratch.storageclass.storage.k8s.io/requests.storage: "512Gi"
