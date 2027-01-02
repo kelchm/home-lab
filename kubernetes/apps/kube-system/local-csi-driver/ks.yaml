@@ -7,11 +7,12 @@ spec:
   # Activated 2027-01-02 after verifying all three activation gates:
   # 1. XFS `prjquota` live on /var/mnt/spark-data on both k8s-prod-spark-1 and
   #    k8s-prod-spark-2 following one-at-a-time powercycle reboots.
-  # 2. `compute/ResourceQuota/spark-scratch-storage` active (1Ti cap on
-  #    `spark-nvme-scratch.storageclass.storage.k8s.io/requests.storage`);
-  #    scylladb/local-csi-driver v1.0.1 computes available capacity from total
-  #    filesystem blocks minus CSI reservations, so aggregate CSI allocations
-  #    must remain bounded externally.
+  # 2. `compute/ResourceQuota/spark-scratch-storage` (1Ti) and
+  #    `build-jobs/ResourceQuota/spark-scratch-storage` (512Gi) active on
+  #    `spark-nvme-scratch.storageclass.storage.k8s.io/requests.storage` (1.5Ti
+  #    combined cap); scylladb/local-csi-driver v1.0.1 computes available
+  #    capacity from total filesystem blocks minus CSI reservations, so
+  #    aggregate CSI allocations must remain bounded externally.
   # 3. `NodeFilesystemSpaceFillingUp` and `NodeFilesystemAlmostOutOfSpace`
   #    alerts on `job="node-exporter"` active for /var/mnt/spark-data.
   healthChecks:
