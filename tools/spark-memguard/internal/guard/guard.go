@@ -262,11 +262,10 @@ func (g *Guard) Tick(now time.Time) (TickResult, error) {
 	if g.cfg.DryRun {
 		mode = "dry_run"
 		event = "WOULD_SHED"
-	}
-
-	g.metrics.IncShed(mode, string(decision.Tier), priorityClass)
-
-	if !g.cfg.DryRun {
+		g.evaluator.RecordDryRunShed(now, decision.Tier)
+		g.metrics.IncShed(mode, string(decision.Tier), priorityClass)
+	} else {
+		signaledPIDs := make([]int, 0, len(decision.Victim.ContainerPIDs))
 		for _, pid := range decision.Victim.ContainerPIDs {
 			if sigErr := g.signaller.Send(pid, decision.Victim.UID, decision.Signal); sigErr != nil {
 				res.SignalErrs++
@@ -280,7 +279,12 @@ func (g *Guard) Tick(now time.Time) (TickResult, error) {
 				)
 			} else {
 				res.SignalsSent++
+				signaledPIDs = append(signaledPIDs, pid)
 			}
+		}
+		if len(signaledPIDs) > 0 {
+			g.evaluator.CommitShed(now, decision, signaledPIDs...)
+			g.metrics.IncShed(mode, string(decision.Tier), priorityClass)
 		}
 	}
 

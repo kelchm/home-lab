@@ -199,6 +199,16 @@ func TestUnclassedInferenceAndGLMLabelAlwaysProtected(t *testing.T) {
 			ContainerPIDs:     []int{1003},
 		},
 		{
+			UID:               "uid-defaulted-glimmer",
+			Name:              "glimmer-15",
+			Namespace:         "inference",
+			PriorityClassName: "workload-default",
+			Priority:          PriorityWorkloadDefault,
+			WorkingSetBytes:   20 * giB,
+			HasGPU:            true,
+			ContainerPIDs:     []int{1006},
+		},
+		{
 			UID:               "uid-primary-inference",
 			Name:              "glm-migrated",
 			Namespace:         "inference",
@@ -217,6 +227,23 @@ func TestUnclassedInferenceAndGLMLabelAlwaysProtected(t *testing.T) {
 		if eval.Eligible(c, TierSoft) || eval.Eligible(c, TierHard) {
 			t.Errorf("expected %s to be ineligible in both soft and hard tiers", c.UID)
 		}
+	}
+
+	// Verify an unmigrated Glimmer pod defaulted to workload-default (priority 0)
+	// in namespace inference is never shed during full soft- or hard-tier evaluation.
+	base := time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)
+	defaultedGlimmer := []Candidate{protectedCases[3]}
+	softEval := NewEvaluator(DefaultConfig())
+	softEval.Evaluate(base, 8*giB, 20*giB, defaultedGlimmer)
+	softDec := softEval.Evaluate(base.Add(1*time.Second), 8*giB, 20*giB, defaultedGlimmer)
+	if softDec.Action || !softDec.NoEligibleVictim {
+		t.Fatalf("expected defaulted Glimmer pod to be protected in soft tier, got %+v", softDec)
+	}
+	hardEval := NewEvaluator(DefaultConfig())
+	hardEval.Evaluate(base, 5*giB, 20*giB, defaultedGlimmer)
+	hardDec := hardEval.Evaluate(base.Add(500*time.Millisecond), 5*giB, 20*giB, defaultedGlimmer)
+	if hardDec.Action || !hardDec.NoEligibleVictim {
+		t.Fatalf("expected defaulted Glimmer pod to be protected in hard tier, got %+v", hardDec)
 	}
 
 	// Explicitly classified inference-secondary IS eligible in TierHard (not TierSoft).
@@ -340,6 +367,7 @@ func TestStuckSoftVictimWaitsDuringGraceThenAdvancesToNextCandidate(t *testing.T
 	if !dec.Action || dec.Tier != TierSoft || dec.Signal != SignalTerm || dec.Victim.UID != "uid-stuck" {
 		t.Fatalf("first soft decision = %+v, want TierSoft SIGTERM on uid-stuck", dec)
 	}
+	eval.CommitShed(base.Add(1*time.Second), dec)
 
 	// While within 5s SoftTermGrace (e.g., at t=4.5s, 3.5s after SIGTERM), uid-stuck
 	// is still alive -> evaluator waits instead of looping or killing uid-next early.
@@ -358,6 +386,7 @@ func TestStuckSoftVictimWaitsDuringGraceThenAdvancesToNextCandidate(t *testing.T
 	if !dec.Action || dec.Tier != TierSoft || dec.Signal != SignalTerm || dec.Victim.UID != "uid-next" {
 		t.Fatalf("expected Tier 1 to advance to uid-next after SoftTermGrace, got %+v", dec)
 	}
+	eval.CommitShed(base.Add(6250*time.Millisecond), dec)
 
 	// If pressure escalates to Tier 2 (< 6 GiB), uid-stuck IS immediately eligible
 	// for SIGKILL escalation even though it was skipped in Tier 1.
@@ -397,6 +426,7 @@ func TestHardTierWaitsForSignaledPIDsToExitAndResetsSustainTimer(t *testing.T) {
 	if !dec.Action || dec.Tier != TierHard || dec.Signal != SignalKill || dec.Victim.UID != "uid-a" {
 		t.Fatalf("expected TierHard SIGKILL on uid-a, got %+v", dec)
 	}
+	eval.CommitShed(base.Add(500*time.Millisecond), dec)
 
 	// For the next 2s while podA's PID 7001 is still tearing down, Tier 2 MUST wait
 	// and never over-kill podB even though HardCooldown (1s) has passed.
@@ -609,5 +639,117 @@ func TestTier2EscalatesToSigkillAndExcludesPauseOnlyPods(t *testing.T) {
 	}
 	if dec.Victim.UID != "uid-glimmer" {
 		t.Fatalf("expected uid-glimmer victim, got %s", dec.Victim.UID)
+	}
+}
+
+func TestHardVictimExitWaitSuppressesSoftTierUntilExit(t *testing.T) {
+	base := time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)
+	eval := NewEvaluator(DefaultConfig())
+
+	podA := Candidate{
+		UID:               "uid-a",
+		Name:              "batch-a",
+		Namespace:         "build",
+		PriorityClassName: "compute-batch",
+		Priority:          PriorityComputeBatch,
+		WorkingSetBytes:   8 * giB,
+		ContainerPIDs:     []int{8001},
+	}
+	podB := Candidate{
+		UID:               "uid-b",
+		Name:              "batch-b",
+		Namespace:         "build",
+		PriorityClassName: "compute-batch",
+		Priority:          PriorityComputeBatch,
+		WorkingSetBytes:   4 * giB,
+		ContainerPIDs:     []int{8002},
+	}
+
+	// Sustain 500ms at 5 GiB -> Tier 2 SIGKILLs podA.
+	eval.Evaluate(base, 5*giB, 12*giB, []Candidate{podA, podB})
+	dec := eval.Evaluate(base.Add(500*time.Millisecond), 5*giB, 12*giB, []Candidate{podA, podB})
+	if !dec.Action || dec.Tier != TierHard || dec.Signal != SignalKill || dec.Victim.UID != "uid-a" {
+		t.Fatalf("expected TierHard SIGKILL on uid-a, got %+v", dec)
+	}
+	eval.CommitShed(base.Add(500*time.Millisecond), dec)
+
+	// Recover to 7.5 GiB (soft-tier band: >= 6 GiB and < 10 GiB) while podA's
+	// SIGKILLed PID 8001 is still exiting. Soft-tier SIGTERM on podB MUST be
+	// suppressed for the entire exit wait, even past SoftSustain (1s) and
+	// HardCooldown (1s).
+	for _, offset := range []time.Duration{
+		750 * time.Millisecond,
+		1500 * time.Millisecond,
+		2000 * time.Millisecond,
+		2500 * time.Millisecond,
+	} {
+		dec = eval.Evaluate(base.Add(offset), 7*giB+512*miB, 12*giB, []Candidate{podA, podB})
+		if dec.Action {
+			t.Fatalf("unexpected shed on %s (%s) at %s while SIGKILLed uid-a was still exiting",
+				dec.Victim.UID, dec.Signal, offset)
+		}
+		if !dec.WaitingForExit || dec.WaitingVictimUID != "uid-a" {
+			t.Fatalf("expected WaitingForExit on uid-a at %s, got %+v", offset, dec)
+		}
+	}
+
+	// At t=2.75s, podA finishes exiting while EffectiveAvail remains at 7.5 GiB.
+	// Soft sustain timer must start fresh after podA exits.
+	dec = eval.Evaluate(base.Add(2750*time.Millisecond), 7*giB+512*miB, 4*giB, []Candidate{podB})
+	if dec.Action {
+		t.Fatalf("expected fresh SoftSustain window after uid-a exited, got immediate shed on %s", dec.Victim.UID)
+	}
+	dec = eval.Evaluate(base.Add(3500*time.Millisecond), 7*giB+512*miB, 4*giB, []Candidate{podB})
+	if dec.Action {
+		t.Fatalf("expected podB to wait full 1s SoftSustain after uid-a exited, got shed at 750ms")
+	}
+
+	// After full 1s SoftSustain post-exit (t=3.75s), Tier 1 may now SIGTERM podB.
+	dec = eval.Evaluate(base.Add(3750*time.Millisecond), 7*giB+512*miB, 4*giB, []Candidate{podB})
+	if !dec.Action || dec.Tier != TierSoft || dec.Signal != SignalTerm || dec.Victim.UID != "uid-b" {
+		t.Fatalf("expected TierSoft SIGTERM on uid-b after uid-a exited and SoftSustain elapsed, got %+v", dec)
+	}
+}
+
+func TestEvaluateWithoutCommitDoesNotRecordHistory(t *testing.T) {
+	base := time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)
+	eval := NewEvaluator(DefaultConfig())
+
+	cands := []Candidate{
+		{
+			UID:               "uid-batch",
+			Name:              "batch-worker",
+			Namespace:         "build",
+			PriorityClassName: "compute-batch",
+			Priority:          PriorityComputeBatch,
+			WorkingSetBytes:   4 * giB,
+			ContainerPIDs:     []int{9001},
+		},
+		{
+			UID:               "uid-glimmer",
+			Name:              "glimmer-15",
+			Namespace:         "inference",
+			PriorityClassName: "inference-secondary",
+			Priority:          PriorityInferenceSecondary,
+			WorkingSetBytes:   8 * giB,
+			HasGPU:            true,
+			ContainerPIDs:     []int{9002},
+		},
+	}
+
+	eval.Evaluate(base, 5*giB, 12*giB, cands)
+	dec := eval.Evaluate(base.Add(500*time.Millisecond), 5*giB, 12*giB, cands)
+	if !dec.Action || dec.Victim.UID != "uid-batch" {
+		t.Fatalf("expected initial decision on uid-batch, got %+v", dec)
+	}
+
+	// Without calling CommitShed (e.g., blocked by migration gate or failed signal),
+	// later ticks past HardKillWait must NOT wait on uid-batch or skip to uid-glimmer.
+	dec = eval.Evaluate(base.Add(6*time.Second), 5*giB, 12*giB, cands)
+	if dec.WaitingForExit {
+		t.Fatalf("uncommitted decision must not enter WaitingForExit, got %+v", dec)
+	}
+	if !dec.Action || dec.Victim.UID != "uid-batch" {
+		t.Fatalf("uncommitted decision must still select uid-batch, got %+v", dec)
 	}
 }

@@ -253,12 +253,11 @@ func (e *Evaluator) IsProtected(c Candidate) bool {
 	if c.Labels[InferenceModelLabelKey] == PrimaryInferenceModelValue {
 		return true
 	}
-	// Always protect inference-primary and unclassed pods in namespace inference
-	// as a fail-safe against unmigrated GLM/Glimmer workloads.
-	if c.Namespace == InferenceNamespace {
-		if c.PriorityClassName == InferencePrimaryClassName || c.PriorityClassName == "" {
-			return true
-		}
+	// Always protect every pod in namespace inference unless explicitly
+	// classified as inference-secondary, as a fail-safe against unmigrated or
+	// defaulted workloads (for example, workload-default after PR #2188).
+	if c.Namespace == InferenceNamespace && c.PriorityClassName != InferenceSecondaryClassName {
+		return true
 	}
 	return false
 }
@@ -343,7 +342,10 @@ func (e *Evaluator) RecordIdle(now time.Time, effectiveAvail, kubepodsWS uint64)
 	}
 }
 
-// Evaluate processes one telemetry sample and returns the shedding decision.
+// Evaluate processes one telemetry sample and returns the shedding decision
+// without mutating victim shedding history or cooldowns. Callers must call
+// CommitShed only after signals are actually sent in enforcement mode (or
+// RecordDryRunShed in dry-run mode).
 func (e *Evaluator) Evaluate(now time.Time, effectiveAvail, kubepodsWS uint64, candidates []Candidate) Decision {
 	unchargedGPU, availDrop, wsRise := e.recordSample(now, effectiveAvail, kubepodsWS)
 	hardVictimExited := e.reconcileAttempts(now, candidates)
@@ -360,9 +362,10 @@ func (e *Evaluator) Evaluate(now time.Time, effectiveAvail, kubepodsWS uint64, c
 		KubepodsWSRiseBytes:  wsRise,
 	}
 
-	if effectiveAvail < e.cfg.HardThresholdBytes {
-		// Wait for any in-flight SIGKILL victim's PIDs to exit before killing a
-		// second pod, and keep sustain timers reset while waiting.
+	if effectiveAvail < e.cfg.HardThresholdBytes || effectiveAvail < e.cfg.SoftThresholdBytes {
+		// Wait for any in-flight SIGKILL victim's PIDs to exit before shedding
+		// another pod in either tier (hard or soft), and keep both sustain
+		// timers reset while waiting.
 		if waitingUID, waiting := e.waitingHardVictim(now); waiting {
 			e.hardBreachSince = time.Time{}
 			e.softBreachSince = time.Time{}
@@ -371,6 +374,9 @@ func (e *Evaluator) Evaluate(now time.Time, effectiveAvail, kubepodsWS uint64, c
 			base.WaitingVictimUID = waitingUID
 			return base
 		}
+	}
+
+	if effectiveAvail < e.cfg.HardThresholdBytes {
 		if e.hardBreachSince.IsZero() {
 			e.hardBreachSince = now
 		}
@@ -526,25 +532,41 @@ func (e *Evaluator) selectForTier(now time.Time, tier Tier, sig Signal, candidat
 	}
 
 	ranked := RankCandidates(eligible, base.UnchargedGPUPressure)
-	victim := ranked[0]
 	base.Action = true
-	base.Victim = victim
+	base.Victim = ranked[0]
 	base.Ranked = ranked
+	return base
+}
 
-	att, ok := e.attempts[victim.UID]
+// CommitShed records victim shedding history, cooldown timestamps, and breach
+// timer resets after signals have actually been delivered in enforcement mode.
+// When signaledPIDs is empty, it defaults to dec.Victim.ContainerPIDs.
+func (e *Evaluator) CommitShed(now time.Time, dec Decision, signaledPIDs ...int) {
+	if !dec.Action || dec.Victim.UID == "" {
+		return
+	}
+	pids := signaledPIDs
+	if len(pids) == 0 {
+		pids = dec.Victim.ContainerPIDs
+	}
+	if len(pids) == 0 {
+		return
+	}
+
+	att, ok := e.attempts[dec.Victim.UID]
 	if !ok {
 		att = &shedAttempt{}
-		e.attempts[victim.UID] = att
+		e.attempts[dec.Victim.UID] = att
 	}
-	att.lastTier = tier
-	att.lastSignal = sig
+	att.lastTier = dec.Tier
+	att.lastSignal = dec.Signal
 	att.attempts++
-	att.signaledPIDs = make(map[int]struct{}, len(victim.ContainerPIDs))
-	for _, pid := range victim.ContainerPIDs {
+	att.signaledPIDs = make(map[int]struct{}, len(pids))
+	for _, pid := range pids {
 		att.signaledPIDs[pid] = struct{}{}
 	}
 
-	if tier == TierHard {
+	if dec.Tier == TierHard {
 		att.killSentAt = now
 		e.lastHardShedAt = now
 		e.hardBreachSince = time.Time{}
@@ -554,7 +576,19 @@ func (e *Evaluator) selectForTier(now time.Time, tier Tier, sig Signal, candidat
 		e.lastSoftShedAt = now
 		e.softBreachSince = time.Time{}
 	}
-	return base
+}
+
+// RecordDryRunShed updates cooldown timestamps and resets breach timers for a
+// dry-run WOULD_SHED decision without mutating victim shedding history.
+func (e *Evaluator) RecordDryRunShed(now time.Time, tier Tier) {
+	if tier == TierHard {
+		e.lastHardShedAt = now
+		e.hardBreachSince = time.Time{}
+		e.softBreachSince = time.Time{}
+	} else if tier == TierSoft {
+		e.lastSoftShedAt = now
+		e.softBreachSince = time.Time{}
+	}
 }
 
 func (e *Evaluator) recordSample(now time.Time, effectiveAvail, kubepodsWS uint64) (unchargedGPU bool, availDrop, wsRise int64) {
