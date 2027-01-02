@@ -12,9 +12,11 @@
 #   kubernetes/apps/build-jobs/kueue-queues/app, and job-requests-policy.yaml
 #   strictly with kubeconform (against both Kubernetes and Kueue CRD schemas).
 # - Assert queue topology, zero "default" LocalQueues (preventing Kueue
-#   pod_webhook.go unlabeled pod capture), queued Job memory request enforcement
-#   VAP, parked spark-2 quota, core-general N-1 CPU margin, build-jobs isolation,
-#   flavor references, cluster-scoped metadata hygiene, and cohort safety.
+#   pod_webhook.go unlabeled pod capture), queued Job requests.memory /
+#   requests.cpu / Spark limits.memory enforcement VAP, build-jobs Pod-only
+#   LimitRange, parked spark-2 quota, core-general shared x86 N-1 CPU margin,
+#   build-jobs isolation, flavor references, cluster-scoped metadata hygiene,
+#   and cohort safety.
 
 set -o errexit
 set -o nounset
@@ -232,6 +234,13 @@ PY
 
     kubeconform \
         -strict \
+        -kubernetes-version "${K8S_VERSION}" \
+        -schema-location "${SCHEMA_DIR}" \
+        -summary \
+        "${BUILD_JOBS_DIR}/limitrange.yaml"
+
+    kubeconform \
+        -strict \
         -ignore-missing-schemas \
         -kubernetes-version "${K8S_VERSION}" \
         -schema-location "${SCHEMA_DIR}" \
@@ -322,15 +331,42 @@ PY
         ([.spec.dependsOn[] | select(.name == "compute-kueue-queues" and .namespace == "compute")] | length) == 1
     ' "${BUILD_JOBS_QUEUES_DIR}/ks.yaml" > /dev/null
 
-    # H2: Verify ValidatingAdmissionPolicy + Binding enforce explicit requests.memory
-    # on queued batch/v1 Jobs in kueue.x-k8s.io/managed namespaces with Deny action.
+    # Verify build-jobs Pod-only LimitRange matches compute-safe-defaults
+    # (no type: Container and no default/defaultRequest entries).
+    if yq eval --exit-status '
+        select(.kind == "LimitRange") |
+        .spec.limits[] | select(.type == "Container")
+    ' "${tmpdir}/build-jobs.yaml" >/dev/null 2>&1; then
+        echo "build-jobs LimitRange must not contain any type: Container entry." >&2
+        return 1
+    fi
+
+    yq eval --exit-status '
+        select(.kind == "LimitRange" and .metadata.name == "build-jobs-safe-defaults") |
+        .metadata.namespace == "build-jobs" and
+        ([.spec.limits[] | select(has("default") or has("defaultRequest"))] | length) == 0 and
+        ([.spec.limits[] | select(.type == "Container")] | length) == 0 and
+        ([.spec.limits[] | select(.type == "Pod" and .min.memory == "64Mi" and .max.memory == "112Gi" and .max["ephemeral-storage"] == "100Gi")] | length) == 1
+    ' "${tmpdir}/build-jobs.yaml" > /dev/null
+
+    # H2 + Round-2: Verify ValidatingAdmissionPolicy + Binding enforce explicit
+    # positive requests.memory and requests.cpu across containers and
+    # initContainers, plus explicit bounded limits.memory on Spark queues
+    # (spark, spark-exclusive) for queued batch/v1 Jobs in
+    # kueue.x-k8s.io/managed namespaces with Deny action.
     yq eval --exit-status '
         select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "kueue-job-memory-requests") |
         .spec.failurePolicy == "Fail" and
         (.spec.matchConstraints.resourceRules[0].apiGroups | join(",")) == "batch" and
         (.spec.matchConstraints.resourceRules[0].apiVersions | join(",")) == "v1" and
         (.spec.matchConstraints.resourceRules[0].resources | join(",")) == "jobs" and
-        (.spec.validations | length) >= 1
+        (.spec.validations | length) == 3 and
+        ([.spec.variables[] | select(.name == "allContainersHaveMemoryRequest" and (.expression | contains("initContainers")))] | length) == 1 and
+        ([.spec.variables[] | select(.name == "hasPodLevelCpuRequest" and (.expression | contains("\"cpu\"")))] | length) == 1 and
+        ([.spec.variables[] | select(.name == "allContainersHaveCpuRequest" and (.expression | contains("\"cpu\"")) and (.expression | contains("initContainers")))] | length) == 1 and
+        ([.spec.variables[] | select(.name == "isSparkQueue" and (.expression | contains("\"spark\"")) and (.expression | contains("\"spark-exclusive\"")))] | length) == 1 and
+        ([.spec.variables[] | select(.name == "podLevelMemoryLimitBounded" and (.expression | contains("limits[\"memory\"]")) and (.expression | contains("compareTo")))] | length) == 1 and
+        ([.spec.variables[] | select(.name == "allContainersHaveBoundedSparkMemoryLimit" and (.expression | contains("limits[\"memory\"]")) and (.expression | contains("initContainers")) and (.expression | contains("compareTo")))] | length) == 1
     ' "${tmpdir}/queues.yaml" > /dev/null
 
     yq eval --exit-status '
@@ -350,10 +386,13 @@ PY
         return 1
     fi
 
-    # M3: Verify core-general respects the 4.41 CPU N-1 drain margin (nominalQuota == "4").
+    # M3 + Round-2: Verify core-general caps core-x86 CPU at "1" so combined
+    # x86 reservations (1.0 core-general + 0.5 Kueue + 0.075 ARC + 2.50 two
+    # x86 ARC Kata runners = 4.075 CPUs) fit inside the 4.41 CPU N-1 drain
+    # margin across k8s-prod-1..3.
     yq eval --exit-status '
         select(.kind == "ClusterQueue" and .metadata.name == "core-general") |
-        ([.spec.resourceGroups[].flavors[] | select(.name == "core-x86") | .resources[] | select(.name == "cpu" and .nominalQuota == "4")] | length) == 1
+        ([.spec.resourceGroups[].flavors[] | select(.name == "core-x86") | .resources[] | select(.name == "cpu" and .nominalQuota == "1")] | length) == 1
     ' "${tmpdir}/queues.yaml" > /dev/null
 
     # M2: Verify spark-residual keeps spark-1 at 28Gi/1 GPU with borrowingLimit "0"
