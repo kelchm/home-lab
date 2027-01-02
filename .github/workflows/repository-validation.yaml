@@ -118,6 +118,7 @@ jobs:
               - 'scripts/ci/validate-cilium-policies.sh'
               - 'scripts/ci/test-validate-unsafe-sysctls.sh'
               - 'scripts/ci/validate-unsafe-sysctls.sh'
+              - 'scripts/ci/validate-compute-guardrails.sh'
               - 'scripts/ci/fetch-kubeconform-schemas.sh'
               - 'talos/patches/global/machine-kubelet.yaml'
             labels:
@@ -358,7 +359,7 @@ jobs:
         if: needs.pre-job.outputs.kubernetes_changed == 'true'
         uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
-          install_args: "aqua:fluxcd/flux2 aqua:yannh/kubeconform aqua:mikefarah/yq aqua:prometheus/prometheus aqua:prometheus/alertmanager"
+          install_args: "aqua:fluxcd/flux2 aqua:kubernetes-sigs/kustomize aqua:yannh/kubeconform aqua:mikefarah/yq aqua:prometheus/prometheus aqua:prometheus/alertmanager"
 
       - name: Validate PVE backup alerts
         if: needs.pre-job.outputs.kubernetes_changed == 'true'
@@ -467,6 +468,12 @@ jobs:
         run: |
           scripts/ci/test-validate-unsafe-sysctls.sh
           scripts/ci/validate-unsafe-sysctls.sh
+
+      - name: Validate compute namespace and admission guardrails
+        if: needs.pre-job.outputs.kubernetes_changed == 'true'
+        env:
+          KUBECONFORM_SCHEMA_DIR: ${{ runner.temp }}/kubeconform-schemas
+        run: scripts/ci/validate-compute-guardrails.sh
 
       - name: No Kubernetes changes
         if: needs.pre-job.outputs.kubernetes_changed != 'true'

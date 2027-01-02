@@ -30,15 +30,6 @@ spec:
         expression: >-
           !has(object.spec.ttlSecondsAfterFinished) ?
             Object{spec: Object.spec{ttlSecondsAfterFinished: 86400}} : Object{}
-    # Default backoffLimit to 3 when unset. Because kube-apiserver's
-    # SetDefaults_JobSpec populates 6 before admission on non-indexed jobs,
-    # lower the default 6 to 3 while preserving indexed jobs and explicit values.
-    - patchType: ApplyConfiguration
-      applyConfiguration:
-        expression: >-
-          (!has(object.spec.backoffLimit) || object.spec.backoffLimit == 6) &&
-          !has(object.spec.backoffLimitPerIndex) ?
-            Object{spec: Object.spec{backoffLimit: 3}} : Object{}
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingAdmissionPolicyBinding
@@ -95,6 +86,372 @@ spec:
       matchLabels:
         compute.home.kelch.io/managed: "true"
 ---
+# Safe Burstable resource defaults and Guaranteed QoS de-promotion for managed
+# compute namespaces. Running defaults here instead of LimitRange default /
+# defaultRequest avoids three LimitRanger hazards:
+# 1. LimitRanger never injects limits.cpu on reinvocation after we strip it.
+# 2. High-memory requests (for example 64Gi without a limit) get
+#    limits.memory = max(16Gi, requests.memory) instead of failing against a
+#    16Gi LimitRange default.
+# 3. Pods using KEP-2837 pod-level spec.resources keep unannotated containers
+#    free of conflicting container-level CPU/memory defaults.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: compute-resource-defaults
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  variables:
+    - name: hasPodLevelResources
+      expression: "has(object.spec.resources)"
+  mutations:
+    # Default container requests.cpu to 1 (never limits.cpu) when pod-level
+    # spec.resources is absent and neither requests.cpu nor limits.cpu is set.
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          !variables.hasPodLevelResources && object.spec.containers.exists(c,
+            !(has(c.resources) && has(c.resources.requests) && "cpu" in c.resources.requests) &&
+            !(has(c.resources) && has(c.resources.limits) && "cpu" in c.resources.limits)
+          ) ?
+            Object{
+              spec: Object.spec{
+                containers: object.spec.containers.filter(c,
+                  !(has(c.resources) && has(c.resources.requests) && "cpu" in c.resources.requests) &&
+                  !(has(c.resources) && has(c.resources.limits) && "cpu" in c.resources.limits)
+                ).map(c,
+                  Object.spec.containers{
+                    name: c.name,
+                    resources: Object.spec.containers.resources{
+                      requests: {"cpu": "1"}
+                    }
+                  }
+                )
+              }
+            } : Object{}
+    # Default container requests.memory to min(4Gi, limits.memory) or 4Gi when
+    # pod-level spec.resources is absent and requests.memory is unset.
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          !variables.hasPodLevelResources && object.spec.containers.exists(c,
+            !(has(c.resources) && has(c.resources.requests) && "memory" in c.resources.requests)
+          ) ?
+            Object{
+              spec: Object.spec{
+                containers: object.spec.containers.filter(c,
+                  !(has(c.resources) && has(c.resources.requests) && "memory" in c.resources.requests)
+                ).map(c,
+                  Object.spec.containers{
+                    name: c.name,
+                    resources: Object.spec.containers.resources{
+                      requests: {
+                        "memory": (has(c.resources) && has(c.resources.limits) && "memory" in c.resources.limits &&
+                          quantity(c.resources.limits["memory"]).compareTo(quantity("4Gi")) < 0) ?
+                            c.resources.limits["memory"] : "4Gi"
+                      }
+                    }
+                  }
+                )
+              }
+            } : Object{}
+    # Default container limits.memory to max(16Gi, requests.memory) when
+    # pod-level spec.resources is absent and limits.memory is unset.
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          !variables.hasPodLevelResources && object.spec.containers.exists(c,
+            !(has(c.resources) && has(c.resources.limits) && "memory" in c.resources.limits)
+          ) ?
+            Object{
+              spec: Object.spec{
+                containers: object.spec.containers.filter(c,
+                  !(has(c.resources) && has(c.resources.limits) && "memory" in c.resources.limits)
+                ).map(c,
+                  Object.spec.containers{
+                    name: c.name,
+                    resources: Object.spec.containers.resources{
+                      limits: {
+                        "memory": (has(c.resources) && has(c.resources.requests) && "memory" in c.resources.requests &&
+                          quantity(c.resources.requests["memory"]).compareTo(quantity("16Gi")) > 0) ?
+                            c.resources.requests["memory"] : "16Gi"
+                      }
+                    }
+                  }
+                )
+              }
+            } : Object{}
+    # Apply the same CPU and memory defaults to initContainers when pod-level
+    # spec.resources is absent.
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          !variables.hasPodLevelResources && has(object.spec.initContainers) && object.spec.initContainers.exists(c,
+            !(has(c.resources) && has(c.resources.requests) && "cpu" in c.resources.requests) &&
+            !(has(c.resources) && has(c.resources.limits) && "cpu" in c.resources.limits)
+          ) ?
+            Object{
+              spec: Object.spec{
+                initContainers: object.spec.initContainers.filter(c,
+                  !(has(c.resources) && has(c.resources.requests) && "cpu" in c.resources.requests) &&
+                  !(has(c.resources) && has(c.resources.limits) && "cpu" in c.resources.limits)
+                ).map(c,
+                  Object.spec.initContainers{
+                    name: c.name,
+                    resources: Object.spec.initContainers.resources{
+                      requests: {"cpu": "1"}
+                    }
+                  }
+                )
+              }
+            } : Object{}
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          !variables.hasPodLevelResources && has(object.spec.initContainers) && object.spec.initContainers.exists(c,
+            !(has(c.resources) && has(c.resources.requests) && "memory" in c.resources.requests)
+          ) ?
+            Object{
+              spec: Object.spec{
+                initContainers: object.spec.initContainers.filter(c,
+                  !(has(c.resources) && has(c.resources.requests) && "memory" in c.resources.requests)
+                ).map(c,
+                  Object.spec.initContainers{
+                    name: c.name,
+                    resources: Object.spec.initContainers.resources{
+                      requests: {
+                        "memory": (has(c.resources) && has(c.resources.limits) && "memory" in c.resources.limits &&
+                          quantity(c.resources.limits["memory"]).compareTo(quantity("4Gi")) < 0) ?
+                            c.resources.limits["memory"] : "4Gi"
+                      }
+                    }
+                  }
+                )
+              }
+            } : Object{}
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          !variables.hasPodLevelResources && has(object.spec.initContainers) && object.spec.initContainers.exists(c,
+            !(has(c.resources) && has(c.resources.limits) && "memory" in c.resources.limits)
+          ) ?
+            Object{
+              spec: Object.spec{
+                initContainers: object.spec.initContainers.filter(c,
+                  !(has(c.resources) && has(c.resources.limits) && "memory" in c.resources.limits)
+                ).map(c,
+                  Object.spec.initContainers{
+                    name: c.name,
+                    resources: Object.spec.initContainers.resources{
+                      limits: {
+                        "memory": (has(c.resources) && has(c.resources.requests) && "memory" in c.resources.requests &&
+                          quantity(c.resources.requests["memory"]).compareTo(quantity("16Gi")) > 0) ?
+                            c.resources.requests["memory"] : "16Gi"
+                      }
+                    }
+                  }
+                )
+              }
+            } : Object{}
+    # Complete missing pod-level memory request or limit when pod-level
+    # spec.resources specifies only one side.
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          variables.hasPodLevelResources &&
+          has(object.spec.resources.limits) && "memory" in object.spec.resources.limits &&
+          !(has(object.spec.resources.requests) && "memory" in object.spec.resources.requests) ?
+            Object{
+              spec: Object.spec{
+                resources: Object.spec.resources{
+                  requests: {
+                    "memory": quantity(object.spec.resources.limits["memory"]).compareTo(quantity("4Gi")) < 0 ?
+                      object.spec.resources.limits["memory"] : "4Gi"
+                  }
+                }
+              }
+            } : Object{}
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          variables.hasPodLevelResources &&
+          has(object.spec.resources.requests) && "memory" in object.spec.resources.requests &&
+          !(has(object.spec.resources.limits) && "memory" in object.spec.resources.limits) ?
+            Object{
+              spec: Object.spec{
+                resources: Object.spec.resources{
+                  limits: {
+                    "memory": quantity(object.spec.resources.requests["memory"]).compareTo(quantity("16Gi")) > 0 ?
+                      object.spec.resources.requests["memory"] : "16Gi"
+                  }
+                }
+              }
+            } : Object{}
+    # Default container and initContainer ephemeral-storage (2Gi request,
+    # max(20Gi, request) limit) so LimitRange max 100Gi per container is always
+    # satisfied without conflicting with pod-level CPU/memory spec.resources.
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          object.spec.containers.exists(c,
+            !(has(c.resources) && has(c.resources.requests) && "ephemeral-storage" in c.resources.requests)
+          ) ?
+            Object{
+              spec: Object.spec{
+                containers: object.spec.containers.filter(c,
+                  !(has(c.resources) && has(c.resources.requests) && "ephemeral-storage" in c.resources.requests)
+                ).map(c,
+                  Object.spec.containers{
+                    name: c.name,
+                    resources: Object.spec.containers.resources{
+                      requests: {
+                        "ephemeral-storage": (has(c.resources) && has(c.resources.limits) && "ephemeral-storage" in c.resources.limits &&
+                          quantity(c.resources.limits["ephemeral-storage"]).compareTo(quantity("2Gi")) < 0) ?
+                            c.resources.limits["ephemeral-storage"] : "2Gi"
+                      }
+                    }
+                  }
+                )
+              }
+            } : Object{}
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          object.spec.containers.exists(c,
+            !(has(c.resources) && has(c.resources.limits) && "ephemeral-storage" in c.resources.limits)
+          ) ?
+            Object{
+              spec: Object.spec{
+                containers: object.spec.containers.filter(c,
+                  !(has(c.resources) && has(c.resources.limits) && "ephemeral-storage" in c.resources.limits)
+                ).map(c,
+                  Object.spec.containers{
+                    name: c.name,
+                    resources: Object.spec.containers.resources{
+                      limits: {
+                        "ephemeral-storage": (has(c.resources) && has(c.resources.requests) && "ephemeral-storage" in c.resources.requests &&
+                          quantity(c.resources.requests["ephemeral-storage"]).compareTo(quantity("20Gi")) > 0) ?
+                            c.resources.requests["ephemeral-storage"] : "20Gi"
+                      }
+                    }
+                  }
+                )
+              }
+            } : Object{}
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          has(object.spec.initContainers) && object.spec.initContainers.exists(c,
+            !(has(c.resources) && has(c.resources.requests) && "ephemeral-storage" in c.resources.requests)
+          ) ?
+            Object{
+              spec: Object.spec{
+                initContainers: object.spec.initContainers.filter(c,
+                  !(has(c.resources) && has(c.resources.requests) && "ephemeral-storage" in c.resources.requests)
+                ).map(c,
+                  Object.spec.initContainers{
+                    name: c.name,
+                    resources: Object.spec.initContainers.resources{
+                      requests: {
+                        "ephemeral-storage": (has(c.resources) && has(c.resources.limits) && "ephemeral-storage" in c.resources.limits &&
+                          quantity(c.resources.limits["ephemeral-storage"]).compareTo(quantity("2Gi")) < 0) ?
+                            c.resources.limits["ephemeral-storage"] : "2Gi"
+                      }
+                    }
+                  }
+                )
+              }
+            } : Object{}
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          has(object.spec.initContainers) && object.spec.initContainers.exists(c,
+            !(has(c.resources) && has(c.resources.limits) && "ephemeral-storage" in c.resources.limits)
+          ) ?
+            Object{
+              spec: Object.spec{
+                initContainers: object.spec.initContainers.filter(c,
+                  !(has(c.resources) && has(c.resources.limits) && "ephemeral-storage" in c.resources.limits)
+                ).map(c,
+                  Object.spec.initContainers{
+                    name: c.name,
+                    resources: Object.spec.initContainers.resources{
+                      limits: {
+                        "ephemeral-storage": (has(c.resources) && has(c.resources.requests) && "ephemeral-storage" in c.resources.requests &&
+                          quantity(c.resources.requests["ephemeral-storage"]).compareTo(quantity("20Gi")) > 0) ?
+                            c.resources.requests["ephemeral-storage"] : "20Gi"
+                      }
+                    }
+                  }
+                )
+              }
+            } : Object{}
+    # Strip limits.cpu from containers and initContainers whose CPU and memory
+    # requests equal their limits (after defaulting above) so managed compute
+    # pods stay Burstable instead of receiving Guaranteed QoS (-997), which
+    # would outrank Burstable GLM (+400).
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          !variables.hasPodLevelResources ?
+            object.spec.containers.filter(c,
+              has(c.resources) && has(c.resources.requests) && has(c.resources.limits) &&
+              "cpu" in c.resources.requests && "cpu" in c.resources.limits &&
+              "memory" in c.resources.requests && "memory" in c.resources.limits &&
+              quantity(c.resources.requests["cpu"]).compareTo(quantity(c.resources.limits["cpu"])) == 0 &&
+              quantity(c.resources.requests["memory"]).compareTo(quantity(c.resources.limits["memory"])) == 0
+            ).map(c,
+              JSONPatch{
+                op: "remove",
+                path: "/spec/containers/" + string(object.spec.containers.indexOf(c)) + "/resources/limits/cpu"
+              }
+            ) : []
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          !variables.hasPodLevelResources && has(object.spec.initContainers) ?
+            object.spec.initContainers.filter(c,
+              has(c.resources) && has(c.resources.requests) && has(c.resources.limits) &&
+              "cpu" in c.resources.requests && "cpu" in c.resources.limits &&
+              "memory" in c.resources.requests && "memory" in c.resources.limits &&
+              quantity(c.resources.requests["cpu"]).compareTo(quantity(c.resources.limits["cpu"])) == 0 &&
+              quantity(c.resources.requests["memory"]).compareTo(quantity(c.resources.limits["memory"])) == 0
+            ).map(c,
+              JSONPatch{
+                op: "remove",
+                path: "/spec/initContainers/" + string(object.spec.initContainers.indexOf(c)) + "/resources/limits/cpu"
+              }
+            ) : []
+    # Strip pod-level limits.cpu (KEP-2837) when pod-level requests equal limits
+    # for both CPU and memory, avoiding pod-level Guaranteed QoS (-997).
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          variables.hasPodLevelResources && has(object.spec.resources.requests) && has(object.spec.resources.limits) &&
+          "cpu" in object.spec.resources.requests && "cpu" in object.spec.resources.limits &&
+          "memory" in object.spec.resources.requests && "memory" in object.spec.resources.limits &&
+          quantity(object.spec.resources.requests["cpu"]).compareTo(quantity(object.spec.resources.limits["cpu"])) == 0 &&
+          quantity(object.spec.resources.requests["memory"]).compareTo(quantity(object.spec.resources.limits["memory"])) == 0 ?
+            [JSONPatch{op: "remove", path: "/spec/resources/limits/cpu"}] : []
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: compute-resource-defaults
+spec:
+  policyName: compute-resource-defaults
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        compute.home.kelch.io/managed: "true"
+---
 apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingAdmissionPolicy
 metadata:
@@ -133,13 +490,20 @@ spec:
         has(object.metadata.labels) &&
         "compute.home.kelch.io/pool" in object.metadata.labels &&
         object.metadata.labels["compute.home.kelch.io/pool"] == "spark"
+    # Match the actual empty-valued nvidia.com/gpu:NoSchedule taint registered
+    # by talos/patches/worker/machine-kubelet-gpu.yaml: operator Exists (with
+    # empty key or nvidia.com/gpu) or operator Equal with key nvidia.com/gpu
+    # and empty value.
     - name: hasGpuToleration
       expression: >-
         has(object.spec.tolerations) &&
         object.spec.tolerations.exists(t,
-          (t.?key.orValue("") == "nvidia.com/gpu" ||
-            (t.?operator.orValue("Equal") == "Exists" && t.?key.orValue("") == "")) &&
-          (t.?effect.orValue("") == "" || t.?effect.orValue("") == "NoSchedule")
+          (t.?effect.orValue("") == "" || t.?effect.orValue("") == "NoSchedule") && (
+            (t.?operator.orValue("Equal") == "Exists" &&
+              (t.?key.orValue("") == "" || t.?key.orValue("") == "nvidia.com/gpu")) ||
+            (t.?operator.orValue("Equal") == "Equal" &&
+              t.?key.orValue("") == "nvidia.com/gpu" && t.?value.orValue("") == "")
+          )
         )
   mutations:
     # Ensure the nvidia.com/gpu:NoSchedule toleration when requesting a GPU or
@@ -160,41 +524,32 @@ spec:
                 value: [{"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"}]
               }]
             ) : []
+    # Route pods carrying compute.home.kelch.io/pool=spark onto DGX Spark nodes
+    # while preserving any existing nodeSelector keys (spec.nodeSelector is
+    # +mapType=atomic in core/v1, so JSONPatch avoids overwriting sibling keys).
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          variables.wantsSparkPool &&
+          !(has(object.spec.nodeSelector) && "nvidia.com/gpu.present" in object.spec.nodeSelector) ?
+            (has(object.spec.nodeSelector) ?
+              [JSONPatch{
+                op: "add",
+                path: "/spec/nodeSelector/nvidia.com~1gpu.present",
+                value: "true"
+              }] :
+              [JSONPatch{
+                op: "add",
+                path: "/spec/nodeSelector",
+                value: {"nvidia.com/gpu.present": "true"}
+              }]
+            ) : []
     # Default runtimeClassName to nvidia when requesting nvidia.com/gpu.
     - patchType: ApplyConfiguration
       applyConfiguration:
         expression: >-
           variables.requestsGpu && !has(object.spec.runtimeClassName) ?
             Object{spec: Object.spec{runtimeClassName: "nvidia"}} : Object{}
-    # Strip limits.cpu from containers whose CPU and memory requests equal their
-    # limits so managed compute pods stay Burstable instead of receiving
-    # Guaranteed QoS (oom_score_adj = -997), which would beat Burstable GLM (+400).
-    - patchType: JSONPatch
-      jsonPatch:
-        expression: >-
-          object.spec.containers.filter(c,
-            has(c.resources) && has(c.resources.requests) && has(c.resources.limits) &&
-            "cpu" in c.resources.requests && "cpu" in c.resources.limits &&
-            "memory" in c.resources.requests && "memory" in c.resources.limits &&
-            quantity(c.resources.requests["cpu"]).compareTo(quantity(c.resources.limits["cpu"])) == 0 &&
-            quantity(c.resources.requests["memory"]).compareTo(quantity(c.resources.limits["memory"])) == 0
-          ).map(c,
-            JSONPatch{
-              op: "remove",
-              path: "/spec/containers/" + string(object.spec.containers.indexOf(c)) + "/resources/limits/cpu"
-            }
-          )
-    # Strip pod-level limits.cpu (KEP-2837) when pod-level requests equal limits
-    # for both CPU and memory, avoiding pod-level Guaranteed QoS (-997).
-    - patchType: JSONPatch
-      jsonPatch:
-        expression: >-
-          has(object.spec.resources) && has(object.spec.resources.requests) && has(object.spec.resources.limits) &&
-          "cpu" in object.spec.resources.requests && "cpu" in object.spec.resources.limits &&
-          "memory" in object.spec.resources.requests && "memory" in object.spec.resources.limits &&
-          quantity(object.spec.resources.requests["cpu"]).compareTo(quantity(object.spec.resources.limits["cpu"])) == 0 &&
-          quantity(object.spec.resources.requests["memory"]).compareTo(quantity(object.spec.resources.limits["memory"])) == 0 ?
-            [JSONPatch{op: "remove", path: "/spec/resources/limits/cpu"}] : []
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingAdmissionPolicyBinding
