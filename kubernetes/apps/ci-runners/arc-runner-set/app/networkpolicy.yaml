@@ -1,0 +1,113 @@
+---
+# Namespace baseline for ci-runners: default-deny all ingress and egress across
+# every pod (including dynamically created kubernetes-novolume job pods), allow
+# DNS through Cilium's DNS proxy so per-workload toFQDNs rules match, and hard-
+# deny private RFC1918, CGNAT, link-local, and VLAN 25 storage CIDRs against
+# DNS rebinding.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: ci-runners-default-deny
+  namespace: ci-runners
+spec:
+  endpointSelector: {}
+  enableDefaultDeny:
+    ingress: true
+    egress: true
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchPattern: "*"
+  egressDeny:
+    - toCIDRSet:
+        - cidr: 10.0.0.0/8
+          except:
+            # Control-plane API VIP/nodes (kube-apiserver) and cluster pod/service
+            # CIDRs (kube-dns); all other 10.0.0.0/8 space including VLAN 25
+            # storage (10.32.25.0/24) and LAN subnets stays hard-denied.
+            - 10.32.30.8/32
+            - 10.32.30.11/32
+            - 10.32.30.12/32
+            - 10.32.30.13/32
+            - 10.42.0.0/16
+            - 10.43.0.0/16
+        - cidr: 100.64.0.0/10
+        - cidr: 169.254.0.0/16
+        - cidr: 172.16.0.0/12
+        - cidr: 192.168.0.0/16
+---
+# Listener pod egress: kube-apiserver (updates EphemeralRunnerSet replicas) and
+# GitHub Scale Set long-poll endpoints over HTTPS. Metrics scraped by vmagent.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: arc-listener
+  namespace: ci-runners
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: arc-runner-set
+      app.kubernetes.io/component: listener
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: observability
+            app.kubernetes.io/name: vmagent
+            app.kubernetes.io/instance: victoria-metrics-k8s-stack
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+  egress:
+    - toEntities:
+        - kube-apiserver
+    # IPv6 is disabled cluster-wide; add equivalent IPv6 rules before enabling it.
+    - toFQDNs:
+        - matchName: api.github.com
+        - matchName: github.com
+        - matchPattern: "*.actions.githubusercontent.com"
+        - matchPattern: "*.blob.core.windows.net"
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+---
+# Ephemeral runner pod egress: kube-apiserver (kubernetes-novolume container
+# hooks in ci-runners plus Tier-2 batch/v1 Job dispatch in compute) and GitHub
+# API, Actions, git, artifact/cache, and GHCR endpoints over HTTPS.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: arc-runner
+  namespace: ci-runners
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: arc-runner-set
+      app.kubernetes.io/component: runner
+  egress:
+    - toEntities:
+        - kube-apiserver
+    # IPv6 is disabled cluster-wide; add equivalent IPv6 rules before enabling it.
+    - toFQDNs:
+        - matchName: github.com
+        - matchName: api.github.com
+        - matchPattern: "*.github.com"
+        - matchPattern: "*.githubusercontent.com"
+        - matchPattern: "*.actions.githubusercontent.com"
+        - matchName: ghcr.io
+        - matchPattern: "*.blob.core.windows.net"
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP

@@ -1,0 +1,47 @@
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: arc-controller
+  namespace: ci-runners
+spec:
+  suspend: true
+  chartRef:
+    kind: OCIRepository
+    name: arc-controller
+  interval: 1h
+  values:
+    fullnameOverride: arc-controller
+    replicaCount: 1
+    flags:
+      logLevel: info
+      logFormat: json
+      watchSingleNamespace: ci-runners
+      healthProbeBindAddress: ":8081"
+    metrics:
+      controllerManagerAddr: ":8080"
+      listenerAddr: ":8080"
+      listenerEndpoint: "/metrics"
+    podAnnotations:
+      resource.opentelemetry.io/service.name: arc-controller
+    nodeSelector:
+      kubernetes.io/arch: amd64
+      lab.kelch.io/pool: core
+    podSecurityContext:
+      runAsNonRoot: true
+      runAsUser: 65532
+      runAsGroup: 65532
+      seccompProfile:
+        type: RuntimeDefault
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop:
+          - ALL
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        memory: 256Mi

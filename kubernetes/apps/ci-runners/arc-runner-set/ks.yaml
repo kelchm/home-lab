@@ -1,0 +1,31 @@
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: arc-runner-set
+spec:
+  # Staged suspended. Do NOT unsuspend until ALL THREE activation gates are met:
+  # 1. arc-controller is unsuspended and Ready, siderolabs/kata-containers is
+  #    rolled out on k8s-prod-1..3, and the RuntimeClass/kata smoke test passed.
+  # 2. The SOPS-encrypted Secret `arc-github-app-secret` exists in namespace
+  #    `ci-runners` with `github_app_id`, `github_app_installation_id`, and
+  #    `github_app_private_key` (never commit plaintext credentials).
+  # 3. `githubConfigUrl` in app/helmrelease.yaml points to a private repository
+  #    or private organization (never a public repository on k8s-prod).
+  suspend: true
+  dependsOn:
+    - name: arc-controller
+      namespace: ci-runners
+  healthChecks:
+    - apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      name: arc-runner-set
+      namespace: ci-runners
+  interval: 1h
+  path: ./kubernetes/apps/ci-runners/arc-runner-set/app
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+    namespace: flux-system
+  wait: true

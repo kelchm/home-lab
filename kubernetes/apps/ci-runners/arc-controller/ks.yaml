@@ -1,0 +1,27 @@
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: arc-controller
+spec:
+  # Staged suspended. Do NOT unsuspend until:
+  # 1. siderolabs/kata-containers has been added to talos/schematic.yaml, the
+  #    matching Talos Image Factory schematic ID is updated in talos/cluster.yaml,
+  #    and k8s-prod-1..3 have been rolled one node at a time via
+  #    `task talos:upgrade-node IP=<node-ip>`.
+  # 2. The controller deployment and RuntimeClass/kata are ready to be verified
+  #    with the #1968 Kata smoke test (see docs/compute/ci-runners.md).
+  suspend: true
+  healthChecks:
+    - apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      name: arc-controller
+      namespace: ci-runners
+  interval: 1h
+  path: ./kubernetes/apps/ci-runners/arc-controller/app
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+    namespace: flux-system
+  wait: true

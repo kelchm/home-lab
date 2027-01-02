@@ -1,0 +1,113 @@
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: arc-runner-set
+  namespace: ci-runners
+spec:
+  suspend: true
+  chartRef:
+    kind: OCIRepository
+    name: arc-runner-set
+  interval: 1h
+  values:
+    runnerScaleSetName: home-lab-x86
+    # Replace with a private repository URL before unsuspending arc-runner-set.
+    # Never point k8s-prod runners at a public repository (such as kelchm/home-lab)
+    # because k8s-prod-1..3 also host etcd and Longhorn.
+    githubConfigUrl: https://github.com/kelchm/REPLACE-WITH-PRIVATE-REPO
+    # Pre-defined SOPS-encrypted Secret in namespace ci-runners holding
+    # github_app_id, github_app_installation_id, and github_app_private_key.
+    # Provision via docs/compute/ci-runners.md before unsuspending.
+    githubConfigSecret: arc-github-app-secret
+    controllerServiceAccount:
+      namespace: ci-runners
+      name: arc-controller
+    minRunners: 0
+    # Respects #1968's tight 4.41 CPU N-1 drain margin across k8s-prod-1..3:
+    # 2 runners * (1 CPU request + 250m Kata podFixed overhead) = 2.50 CPUs.
+    maxRunners: 2
+    containerMode:
+      type: kubernetes-novolume
+    listenerTemplate:
+      metadata:
+        annotations:
+          resource.opentelemetry.io/service.name: arc-listener
+        labels:
+          app.kubernetes.io/part-of: arc-runner-set
+          app.kubernetes.io/component: listener
+      spec:
+        nodeSelector:
+          kubernetes.io/arch: amd64
+          lab.kelch.io/pool: core
+        dnsConfig:
+          options:
+            - name: ndots
+              value: "1"
+        containers:
+          - name: listener
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              runAsNonRoot: true
+              runAsUser: 65532
+              runAsGroup: 65532
+              capabilities:
+                drop:
+                  - ALL
+              seccompProfile:
+                type: RuntimeDefault
+            resources:
+              requests:
+                cpu: 25m
+                memory: 32Mi
+              limits:
+                memory: 128Mi
+    template:
+      metadata:
+        annotations:
+          resource.opentelemetry.io/service.name: arc-runner
+        labels:
+          app.kubernetes.io/part-of: arc-runner-set
+          app.kubernetes.io/component: runner
+      spec:
+        runtimeClassName: kata
+        priorityClassName: compute-batch
+        activeDeadlineSeconds: 14400
+        nodeSelector:
+          kubernetes.io/arch: amd64
+          lab.kelch.io/pool: core
+          lab.kelch.io/virt-kvm: "true"
+          lab.kelch.io/page-size: "4k"
+        dnsConfig:
+          options:
+            - name: ndots
+              value: "1"
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1001
+          runAsGroup: 1001
+          fsGroup: 1001
+          seccompProfile:
+            type: RuntimeDefault
+        containers:
+          - name: runner
+            image: ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
+            command:
+              - /home/runner/run.sh
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                  - ALL
+            resources:
+              requests:
+                cpu: "1"
+                memory: 2Gi
+                ephemeral-storage: 2Gi
+              # Burstable QoS (limits.cpu omitted) with explicit finite limits.memory
+              # so Kata sizes the microVM guest RAM to 4 GiB instead of falling back
+              # to Talos's 2048 MiB default_memory.
+              limits:
+                memory: 4Gi
+                ephemeral-storage: 8Gi
