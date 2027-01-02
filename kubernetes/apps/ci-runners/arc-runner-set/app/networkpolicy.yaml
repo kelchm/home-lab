@@ -36,9 +36,11 @@ spec:
 # Ephemeral Kata runner pod egress (paired with namespace-wide
 # ci-runners-default-deny): GitHub API, Actions, git, artifact/cache, and GHCR
 # endpoints over HTTPS only. Zero Kubernetes API egress (automountServiceAccountToken
-# is false and containerMode is unset), plus explicit egressDeny on the
-# control-plane VIP and node IPs so DNS rebinding cannot reach port 443 on
-# control-plane hosts.
+# is false and containerMode is unset). Under Cilium's default
+# policy-cidr-match-mode, CIDR rules do not independently match node identities,
+# so explicit egressDeny entries for host, remote-node, and kube-apiserver
+# entities are layered alongside the control-plane VIP and node IP CIDR denies
+# to enforce defense-in-depth with default-deny egress.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -64,6 +66,10 @@ spec:
             - port: "443"
               protocol: TCP
   egressDeny:
+    - toEntities:
+        - host
+        - remote-node
+        - kube-apiserver
     - toCIDRSet:
         - cidr: 10.32.30.8/32
         - cidr: 10.32.30.11/32
