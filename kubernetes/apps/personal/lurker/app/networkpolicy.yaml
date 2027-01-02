@@ -1,5 +1,7 @@
 ---
-# Default-deny policy for Lurker. Inbound is only the household gateway.
+# Default-deny policy for Lurker. Inbound is the household gateway on HTTP and
+# Main plus the NetBird routing peers on the IRC bouncer port (source IPs are
+# preserved by externalTrafficPolicy: Local on the LoadBalancer Service).
 # Outbound is DNS and the public internet, on IRC's usual ports and HTTPS (web
 # push and image uploads). Nothing private is reachable, so a network added in
 # the app cannot point at the LAN or the cluster.
@@ -20,6 +22,14 @@ spec:
       toPorts:
         - ports:
             - port: "8015"
+              protocol: TCP
+    - fromCIDR:
+        - 10.32.10.0/24
+        - 10.32.19.103/32
+        - 10.32.19.104/32
+      toPorts:
+        - ports:
+            - port: "6697"
               protocol: TCP
   egress:
     - toEndpoints:

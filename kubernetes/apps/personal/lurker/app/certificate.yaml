@@ -1,0 +1,20 @@
+---
+# Browser-trusted TLS certificate for Lurker's built-in IRC bouncer at
+# irc.home.kelch.io:6697. Mounted directly into the pod; Lurker polls and
+# hot-reloads renewed certificates every 6 hours without dropping IRC.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: irc-home-kelch-io
+spec:
+  dnsNames:
+    - irc.home.kelch.io
+  duration: 160h
+  issuerRef:
+    name: letsencrypt-production
+    kind: ClusterIssuer
+  privateKey:
+    algorithm: ECDSA
+  secretName: lurker-bouncer-tls
+  usages:
+    - digital signature
