@@ -860,6 +860,55 @@ func TestLiveTransition429RejectionAndCancelHoldGuards(t *testing.T) {
 		}
 	})
 
+	t.Run("bare-503-without-retry-after-fails-transition-hold-wake-while-retry-after-2-passes", func(t *testing.T) {
+		var bareHits atomic.Int64
+		bareSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if bareHits.Add(1) == 1 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"type":"server_error","code":"upstream_unavailable","message":"unrelated 503"}}`))
+				return
+			}
+			writeOpenAISSE(w, "OK")
+		}))
+		defer bareSrv.Close()
+
+		cfg := DefaultConfig()
+		cfg.Mode = ModeLive
+		cfg.BaseURL = bareSrv.URL + "/v1"
+		cfg.APIKey = apiKey
+		cfg.BackoffScale = 0.02
+		cfg.LiveExpectTransition = true
+		cfg.LiveMinHold = 500 * time.Millisecond
+
+		report, err := Run(context.Background(), cfg, []string{ScenarioTransitionHoldWake})
+		if err != nil {
+			t.Fatalf("Run error: %v", err)
+		}
+		if report.Passed || report.Scenarios[0].Status != StatusFail {
+			t.Fatalf("bare 503 without Retry-After must FAIL live transition-hold-wake:\n%s", report.FormatText())
+		}
+
+		var raHits atomic.Int64
+		raSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if raHits.Add(1) == 1 {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "2")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"type":"service_unavailable","code":"model_transitioning","message":"waking"}}`))
+				return
+			}
+			writeOpenAISSE(w, "OK")
+		}))
+		defer raSrv.Close()
+
+		cfg.BaseURL = raSrv.URL + "/v1"
+		report, err = Run(context.Background(), cfg, []string{ScenarioTransitionHoldWake})
+		if err != nil || !report.Passed {
+			t.Fatalf("503 with Retry-After: 2 must PASS live transition-hold-wake: err=%v\n%s", err, report.FormatText())
+		}
+	})
+
 	t.Run("immediate-200-headers-with-slow-sse-body-fails-transition-hold", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			flusher, _ := w.(http.Flusher)

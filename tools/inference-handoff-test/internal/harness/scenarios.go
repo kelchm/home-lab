@@ -836,7 +836,9 @@ func runLiveScenario(ctx context.Context, cfg RunnerConfig, name string) Scenari
 		}
 		out := client.Send(ctx, "Reply with the single word OK.", true)
 		observedHold := out.Attempts == 1 && out.PreHeaderWait >= cfg.LiveMinHold
-		observed503Recovery := out.Attempts >= 2 && out.ObservedStatus(http.StatusServiceUnavailable)
+		observed503Recovery := out.Attempts >= 2 &&
+			out.ObservedStatus(http.StatusServiceUnavailable) &&
+			out.Observed503RetryAfterSeconds > 0
 		ok := out.Err == nil &&
 			out.HTTPStatus == http.StatusOK &&
 			out.StreamComplete &&
@@ -845,15 +847,16 @@ func runLiveScenario(ctx context.Context, cfg RunnerConfig, name string) Scenari
 		msg := fmt.Sprintf("observed live transition completion (pre_header_wait=%dms, ttft=%dms, attempts=%d, statuses=%v); corroborate single acceptance via TensorFold /metrics",
 			out.PreHeaderWait.Milliseconds(), out.TTFT.Milliseconds(), out.Attempts, out.AttemptStatuses)
 		if !ok {
-			msg = fmt.Sprintf("expected observed transition evidence (single-attempt pre_header_wait >= %dms with 0 retries or observed 503 recovery; immediate 200 and 429 retry fail): status=%d statuses=%v attempts=%d pre_header_wait=%dms ttft=%dms complete=%t err=%v",
-				cfg.LiveMinHold.Milliseconds(), out.HTTPStatus, out.AttemptStatuses, out.Attempts, out.PreHeaderWait.Milliseconds(), out.TTFT.Milliseconds(), out.StreamComplete, out.Err)
+			msg = fmt.Sprintf("expected observed transition evidence (single-attempt pre_header_wait >= %dms with 0 retries or observed 503 + Retry-After recovery; immediate 200, 429 retry, and bare 503 without Retry-After fail): status=%d statuses=%v attempts=%d retry_after_503=%d pre_header_wait=%dms ttft=%dms complete=%t err=%v",
+				cfg.LiveMinHold.Milliseconds(), out.HTTPStatus, out.AttemptStatuses, out.Attempts, out.Observed503RetryAfterSeconds, out.PreHeaderWait.Milliseconds(), out.TTFT.Milliseconds(), out.StreamComplete, out.Err)
 		}
 		return buildLiveResult(name, profile, ok, out, msg, map[string]any{
-			"live_min_hold_ms":      cfg.LiveMinHold.Milliseconds(),
-			"pre_header_wait_ms":    out.PreHeaderWait.Milliseconds(),
-			"attempt_statuses":      out.AttemptStatuses,
-			"observed_hold":         observedHold,
-			"observed_503_recovery": observed503Recovery,
+			"live_min_hold_ms":        cfg.LiveMinHold.Milliseconds(),
+			"pre_header_wait_ms":      out.PreHeaderWait.Milliseconds(),
+			"attempt_statuses":        out.AttemptStatuses,
+			"retry_after_503_seconds": out.Observed503RetryAfterSeconds,
+			"observed_hold":           observedHold,
+			"observed_503_recovery":   observed503Recovery,
 		})
 
 	case ScenarioClientCancelDuringHold:
