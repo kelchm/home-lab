@@ -529,3 +529,212 @@ tests:
       - expr: ALERTS{alertname="FluxDependencyNotReady",alertstate="firing"}
         eval_time: 35m
         exp_samples: []
+
+  - name: Healthy Sparks and Kueue raise no compute-platform alerts
+    interval: 1m
+    input_series:
+      - series: node_uname_info{cluster="k8s-prod",job="node-exporter",machine="aarch64",instance="k8s-prod-spark-1"}
+        values: 1+0x20
+      - series: node_uname_info{cluster="k8s-prod",job="node-exporter",machine="aarch64",instance="k8s-prod-spark-2"}
+        values: 1+0x20
+      # x86_64 control-plane node has no spark-memguard and must not trigger SparkMemGuardMetricsMissing.
+      - series: node_uname_info{cluster="k8s-prod",job="node-exporter",machine="x86_64",instance="k8s-prod-1"}
+        values: 1+0x20
+      - series: up{cluster="k8s-prod",job="spark-memguard",instance="k8s-prod-spark-1"}
+        values: 1+0x20
+      - series: up{cluster="k8s-prod",job="spark-memguard",instance="k8s-prod-spark-2"}
+        values: 1+0x20
+      - series: spark_memguard_last_tick_timestamp_seconds{cluster="k8s-prod",job="spark-memguard",instance="k8s-prod-spark-1"}
+        values: 0+60x20
+      - series: spark_memguard_last_tick_timestamp_seconds{cluster="k8s-prod",job="spark-memguard",instance="k8s-prod-spark-2"}
+        values: 0+60x20
+      - series: spark_memguard_pod_cache_synced{cluster="k8s-prod",job="spark-memguard",instance="k8s-prod-spark-1"}
+        values: 1+0x20
+      - series: spark_memguard_pod_cache_synced{cluster="k8s-prod",job="spark-memguard",instance="k8s-prod-spark-2"}
+        values: 1+0x20
+      - series: spark_memguard_shed_total{cluster="k8s-prod",job="spark-memguard",instance="k8s-prod-spark-1",mode="enforce",tier="soft",priority_class="compute-batch"}
+        values: 0+0x20
+      - series: spark_memguard_shed_total{cluster="k8s-prod",job="spark-memguard",instance="k8s-prod-spark-2",mode="dry_run",tier="soft",priority_class="compute-batch"}
+        values: 0+0x20
+      - series: up{cluster="k8s-prod",job="kueue-controller-manager-metrics-service"}
+        values: 1+0x20
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing",alertname=~"SparkMemGuard.*|Kueue.*"}
+        eval_time: 15m
+        exp_samples: []
+
+  - name: SparkMemGuardMetricsMissing fires after 5m for down or absent targets and resolves on recovery
+    interval: 1m
+    input_series:
+      # spark-1 scrape is down for 0m..6m then recovers at 7m.
+      - series: node_uname_info{cluster="k8s-prod",job="node-exporter",machine="aarch64",instance="k8s-prod-spark-1"}
+        values: 1+0x15
+      - series: up{cluster="k8s-prod",job="spark-memguard",instance="k8s-prod-spark-1"}
+        values: 0+0x6 1+0x8
+      # spark-2 has no spark-memguard scrape series at all.
+      - series: node_uname_info{cluster="k8s-prod",job="node-exporter",machine="aarch64",instance="k8s-prod-spark-2"}
+        values: 1+0x15
+      # Non-Spark arm64 node must be ignored.
+      - series: node_uname_info{cluster="k8s-prod",job="node-exporter",machine="aarch64",instance="k8s-prod-other-1"}
+        values: 1+0x15
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SparkMemGuardMetricsMissing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SparkMemGuardMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              cluster: k8s-prod
+              instance: k8s-prod-spark-1
+              severity: warning
+            exp_annotations:
+              summary: spark-memguard metrics are missing on k8s-prod-spark-1
+              description: No healthy spark-memguard scrape target has answered on k8s-prod-spark-1 for five minutes. With Talos OOMConfig disabled on DGX Sparks, spark-memguard is the sole userspace unified-memory guard protecting primary inference. Check the kube-system/spark-memguard DaemonSet pod, /healthz, and vmagent scraping.
+          - exp_labels:
+              cluster: k8s-prod
+              instance: k8s-prod-spark-2
+              severity: warning
+            exp_annotations:
+              summary: spark-memguard metrics are missing on k8s-prod-spark-2
+              description: No healthy spark-memguard scrape target has answered on k8s-prod-spark-2 for five minutes. With Talos OOMConfig disabled on DGX Sparks, spark-memguard is the sole userspace unified-memory guard protecting primary inference. Check the kube-system/spark-memguard DaemonSet pod, /healthz, and vmagent scraping.
+      - eval_time: 8m
+        alertname: SparkMemGuardMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              cluster: k8s-prod
+              instance: k8s-prod-spark-2
+              severity: warning
+            exp_annotations:
+              summary: spark-memguard metrics are missing on k8s-prod-spark-2
+              description: No healthy spark-memguard scrape target has answered on k8s-prod-spark-2 for five minutes. With Talos OOMConfig disabled on DGX Sparks, spark-memguard is the sole userspace unified-memory guard protecting primary inference. Check the kube-system/spark-memguard DaemonSet pod, /healthz, and vmagent scraping.
+
+  - name: SparkMemGuardStaleTick fires after 2m when the guard loop freezes and resolves on recovery
+    interval: 1m
+    input_series:
+      # spark-1 ticks through 2m (120s), freezes for 3m..6m, then resumes at 7m (420s).
+      - series: spark_memguard_last_tick_timestamp_seconds{cluster="k8s-prod",job="spark-memguard",instance="k8s-prod-spark-1"}
+        values: 0 60 120 120 120 120 120 420 480 540
+      # spark-2 ticks normally throughout.
+      - series: spark_memguard_last_tick_timestamp_seconds{cluster="k8s-prod",job="spark-memguard",instance="k8s-prod-spark-2"}
+        values: 0+60x9
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SparkMemGuardStaleTick
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SparkMemGuardStaleTick
+        exp_alerts:
+          - exp_labels:
+              cluster: k8s-prod
+              instance: k8s-prod-spark-1
+              severity: warning
+            exp_annotations:
+              summary: spark-memguard sampling loop is stale on k8s-prod-spark-1
+              description: 'spark-memguard on k8s-prod-spark-1 has not completed a memory sampling tick in 180 seconds (threshold: 30s). The /metrics endpoint may still answer while the guard loop is blocked or failing to read /proc memory telemetry.'
+      - eval_time: 7m
+        alertname: SparkMemGuardStaleTick
+        exp_alerts: []
+
+  - name: SparkMemGuardPodCacheUnsynced fires after 5m and ignores brief startup blips
+    interval: 1m
+    input_series:
+      # spark-1 stays unsynced throughout.
+      - series: spark_memguard_pod_cache_synced{cluster="k8s-prod",job="spark-memguard",instance="k8s-prod-spark-1"}
+        values: 0+0x10
+      # spark-2 recovers after 3m, before the 5m hold.
+      - series: spark_memguard_pod_cache_synced{cluster="k8s-prod",job="spark-memguard",instance="k8s-prod-spark-2"}
+        values: 0 0 0 1+0x7
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SparkMemGuardPodCacheUnsynced
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SparkMemGuardPodCacheUnsynced
+        exp_alerts:
+          - exp_labels:
+              cluster: k8s-prod
+              instance: k8s-prod-spark-1
+              severity: warning
+            exp_annotations:
+              summary: spark-memguard pod cache is unsynced on k8s-prod-spark-1
+              description: spark-memguard on k8s-prod-spark-1 has reported spark_memguard_pod_cache_synced=0 for five minutes. Without a synced local Pod cache, spark-memguard cannot classify PriorityClasses or enforce unified-memory shedding. Inspect pod logs, kube-apiserver connectivity, and spark-memguard RBAC.
+
+  - name: SparkMemGuardShedTriggered fires warning for enforce and info for dry_run then clears after 15m
+    interval: 1m
+    input_series:
+      - series: spark_memguard_shed_total{cluster="k8s-prod",job="spark-memguard",instance="k8s-prod-spark-1",mode="enforce",tier="hard",priority_class="compute-batch"}
+        values: 0 1+0x25
+      - series: spark_memguard_shed_total{cluster="k8s-prod",job="spark-memguard",instance="k8s-prod-spark-2",mode="dry_run",tier="soft",priority_class="workload-default"}
+        values: 0 2+0x25
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: SparkMemGuardShedTriggered
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: SparkMemGuardShedTriggered
+        exp_alerts:
+          - exp_labels:
+              cluster: k8s-prod
+              instance: k8s-prod-spark-1
+              mode: enforce
+              tier: hard
+              priority_class: compute-batch
+              severity: warning
+            exp_annotations:
+              summary: spark-memguard shed a compute-batch pod on k8s-prod-spark-1 (hard)
+              description: spark-memguard recorded at least one enforce-mode hard shedding decision for PriorityClass compute-batch on k8s-prod-spark-1 in the last 15 minutes. Inspect spark-memguard logs and unified memory pressure on the Spark worker.
+          - exp_labels:
+              cluster: k8s-prod
+              instance: k8s-prod-spark-2
+              mode: dry_run
+              tier: soft
+              priority_class: workload-default
+              severity: info
+            exp_annotations:
+              summary: spark-memguard would shed a workload-default pod on k8s-prod-spark-2 (soft, dry-run)
+              description: spark-memguard recorded at least one dry-run soft WOULD_SHED decision for PriorityClass workload-default on k8s-prod-spark-2 in the last 15 minutes. Review spark-memguard logs and unified memory headroom before arming enforcement.
+      - eval_time: 20m
+        alertname: SparkMemGuardShedTriggered
+        exp_alerts: []
+
+  - name: KueueControllerDown fires after 5m when scrape is down and resolves on recovery
+    interval: 1m
+    input_series:
+      - series: up{cluster="k8s-prod",job="kueue-controller-manager-metrics-service"}
+        values: 0+0x6 1+0x8
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: KueueControllerDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: KueueControllerDown
+        exp_alerts:
+          - exp_labels:
+              cluster: k8s-prod
+              severity: warning
+            exp_annotations:
+              summary: Kueue controller manager is down
+              description: No healthy kueue-controller-manager-metrics-service scrape target has answered for five minutes. Queued workloads in compute and build-jobs will remain pending until the controller recovers. Check the kube-system/kueue-controller-manager Deployment, pods, and ServiceMonitor.
+      - eval_time: 8m
+        alertname: KueueControllerDown
+        exp_alerts: []
+
+  - name: KueueControllerDown fires after 5m when metrics target is absent
+    interval: 1m
+    input_series:
+      - series: up{cluster="k8s-prod",job="kube-state-metrics"}
+        values: 1+0x10
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: KueueControllerDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: KueueControllerDown
+        exp_alerts:
+          - exp_labels:
+              cluster: k8s-prod
+              severity: warning
+            exp_annotations:
+              summary: Kueue controller manager is down
+              description: No healthy kueue-controller-manager-metrics-service scrape target has answered for five minutes. Queued workloads in compute and build-jobs will remain pending until the controller recovers. Check the kube-system/kueue-controller-manager Deployment, pods, and ServiceMonitor.

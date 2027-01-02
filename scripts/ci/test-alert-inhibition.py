@@ -71,6 +71,21 @@ SCENARIOS = {
         ("KubePodNotReady", {**K, "namespace": "identity", "pod": "kanidm-default-0", "severity": "warning"}, True),
         ("LonghornVolumeFaulted", {**K, "node": "k8s-prod-1", "namespace": "longhorn-system", "volume": "pvc-1", "severity": "critical"}, False),
     ],
+    "k8s-prod-spark-1 is down": [
+        ("KubeNodeDown", {**K, "node": "k8s-prod-spark-1", "instance": "k8s-prod-spark-1", "severity": "critical"}, False),
+        ("SparkMemGuardMetricsMissing", {**K, "instance": "k8s-prod-spark-1", "severity": "warning"}, True),
+        ("NodeBoardTemperatureSensorMissing", {**K, "instance": "k8s-prod-spark-1", "severity": "warning"}, True),
+        ("SparkMemGuardMetricsMissing", {**K, "instance": "k8s-prod-spark-2", "severity": "warning"}, False),
+        ("SparkMemGuardShedTriggered", {**K, "instance": "k8s-prod-spark-1", "mode": "enforce", "tier": "hard", "priority_class": "compute-batch", "severity": "warning"}, False),
+        ("KueueControllerDown", {**K, "severity": "warning"}, False),
+    ],
+    "k8s-prod-spark-1 is cordoned for maintenance": [
+        ("KubeNodeCordoned", {**K, "node": "k8s-prod-spark-1", "instance": "k8s-prod-spark-1", "severity": "info"}, False),
+        ("SparkMemGuardMetricsMissing", {**K, "instance": "k8s-prod-spark-1", "severity": "warning"}, True),
+        ("SparkMemGuardStaleTick", {**K, "instance": "k8s-prod-spark-1", "severity": "warning"}, True),
+        ("KueueControllerDown", {**K, "severity": "warning"}, True),
+        ("KubeNodeDown", {**K, "node": "k8s-prod-spark-2", "instance": "k8s-prod-spark-2", "severity": "critical"}, False),
+    ],
     "pve-sbx-1 is down": [
         ("PVENodeDown", {**P, "id": "node/pve-sbx-1", "node": "pve-sbx-1", "instance": "pve-sbx-1", "severity": "critical"}, False),
         ("NodeMetricsMissing", {"instance": "pve-sbx-1", "platform": "pve", "severity": "warning"}, True),
