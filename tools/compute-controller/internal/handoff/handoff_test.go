@@ -845,3 +845,337 @@ func TestExtractModelFromReaderEdgeCases(t *testing.T) {
 		})
 	}
 }
+
+// Regression test for Opus Blocker: when upstream immediately replies 413
+// without draining the request body, http.Transport's writeLoop may still be
+// reading from chunkedReader while ServeHTTP returns and calls bufferedBody.reset().
+// reset() must drop b.chunks without mutating elements of the shared slice.
+func TestEarly413MultiChunkResponseRaceFree(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Deliberately reply 413 immediately without reading r.Body.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_, _ = w.Write([]byte(`{"error":"payload too large"}`))
+	}))
+	defer upstream.Close()
+
+	reg := metrics.NewRegistry(false)
+	srv, err := NewServer(Config{
+		Upstreams: map[string]string{
+			types.ModelGlimmer: upstream.URL,
+		},
+		Metrics: reg,
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	const payloadSize = 8 << 20 // 8 MiB (32 x 256 KiB chunks)
+	prefix := []byte(`{"model":"Muse-Glimmer-1.5","prompt":"`)
+	suffix := []byte(`"}`)
+	payload := make([]byte, payloadSize)
+	copy(payload, prefix)
+	for i := len(prefix); i < payloadSize-len(suffix); i++ {
+		payload[i] = byte('a' + (i % 26))
+	}
+	copy(payload[payloadSize-len(suffix):], suffix)
+
+	// Exercise the fallback path (buffers multi-chunk body, forwards chunkedReader,
+	// immediately calls defer releaseBytes() -> body.reset() on early 413).
+	for i := range 6 {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", &smallPacketReader{data: payload, chunk: 64 * 1024})
+		req.ContentLength = -1
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("iter %d: status = %d, want 413 (%s)", i, rec.Code, rec.Body.String())
+		}
+		if bytesInFlight, held := srv.InFlightStats(); bytesInFlight != 0 || held != 0 {
+			t.Fatalf("iter %d: leaked stats (%d, %d)", i, bytesInFlight, held)
+		}
+	}
+
+	// Also exercise Hold -> PassThrough release into an early-413 upstream.
+	srv.SetState(types.ModelGlimmer, ModelState{
+		Mode:            ModeHold,
+		ReservationName: "early-413-hold",
+		HoldTTL:         5 * time.Second,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/models/Muse-Glimmer-1.5/v1/chat/completions", &smallPacketReader{data: payload, chunk: 64 * 1024})
+	req.ContentLength = -1
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		srv.ServeHTTP(rec, req)
+		close(done)
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for reg.HandoffHeld(types.ModelGlimmer) != 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for request to enter Hold")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	srv.SetState(types.ModelGlimmer, ModelState{Mode: ModePassThrough})
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for held early-413 request to complete")
+	}
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("held early-413 status = %d, want 413 (%s)", rec.Code, rec.Body.String())
+	}
+	if bytesInFlight, held := srv.InFlightStats(); bytesInFlight != 0 || held != 0 {
+		t.Fatalf("held early-413 leaked stats (%d, %d)", bytesInFlight, held)
+	}
+}
+
+type blockingChunkReader struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+	payload []byte
+	off     int
+}
+
+func (b *blockingChunkReader) Read(p []byte) (int, error) {
+	b.once.Do(func() { close(b.started) })
+	<-b.release
+	if b.off >= len(b.payload) {
+		return 0, io.EOF
+	}
+	n := copy(p, b.payload[b.off:])
+	b.off += n
+	return n, nil
+}
+
+// Regression test for Astra item #2: slow/concurrent chunked readers must
+// reserve their chunk capacity against MaxTotalBufferedBytes BEFORE allocating
+// the chunk buffer, so concurrent slow readers cannot exceed the aggregate cap
+// even before finishing a chunk read, and unused tail bytes are returned once
+// the read finishes short or hits EOF.
+func TestSlowConcurrentChunkedReadersRespectAggregateCapBeforeChunkCompletes(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	const capBytes = 2 * chunkedReadBufferSize // 512 KiB
+	reg := metrics.NewRegistry(false)
+	srv, err := NewServer(Config{
+		Upstreams:             map[string]string{types.ModelGlimmer: upstream.URL},
+		MaxBodyBytes:          2 << 20,
+		MaxTotalBufferedBytes: capBytes,
+		MaxConcurrentHeld:     16,
+		Metrics:               reg,
+		Logger:                slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	srv.SetState(types.ModelGlimmer, ModelState{
+		Mode:            ModeHold,
+		ReservationName: "slow-chunked-cap",
+		HoldTTL:         5 * time.Second,
+	})
+
+	// 1. Start two slow chunked readers; each reserves 256 KiB before Read blocks.
+	smallPayload := []byte(`{"model":"Muse-Glimmer-1.5"}`)
+	r1 := &blockingChunkReader{started: make(chan struct{}), release: make(chan struct{}), payload: smallPayload}
+	r2 := &blockingChunkReader{started: make(chan struct{}), release: make(chan struct{}), payload: smallPayload}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	done1 := make(chan struct{})
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/models/Muse-Glimmer-1.5/v1/chat/completions", r1).WithContext(ctx1)
+		req.ContentLength = -1
+		srv.ServeHTTP(httptest.NewRecorder(), req)
+		close(done1)
+	}()
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	done2 := make(chan struct{})
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/models/Muse-Glimmer-1.5/v1/chat/completions", r2).WithContext(ctx2)
+		req.ContentLength = -1
+		srv.ServeHTTP(httptest.NewRecorder(), req)
+		close(done2)
+	}()
+
+	<-r1.started
+	<-r2.started
+
+	// Both readers are blocked mid-chunk-read; aggregate reserved bytes must
+	// already equal capBytes (512 KiB) and never exceed it.
+	if inFlight, _ := srv.InFlightStats(); inFlight != capBytes {
+		t.Fatalf("in-flight reserved bytes mid-chunk-read = %d, want %d", inFlight, capBytes)
+	}
+
+	// A 3rd concurrent chunked reader MUST fail immediately with 503 and 0 reads
+	// while the first two readers are still blocked mid-chunk.
+	thirdBody := &countingReader{data: strings.NewReader(`{"model":"Muse-Glimmer-1.5"}`)}
+	thirdReq := httptest.NewRequest(http.MethodPost, "/models/Muse-Glimmer-1.5/v1/chat/completions", thirdBody)
+	thirdReq.ContentLength = -1
+	thirdRec := httptest.NewRecorder()
+	srv.ServeHTTP(thirdRec, thirdReq)
+	if thirdRec.Code != http.StatusServiceUnavailable || thirdRec.Header().Get("Retry-After") != "5" {
+		t.Fatalf("3rd concurrent slow chunked reader = (%d, Retry-After=%q), want (503, 5)",
+			thirdRec.Code, thirdRec.Header().Get("Retry-After"))
+	}
+	if thirdBody.reads.Load() != 0 {
+		t.Fatalf("3rd chunked reader read %d times when aggregate budget was exhausted, want 0", thirdBody.reads.Load())
+	}
+	if inFlight, _ := srv.InFlightStats(); inFlight > capBytes {
+		t.Fatalf("in-flight bytes %d exceeded cap %d", inFlight, capBytes)
+	}
+
+	// 2. Unblock r1 and r2; both finish with only len(smallPayload) bytes and
+	// MUST release their unused tail bytes back to the aggregate budget.
+	close(r1.release)
+	close(r2.release)
+	deadline := time.Now().Add(2 * time.Second)
+	for reg.HandoffHeld(types.ModelGlimmer) != 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for r1 and r2 to enter Hold")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	wantSmallTotal := int64(2 * len(smallPayload))
+	if inFlight, held := srv.InFlightStats(); inFlight != wantSmallTotal || held != 2 {
+		t.Fatalf("after short chunk EOF: InFlightStats = (%d, %d), want (%d, 2)", inFlight, held, wantSmallTotal)
+	}
+
+	// 3. Because unused tail bytes were released, a 3rd chunked request (4 KiB)
+	// now succeeds in entering Hold alongside the first two.
+	thirdOKPayload := strings.Repeat("k", 4096)
+	ctx3, cancel3 := context.WithCancel(context.Background())
+	defer cancel3()
+	done3 := make(chan struct{})
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/models/Muse-Glimmer-1.5/v1/chat/completions", strings.NewReader(thirdOKPayload)).WithContext(ctx3)
+		req.ContentLength = -1
+		srv.ServeHTTP(httptest.NewRecorder(), req)
+		close(done3)
+	}()
+	deadline = time.Now().Add(2 * time.Second)
+	for reg.HandoffHeld(types.ModelGlimmer) != 3 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for 3rd request to enter Hold after tail release")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if inFlight, held := srv.InFlightStats(); inFlight != wantSmallTotal+int64(len(thirdOKPayload)) || held != 3 {
+		t.Fatalf("after 3rd held request: InFlightStats = (%d, %d), want (%d, 3)",
+			inFlight, held, wantSmallTotal+int64(len(thirdOKPayload)))
+	}
+
+	cancel1()
+	cancel2()
+	cancel3()
+	<-done1
+	<-done2
+	<-done3
+	if inFlight, held := srv.InFlightStats(); inFlight != 0 || held != 0 {
+		t.Fatalf("expected (0, 0) stats after cleanup, got (%d, %d)", inFlight, held)
+	}
+
+	// 4. Exact-boundary chunked body check: a body equal to MaxTotalBufferedBytes
+	// succeeds, while MaxTotalBufferedBytes+1 fails with 503.
+	t.Run("exact_aggregate_boundary", func(t *testing.T) {
+		smallSrv, err := NewServer(Config{
+			Upstreams:             map[string]string{types.ModelGlimmer: upstream.URL},
+			MaxBodyBytes:          1024,
+			MaxTotalBufferedBytes: 512,
+			Logger:                slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+
+		exactReq := httptest.NewRequest(http.MethodPost, "/models/Muse-Glimmer-1.5/v1/chat/completions", strings.NewReader(strings.Repeat("x", 512)))
+		exactReq.ContentLength = -1
+		body, release, err := smallSrv.readBodyWithAggregateCap(httptest.NewRecorder(), exactReq)
+		if err != nil {
+			t.Fatalf("exact 512-byte chunked body failed: %v", err)
+		}
+		if body.Len() != 512 {
+			t.Fatalf("exact chunked body len = %d, want 512", body.Len())
+		}
+		release()
+
+		overReq := httptest.NewRequest(http.MethodPost, "/models/Muse-Glimmer-1.5/v1/chat/completions", strings.NewReader(strings.Repeat("x", 513)))
+		overReq.ContentLength = -1
+		if _, _, err := smallSrv.readBodyWithAggregateCap(httptest.NewRecorder(), overReq); err != errAggregateBufferExceeded {
+			t.Fatalf("513-byte chunked body err = %v, want errAggregateBufferExceeded", err)
+		}
+		if inFlight, held := smallSrv.InFlightStats(); inFlight != 0 || held != 0 {
+			t.Fatalf("boundary test leaked stats (%d, %d)", inFlight, held)
+		}
+	})
+
+	// 5. Concurrent burst of 8 slow chunked readers racing on a 512 KiB cap:
+	// at most 2 can reserve 256 KiB each; the remaining 6 fail fast with 503.
+	t.Run("concurrent_slow_burst", func(t *testing.T) {
+		const workers = 8
+		releaseAll := make(chan struct{})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var admitted atomic.Int32
+		var rejected atomic.Int32
+		var wg sync.WaitGroup
+		readers := make([]*blockingChunkReader, workers)
+		for i := range workers {
+			readers[i] = &blockingChunkReader{
+				started: make(chan struct{}),
+				release: releaseAll,
+				payload: smallPayload,
+			}
+			wg.Add(1)
+			go func(r *blockingChunkReader) {
+				defer wg.Done()
+				req := httptest.NewRequest(http.MethodPost, "/models/Muse-Glimmer-1.5/v1/chat/completions", r).WithContext(ctx)
+				req.ContentLength = -1
+				rec := httptest.NewRecorder()
+				srv.ServeHTTP(rec, req)
+				if rec.Code == http.StatusServiceUnavailable {
+					rejected.Add(1)
+				} else {
+					admitted.Add(1)
+				}
+			}(readers[i])
+		}
+
+		// Wait until 6 workers have been fast-rejected while 2 are blocked in Read.
+		deadline := time.Now().Add(3 * time.Second)
+		for rejected.Load() < workers-2 {
+			if inFlight, _ := srv.InFlightStats(); inFlight > capBytes {
+				t.Fatalf("in-flight bytes %d exceeded cap %d during burst", inFlight, capBytes)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %d fast rejections, got %d", workers-2, rejected.Load())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if inFlight, _ := srv.InFlightStats(); inFlight > capBytes {
+			t.Fatalf("in-flight bytes %d exceeded cap %d", inFlight, capBytes)
+		}
+
+		close(releaseAll)
+		cancel()
+		wg.Wait()
+
+		if admitted.Load() != 2 || rejected.Load() != workers-2 {
+			t.Fatalf("admitted=%d rejected=%d, want 2 and %d", admitted.Load(), rejected.Load(), workers-2)
+		}
+		if inFlight, held := srv.InFlightStats(); inFlight != 0 || held != 0 {
+			t.Fatalf("burst test leaked stats (%d, %d)", inFlight, held)
+		}
+	})
+}

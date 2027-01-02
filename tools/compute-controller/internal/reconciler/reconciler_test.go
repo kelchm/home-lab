@@ -2032,6 +2032,39 @@ func TestActiveFluxDriftWithResidualPodHoldsExclusiveUntilDrained(t *testing.T) 
 		t.Fatalf("MUST keep spark-exclusive=Hold for non-Kueue-gated Pending residual pod, got %q", fc.queues["spark-exclusive"])
 	}
 
+	// Tick 2b: A Pending residual pod with HasSchedulingGates=true but empty
+	// SchedulingGates names (unnamed/unknown gate) MUST NEVER be treated as a
+	// Kueue admission gate and MUST still keep spark-exclusive Held!
+	fc.pods = []PodSummary{
+		{
+			Namespace:          "compute",
+			Name:               "unnamed-gated-residual",
+			NodeName:           "",
+			Phase:              "Pending",
+			HasSchedulingGates: true,
+			SchedulingGates:    nil,
+			Labels: map[string]string{
+				KueueQueueNameLabel: "spark",
+			},
+		},
+		{
+			Namespace: "compute",
+			Name:      "legit-exclusive-0",
+			NodeName:  types.NodeSpark2,
+			Phase:     "Running",
+			Labels: map[string]string{
+				KueueLocalQueueNameLabel:   "spark-exclusive",
+				KueueClusterQueueNameLabel: "spark-exclusive",
+			},
+		},
+	}
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("tick 2b: %v", err)
+	}
+	if fc.queues["spark-exclusive"] != StopPolicyHold {
+		t.Fatalf("MUST keep spark-exclusive=Hold for Pending residual pod with HasSchedulingGates=true and empty gate names, got %q", fc.queues["spark-exclusive"])
+	}
+
 	// Tick 3: If spark-exclusive had remained None while spark-residual drifted
 	// and a residual pod appeared, reconcileActive actively holds spark-exclusive.
 	fc.queues["spark-exclusive"] = StopPolicyNone
