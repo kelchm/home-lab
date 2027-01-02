@@ -14,6 +14,7 @@ from home.schema import (
     grid,
     row,
     rows,
+    th,
     words,
 )
 
@@ -48,7 +49,17 @@ PODS = (
 SLOTS = f"{DEVICE} and on(namespace,pod) ({PODS})"
 BOOKED_MEM = f"{MEM_REQ} and on(namespace,pod) ({PODS})"
 ENGINES = f'{HOST},job="spark-inference"'
+MEMGUARD = f'{HOST},job="spark-memguard"'
+KUEUE = f'{BASE},replica_role!="follower"'
 POSTS = f'agentgateway_requests_total{{{BASE},job="agentgateway",protocol="llm",method="POST"}}'
+GIB = 1024**3
+MEMGUARD_THRESHOLDS = th(
+    [
+        {"value": None, "color": "transparent"},
+        {"value": 6 * GIB, "color": "red"},
+        {"value": 10 * GIB, "color": "orange"},
+    ]
+)
 BYTES = {"unit": "bytes", "decimals": 1}
 CORES = {"unit": "suffix: cores", "decimals": 3}
 P = Panels()
@@ -144,13 +155,15 @@ P.table(
     "(such as spark-builder). A blank CPU value means no usable rate.",
 )
 
-for key, title, series, unit, description in (
+for key, title, series, unit, description, extra_style, extra_defaults in (
     (
         "memory",
         "Shared memory available",
         [("{{instance}}", f'node_memory_MemAvailable_bytes{{{HOST},job="node-exporter"}}')],
         "bytes",
         "Host and GPU share unified RAM. Do not add device allocations to used host memory.",
+        {},
+        {},
     ),
     (
         "builder",
@@ -163,6 +176,8 @@ for key, title, series, unit, description in (
         ],
         "suffix: cores",
         "A long-lived builder can start work without creating another pod. Low CPU does not prove idle.",
+        {},
+        {},
     ),
     (
         "gateway",
@@ -170,6 +185,8 @@ for key, title, series, unit, description in (
         [("{{pod}}", f"sum by(pod)(rate({POSTS}[$__rate_interval]))")],
         "reqps",
         "Includes retries and refusals. No POST series can mean no traffic yet or missing evidence.",
+        {},
+        {},
     ),
     (
         "scrapes",
@@ -186,6 +203,47 @@ for key, title, series, unit, description in (
         ],
         "short",
         "One means a successful scrape. Covers inference, GPU, gateway, kube-state-metrics, and each Spark's node-exporter and kubelet.",
+        {},
+        {},
+    ),
+    (
+        "memguard_memory",
+        "MemGuard effective available & parked pages",
+        [
+            ("{{instance}} · effective available", f"spark_memguard_effective_available_bytes{{{MEMGUARD}}}"),
+            ("{{instance}} · MemAvailable", f"spark_memguard_mem_available_bytes{{{MEMGUARD}}}"),
+            ("{{instance}} · parked pages", f"spark_memguard_parked_bytes{{{MEMGUARD}}}"),
+        ],
+        "bytes",
+        "Effective unified memory available (MemAvailable plus per-CPU parked pages), kernel MemAvailable, and parked pages from spark-memguard. Dashed thresholds mark Tier 1 soft (10 GiB) and Tier 2 hard (6 GiB) shedding. Empty while spark-memguard is suspended.",
+        {"thresholdsStyle": {"mode": "dashed"}},
+        {"thresholds": MEMGUARD_THRESHOLDS},
+    ),
+    (
+        "memguard_shed",
+        "MemGuard shed decisions (24h)",
+        [
+            (
+                "{{instance}} · {{mode}} · {{tier}} · {{priority_class}}",
+                f"sum by(instance,mode,tier,priority_class)(increase(spark_memguard_shed_total{{{MEMGUARD}}}[24h]))",
+            )
+        ],
+        "short",
+        "Rolling 24h shedding decisions by mode (dry_run WOULD_SHED during soak, or enforce), tier (soft/hard), and PriorityClass. Empty while spark-memguard is suspended or no shedding decisions have occurred.",
+        {"axisSoftMax": 1},
+        {"decimals": 0},
+    ),
+    (
+        "kueue_queues",
+        "Kueue queue depth & admitted workloads",
+        [
+            ("{{cluster_queue}} · pending ({{status}})", f"sum by(cluster_queue,status)(kueue_pending_workloads{{{KUEUE}}})"),
+            ("{{cluster_queue}} · admitted", f"sum by(cluster_queue)(kueue_admitted_active_workloads{{{KUEUE}}})"),
+        ],
+        "short",
+        "Pending (active and inadmissible) and admitted active workloads per ClusterQueue from Kueue v0.21.2. Empty while Kueue is suspended or no queues exist.",
+        {"axisSoftMax": 1},
+        {"decimals": 0},
     ),
 ):
     P.trend(
@@ -195,12 +253,13 @@ for key, title, series, unit, description in (
         unit,
         desc=description,
         interval="30s",
-        style={"lineInterpolation": "stepAfter", "fillOpacity": 5, "spanNulls": False},
+        style={"lineInterpolation": "stepAfter", "fillOpacity": 5, "spanNulls": False, **extra_style},
     )
     P.elements[key]["spec"]["vizConfig"]["spec"]["fieldConfig"].update(
         defaults={
             **P.elements[key]["spec"]["vizConfig"]["spec"]["fieldConfig"]["defaults"],
             "color": {"mode": "palette-classic"},
+            **extra_defaults,
         },
         overrides=[],
     )
@@ -212,6 +271,10 @@ layout = rows(
     row(grid(10, ("occupants", 24))),
     row(grid(8, ("memory", 12), ("builder", 12))),
     row(grid(8, ("gateway", 12), ("scrapes", 12))),
+    row(
+        grid(8, ("memguard_memory", 8), ("memguard_shed", 8), ("kueue_queues", 8)),
+        "Queue & Memory Guard",
+    ),
 )
 for i, panel in enumerate(P.elements.values(), 1):
     panel["spec"]["id"] = i
