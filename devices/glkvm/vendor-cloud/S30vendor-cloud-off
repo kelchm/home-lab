@@ -1,0 +1,56 @@
+#!/bin/sh
+# Installed in /etc/kvmd/user/scripts, which the firmware's S99custom runs at
+# boot before S99gl-cloud and S99rtty. Turns GoodCloud off and bind-mounts
+# /dev/null over the vendor's remote-access clients, so neither the GL UI nor a
+# setting reset by a firmware update can start them. Deleting this script and
+# rebooting makes them usable again.
+conf=/etc/glinet/gl-cloud.conf
+# The factory file with "enable" flipped. It has no device token.
+off='{"enable": false, "log_level": "INFO"}'
+clients='gl-cloud check_cloud_status.sh rtty check_rtty_status.sh gl_aw gl-p2p-daemon'
+
+masked() { grep -q " /usr/bin/$1 " /proc/mounts; }
+
+running() {
+    for name in $clients; do
+        pgrep -f "(^|/)$name( |\$)"
+    done
+}
+
+check() {
+    status=0
+    if [ "$(cat "$conf" 2>/dev/null)" != "$off" ]; then
+        echo "GoodCloud is not disabled in $conf" >&2
+        status=1
+    fi
+    for name in $clients; do
+        [ -e "/usr/bin/$name" ] || continue
+        masked "$name" && continue
+        echo "/usr/bin/$name can still run" >&2
+        status=1
+    done
+    if [ -n "$(running)" ]; then
+        echo "a vendor remote-access client is running" >&2
+        status=1
+    fi
+    [ "$status" = 0 ] && echo "vendor remote access is off"
+    return "$status"
+}
+
+case "${1:-start}" in
+start)
+    [ "$(cat "$conf" 2>/dev/null)" = "$off" ] || echo "$off" >"$conf"
+    for name in $clients; do
+        if [ -e "/usr/bin/$name" ] && ! masked "$name"; then
+            mount --bind /dev/null "/usr/bin/$name"
+        fi
+    done
+    # Masking doesn't stop a client that is already running.
+    pids=$(running)
+    # shellcheck disable=SC2086 # one argument per PID
+    [ -z "$pids" ] || kill $pids
+    ;;
+check)
+    check
+    ;;
+esac

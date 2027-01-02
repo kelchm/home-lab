@@ -50,7 +50,7 @@ COPYFILE_DISABLE=1 tar -C "$stage" -cf - lego lego.yml renew.sh deploy.sh S50acm
 
         /etc/kvmd/user/scripts/S50acme-renewal start
         "$acme/bin/lego" --version
-        grep -F "$acme/renew.sh" /etc/crontabs/root
+        crontab -l | grep -F "$acme/renew.sh"
         if [ -s "$acme/cloudflare-token" ]; then
             echo "Cloudflare token present"
         else
