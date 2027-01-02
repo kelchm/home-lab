@@ -16,13 +16,13 @@ Client presets in [`internal/harness/profiles.go`](internal/harness/profiles.go)
 | --- | --- | --- | --- |
 | `healthy-stream-openai` | OpenAI SSE (`pi`) | Complete SSE payload ending with `[DONE]` (rejecting any in-band JSON `"error"` chunk), `engine_acceptances == 1`, `leaked_generations == 0`, `duplicate_starts == 0`. | Runs by default against `--base-url`. |
 | `healthy-stream-anthropic` | Anthropic SSE (`claude-code`) | Complete SSE payload ending with `event: message_stop` + JSON `{"type":"message_stop"}` (rejecting bare `event: message_stop` + EOF or `event: error`), `engine_acceptances == 1`, `leaked_generations == 0`, `duplicate_starts == 0`. | Runs by default against `--base-url`. |
-| `brief-503-retry-after` | Selected profile (`pi` default) | Transient `HTTP 503 + Retry-After: 1` recovers cleanly with `engine_acceptances == 1`; asserts wall-clock wait `>= 80%` of scaled `Retry-After` when `HonorRetryAfter` is true (and preserves `retry_after_honored == false` for `hermes`). | `skip` unless `--live-expect-transition` is passed (then requires observed `503` retry recovery; immediate `200` fails). |
-| `extended-refusal-503` | Selected profile (`pi` default) | Server returns fast pre-dispatch `HTTP 503 + Retry-After: 30 + model_reserved` with `0` engine acceptances and actionable body across the profile's measured retries (or `1` attempt with `--fast-fail-on-reserved`). | `skip` unless `--live-expect-refusal` is passed (then requires observed `503` + `Retry-After` + `model_reserved`; immediate `200` fails). |
+| `brief-503-retry-after` | Selected profile (`pi` default) | Transient `HTTP 503 + Retry-After: 1` recovers cleanly with `engine_acceptances == 1`; asserts wall-clock wait `>= 80%` of scaled `Retry-After` when `HonorRetryAfter` is true (and preserves `retry_after_honored == false` for `hermes`). | `skip` unless `--live-expect-transition` is passed (then requires observed `503` + `Retry-After` recovery; immediate `200` and `429` retry fail). |
+| `extended-refusal-503` | Selected profile (`pi` default) | Server returns fast pre-dispatch `HTTP 503 + Retry-After: 30 + model_reserved` with `0` engine acceptances and actionable body across the profile's measured retries (or `1` attempt with `--fast-fail-on-reserved`). | `skip` unless `--live-expect-refusal` is passed (judges the first response and requires observed `503` + `Retry-After` + `model_reserved`; immediate `200` and `429` fail). |
 | `pre-header-drop` | Selected profile (`pi` default) | Upstream accepts POST and drops TCP before headers; verifies retry behavior and explicitly flags `engine_acceptances == 2` (`duplicate_starts == 1`, `duplicate_start_detected == true`). | Always `skip` (requires local fault injection). |
 | `mid-sse-cut` | Selected profile (`pi` default) | Upstream sends `HTTP 200` and the first delta then drops TCP without its terminal marker; verifies incomplete-stream detection (`mid_stream_cuts == 1`, never accepted as complete) and flags the measured client retry into `engine_acceptances == 2` (`duplicate_starts == 1`). | Always `skip` (requires local fault injection). |
-| `client-cancel-during-hold` | Selected profile (`pi` default) | Caller disconnects while held in the pre-dispatch Transition Holder; verifies `engine_acceptances == 0` and `leaked_generations == 0` (unit tests also inject `IgnoreCancel: true` to prove a leaky holder/engine increments `leaked_generations > 0` and fails the scenario). | `skip` unless `--live-expect-transition` is passed (then requires pre-completion cancel; immediate `200` fails). |
-| `transition-hold-wake` | Selected profile (`pi` default) | Pre-dispatch hold simulating Glimmer `0 -> 1` wake (`--wake-hold`, default `150ms` offline) releases once Ready with `engine_acceptances == 1` and `0` aborted sessions. | `skip` unless `--live-expect-transition` is passed (then requires TTFT `>= --live-min-hold` or observed `503` retry; immediate `200` fails). |
-| `transition-hold-shrink` | Selected profile (`pi` default) | Pre-dispatch hold simulating GLM `TP2 <-> 1-Spark` shrink (`--shrink-hold`, default `250ms` offline) releases once Ready with `engine_acceptances == 1` and `0` aborted sessions. | `skip` unless `--live-expect-transition` is passed (then requires TTFT `>= --live-min-hold` or observed `503` retry; immediate `200` fails). |
+| `client-cancel-during-hold` | Selected profile (`pi` default) | Caller disconnects while held in the pre-dispatch Transition Holder; verifies `engine_acceptances == 0` and `leaked_generations == 0` (unit tests also inject `IgnoreCancel: true` to prove a leaky holder/engine increments `leaked_generations > 0` and fails the scenario). | `skip` unless `--live-expect-transition` is passed (waits at least `--live-min-hold` before canceling and requires no HTTP response before cancel; any `200`, `429`, or `503` response fails). |
+| `transition-hold-wake` | Selected profile (`pi` default) | Pre-dispatch hold simulating Glimmer `0 -> 1` wake (`--wake-hold`, default `150ms` offline) releases once Ready with `engine_acceptances == 1` and `0` aborted sessions. | `skip` unless `--live-expect-transition` is passed (then requires single-attempt pre-header wait `>= --live-min-hold` with `0` retries or observed `503` recovery; immediate `200` and `429` retry fail). |
+| `transition-hold-shrink` | Selected profile (`pi` default) | Pre-dispatch hold simulating GLM `TP2 <-> 1-Spark` shrink (`--shrink-hold`, default `250ms` offline) releases once Ready with `engine_acceptances == 1` and `0` aborted sessions. | `skip` unless `--live-expect-transition` is passed (then requires single-attempt pre-header wait `>= --live-min-hold` with `0` retries or observed `503` recovery; immediate `200` and `429` retry fail). |
 | `in-flight-drain-barrier` | Selected profile (`pi` default) | Active SSE stream finishes uninterrupted while a concurrent arrival waits behind the drain barrier (`max_concurrent_engine_streams == 1`, `leaked_generations == 0`, `duplicate_starts == 0`). | Always `skip` (requires local fault injection). |
 
 ## Offline CI verification
@@ -55,4 +55,20 @@ mise x go@1.27.5 -- go run ./cmd/inference-handoff-test \
   --json
 ```
 
-During an active reservation or transition rehearsal, opt into strict live transition/refusal assertions with `--live-expect-refusal` (for `extended-refusal-503`) or `--live-expect-transition` (for `brief-503-retry-after`, `transition-hold-wake`, `transition-hold-shrink`, and `client-cancel-during-hold`, with `--live-min-hold` controlling the minimum observed hold TTFT threshold). See [`docs/compute/inference-elasticity.md`](../../docs/compute/inference-elasticity.md) for the transition-hold architecture and hardware qualification gates.
+During an active reservation or transition rehearsal, opt into strict live transition/refusal assertions with `--live-expect-refusal` (for `extended-refusal-503`) or `--live-expect-transition` (for `brief-503-retry-after`, `transition-hold-wake`, `transition-hold-shrink`, and `client-cancel-during-hold`, with `--live-min-hold` controlling both the minimum single-attempt pre-header hold threshold and the minimum pre-cancel wait). Because cold pod wakes and `TP2 <-> 1-Spark` transitions can exceed the default `30s` per-scenario timeout, pass `--timeout 90s` for live transition rehearsals:
+
+```sh
+export INFERENCE_API_KEY='<gateway-key>'
+cd tools/inference-handoff-test
+mise x go@1.27.5 -- go run ./cmd/inference-handoff-test \
+  --mode live \
+  --base-url https://ai.home.kelch.io/v1 \
+  --model Muse-Glimmer-1.5 \
+  --scenario transition-hold-wake,client-cancel-during-hold \
+  --live-expect-transition \
+  --live-min-hold 2s \
+  --timeout 90s \
+  --json
+```
+
+See [`docs/compute/inference-elasticity.md`](../../docs/compute/inference-elasticity.md) for the transition-hold architecture and hardware qualification gates.

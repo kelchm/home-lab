@@ -48,20 +48,35 @@ type Client struct {
 
 // CallOutcome records detailed observations for a logical prompt submission.
 type CallOutcome struct {
-	HTTPStatus        int
-	Attempts          int
-	TTFT              time.Duration
-	Total             time.Duration
-	Payload           string
-	StreamComplete    bool
-	RetryAfterSeconds int
-	RetryAfterHonored bool
-	RetryAfterWait    time.Duration
-	PreHeaderDrops    int
-	MidStreamCuts     int
-	ErrorCode         string
-	ErrorMessage      string
-	Err               error
+	HTTPStatus                   int
+	AttemptStatuses              []int
+	Attempts                     int
+	PreHeaderWait                time.Duration
+	TTFT                         time.Duration
+	Total                        time.Duration
+	Payload                      string
+	StreamComplete               bool
+	RetryAfterSeconds            int
+	RetryAfterHonored            bool
+	RetryAfterWait               time.Duration
+	Observed503RetryAfterSeconds int
+	Observed503RetryAfterHonored bool
+	Observed503RetryAfterWait    time.Duration
+	PreHeaderDrops               int
+	MidStreamCuts                int
+	ErrorCode                    string
+	ErrorMessage                 string
+	Err                          error
+}
+
+// ObservedStatus reports whether any attempt received the given HTTP status code.
+func (o CallOutcome) ObservedStatus(code int) bool {
+	for _, s := range o.AttemptStatuses {
+		if s == code {
+			return true
+		}
+	}
+	return false
 }
 
 // Send executes a prompt request (streaming or non-streaming) according to
@@ -108,7 +123,9 @@ func (c *Client) Send(ctx context.Context, prompt string, stream bool) CallOutco
 			return out
 		}
 
+		attemptStarted := time.Now()
 		resp, err := httpClient.Do(req)
+		preHeaderWait := time.Since(attemptStarted)
 		if err != nil {
 			if ctx.Err() != nil {
 				out.Err = ctx.Err()
@@ -132,6 +149,8 @@ func (c *Client) Send(ctx context.Context, prompt string, stream bool) CallOutco
 		}
 
 		out.HTTPStatus = resp.StatusCode
+		out.AttemptStatuses = append(out.AttemptStatuses, resp.StatusCode)
+		out.PreHeaderWait = preHeaderWait
 
 		// Never follow redirects (3xx): fail immediately without forwarding credentials.
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
@@ -194,12 +213,15 @@ func (c *Client) Send(ctx context.Context, prompt string, stream bool) CallOutco
 
 		rawCode, rawMsg := parseErrorBody(bodyBytes)
 		out.RetryAfterSeconds = retryAfterSec
+		if resp.StatusCode == http.StatusServiceUnavailable && retryAfterSec > 0 {
+			out.Observed503RetryAfterSeconds = retryAfterSec
+		}
 		out.ErrorCode = sanitizeCode(rawCode, c.APIKey)
 		out.ErrorMessage = sanitizeDiagnostic(rawMsg, c.APIKey)
 
 		if resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusTooManyRequests {
 			// Synthetic fast-fail only when explicitly enabled on the profile.
-			if (c.Profile.FastFailOnReserved && out.ErrorCode == "model_reserved") ||
+			if (resp.StatusCode == http.StatusServiceUnavailable && c.Profile.FastFailOnReserved && out.ErrorCode == "model_reserved") ||
 				(retryAfterSec > 0 && c.Profile.MaxRetryAfter > 0 && time.Duration(retryAfterSec)*time.Second > c.Profile.MaxRetryAfter) {
 				out.Total = time.Since(started)
 				out.Err = fmt.Errorf("%w (%s, retry after %ds): %s", ErrExtendedRefusal, out.ErrorCode, retryAfterSec, out.ErrorMessage)
@@ -222,8 +244,13 @@ func (c *Client) Send(ctx context.Context, prompt string, stream bool) CallOutco
 					return out
 				}
 				if honoring {
+					waited := time.Since(waitStart)
 					out.RetryAfterHonored = true
-					out.RetryAfterWait += time.Since(waitStart)
+					out.RetryAfterWait += waited
+					if resp.StatusCode == http.StatusServiceUnavailable {
+						out.Observed503RetryAfterHonored = true
+						out.Observed503RetryAfterWait += waited
+					}
 				}
 				continue
 			}
