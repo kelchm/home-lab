@@ -1,0 +1,183 @@
+---
+# Configuration for the separated scale-to-zero NixOS remote builder.
+# Lives in the build namespace (pod-security.kubernetes.io/enforce: privileged)
+# so privileged Nix sandboxing and /dev/kvm never share a pod or namespace with
+# rootless BuildKit or baseline-PSA compute workloads, while still queueing
+# through the shared spark ClusterQueue via a LocalQueue named spark in build.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spark-nix-config
+  namespace: build
+  labels:
+    app.kubernetes.io/name: spark-nix
+    app.kubernetes.io/part-of: spark-build
+data:
+  nix.conf: |
+    experimental-features = nix-command flakes
+    # A chroot store on hostPath: it persists while Nix itself comes from the image.
+    store = local?root=/data
+    build-users-group = nixbld
+    sandbox = true
+    sandbox-fallback = false
+    system-features = benchmark big-parallel kvm nixos-test
+    max-jobs = 2
+    cores = 4
+    substituters = https://cache.nixos.org https://nixos-raspberrypi.cachix.org
+    trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= nixos-raspberrypi.cachix.org-1:4iMO9LXa8BqhU+Rpg6LQKiGa2lsNh/j2oiYLNOQ5sPI=
+  sshd_config: |
+    # Used only as `sshd -i` over `kubectl exec`. Nothing listens on a port, and exec
+    # already grants root here, so the login itself needs no key.
+    HostKey /etc/ssh_host_ed25519_key
+    LogLevel ERROR
+    PermitRootLogin yes
+    PermitEmptyPasswords yes
+    SetEnv PATH=/nix/var/nix/profiles/default/bin NIX_SSL_CERT_FILE=/nix/var/nix/profiles/default/etc/ssl/certs/ca-bundle.crt
+  nix-session-start.sh: |
+    #!/bin/sh
+    set -eu
+    trap 'rm -f /run/spark-nix.ready; exit 0' TERM INT
+
+    # Builds cut off by an OOM kill, deadline, or reboot leave scratch directories behind.
+    rm -rf /data/nix/var/nix/builds
+
+    # sshd needs its own user, a host key, and a root account that isn't locked.
+    { cat /etc/passwd; echo 'sshd:x:998:998::/var/empty:/bin/false'; } >/tmp/passwd
+    { grep -v '^root:' /etc/shadow; echo 'root::1::::::'; } >/tmp/shadow
+    mv -f /tmp/passwd /tmp/shadow /etc/
+    mkdir -p /var/empty
+    ssh-keygen -q -t ed25519 -N '' -f /etc/ssh_host_ed25519_key
+
+    # Trim the persisted Nix store above 100 GB on session start when needed.
+    limit=100000000000
+    if [ -d /data/nix/store ]; then
+        used=$(du -s --block-size=1 /data/nix/store | cut -f1)
+        if [ "$used" -gt "$limit" ]; then
+            nix store gc --max $((used - limit)) || true
+        fi
+    fi
+
+    touch /run/spark-nix.ready
+
+    idle_limit="${IDLE_TIMEOUT_SECONDS:-900}"
+    poll_interval=15
+    idle=0
+    while :; do
+        sleep "${poll_interval}" &
+        wait $! || true
+        if pgrep -x sshd >/dev/null 2>&1 || pgrep -f 'nix-daemon|nix-store' >/dev/null 2>&1; then
+            idle=0
+        else
+            idle=$((idle + poll_interval))
+            if [ "${idle}" -ge "${idle_limit}" ]; then
+                echo "spark-nix-session: idle for ${idle}s (>= ${idle_limit}s); exiting cleanly." >&2
+                rm -f /run/spark-nix.ready
+                exit 0
+            fi
+        fi
+    done
+---
+# Separated 4Gi scale-to-zero NixOS remote-build Job on DGX Spark 1.
+# - Isolated from rootless BuildKit (separate pod and privileged build namespace)
+#   so a ~2Gi NixOS build never shares a pod with 24Gi BuildKit and no privileged
+#   container stays resident 24/7.
+# - Books 2 CPU / 4Gi Burstable memory (NO limits.cpu -> never Guaranteed QoS)
+#   against the shared 28Gi spark-residual Kueue pool (24Gi BuildKit + 4Gi Nix
+#   = 28Gi, so BuildKit and Nix can co-exist when Atlas is idle).
+# - Image pin matches the Renovate-tracked pin in
+#   kubernetes/apps/build/spark-builder/app/statefulset.yaml.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: spark-nix-session
+  namespace: build
+  labels:
+    kueue.x-k8s.io/queue-name: spark
+    app.kubernetes.io/name: spark-nix
+    app.kubernetes.io/component: nix-session
+    app.kubernetes.io/part-of: spark-build
+    compute.home.kelch.io/pool: spark
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 7200
+  ttlSecondsAfterFinished: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: spark-nix
+        app.kubernetes.io/component: nix-session
+        app.kubernetes.io/part-of: spark-build
+        build.home.kelch.io/cache-lock: spark-1-nix
+        compute.home.kelch.io/pool: spark
+    spec:
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 30
+      priorityClassName: compute-interactive
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: k8s-prod-spark-1
+        kubernetes.io/arch: arm64
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            # Strictly serialize single-writer access to the Nix SQLite DB on spark-1.
+            - labelSelector:
+                matchLabels:
+                  build.home.kelch.io/cache-lock: spark-1-nix
+              namespaceSelector: {}
+              topologyKey: kubernetes.io/hostname
+            # Prevent Nix store DB corruption while legacy build/spark-builder-0 is running.
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: spark-builder
+              namespaces:
+                - build
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: nix
+          image: docker.io/nixos/nix:2.36.1@sha256:c6d705b3a31501522d4492c4c136d785618a593ea0f30a6be1cbf3e5d8e0fc90
+          command: ["sh", "/etc/builder/nix-session-start.sh"]
+          env:
+            - name: IDLE_TIMEOUT_SECONDS
+              value: "900"
+          readinessProbe:
+            exec:
+              command: ["test", "-f", "/run/spark-nix.ready"]
+            initialDelaySeconds: 1
+            periodSeconds: 2
+            timeoutSeconds: 3
+          securityContext:
+            # Required for Nix build sandbox namespaces and /dev/kvm (nixos-test).
+            # Isolated in the privileged build namespace away from compute/BuildKit.
+            privileged: true
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+              ephemeral-storage: 1Gi
+            limits:
+              memory: 4Gi
+              ephemeral-storage: 10Gi
+          volumeMounts:
+            - name: nix-store
+              mountPath: /data
+            - name: config
+              mountPath: /etc/builder
+              readOnly: true
+            - name: config
+              mountPath: /etc/nix/nix.conf
+              subPath: nix.conf
+              readOnly: true
+      volumes:
+        - name: nix-store
+          hostPath:
+            path: /var/mnt/spark-data/nix
+            type: DirectoryOrCreate
+        - name: config
+          configMap:
+            name: spark-nix-config

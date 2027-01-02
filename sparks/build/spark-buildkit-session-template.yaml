@@ -1,0 +1,232 @@
+---
+# Shared BuildKit daemon configuration for interactive scale-to-zero sessions.
+# Identical 3-tier GC policy to buildkit-job-template.yaml and #2174.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spark-buildkit-config
+  namespace: compute
+  labels:
+    app.kubernetes.io/name: spark-buildkit
+    app.kubernetes.io/part-of: spark-build
+data:
+  buildkitd.toml: |
+    [worker.oci]
+      gc = true
+      maxUsedSpace = "150GB"
+
+    # Replace BuildKit's default GC rules, whose first rule prunes stale cache
+    # mounts and source checkouts after 48 hours whenever total cache exceeds
+    # 512 MB, regardless of worker maxUsedSpace.
+    [[worker.oci.gcpolicy]]
+      keepDuration = "1440h"
+      maxUsedSpace = "150GB"
+
+    [[worker.oci.gcpolicy]]
+      maxUsedSpace = "150GB"
+
+    [[worker.oci.gcpolicy]]
+      all = true
+      maxUsedSpace = "150GB"
+---
+# Scale-to-zero interactive rootless BuildKit session Job for macOS docker buildx.
+# Launched by scripts/build/spark-buildkit-session.sh:
+# - Queued in Kueue (kueue.x-k8s.io/queue-name: spark) with honest 24Gi Burstable
+#   memory booking (NO limits.cpu) and priorityClassName: compute-interactive.
+# - Listens on loopback tcp://127.0.0.1:1234 (reached exclusively via
+#   kubectl port-forward, never exposed on pod network) and its local unix socket.
+# - Runs an in-pod idle watchdog (IDLE_TIMEOUT_SECONDS, configured by the
+#   wrapper's --idle-timeout flag) because buildkitd has no native idle-exit flag,
+#   so an abandoned macOS session flushes BoltDB cleanly and returns 24Gi to Kueue.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: spark-buildkit-session
+  namespace: compute
+  labels:
+    kueue.x-k8s.io/queue-name: spark
+    app.kubernetes.io/name: spark-buildkit
+    app.kubernetes.io/component: buildkit-session
+    app.kubernetes.io/part-of: spark-build
+    compute.home.kelch.io/pool: spark
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 7200
+  ttlSecondsAfterFinished: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: spark-buildkit
+        app.kubernetes.io/component: buildkit-session
+        app.kubernetes.io/part-of: spark-build
+        build.home.kelch.io/cache-lock: spark-1-buildkit
+        compute.home.kelch.io/pool: spark
+        # Optional: set via scripts/build/spark-buildkit-session.sh --s3-direct
+        # to enable direct VLAN 25 Athena S3 remote cache access (#2191).
+        # storage.home.kelch.io/s3-direct: "true"
+    spec:
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 60
+      priorityClassName: compute-interactive
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: k8s-prod-spark-1
+        kubernetes.io/arch: arm64
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            # Strictly serialize single-writer access to the BoltDB cache on spark-1.
+            - labelSelector:
+                matchLabels:
+                  build.home.kelch.io/cache-lock: spark-1-buildkit
+              namespaceSelector: {}
+              topologyKey: kubernetes.io/hostname
+            # Prevent BoltDB corruption while legacy build/spark-builder-0 is running.
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: spark-builder
+              namespaces:
+                - build
+              topologyKey: kubernetes.io/hostname
+      initContainers:
+        # Rootless BuildKit (UID 1000) cannot write to a hostPath directory owned by root.
+        - name: buildkit-cache-owner
+          image: docker.io/moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
+          command: ["chown", "1000:1000", "/cache"]
+          securityContext:
+            privileged: false
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+              ephemeral-storage: 256Mi
+            limits:
+              memory: 256Mi
+              ephemeral-storage: 1Gi
+          volumeMounts:
+            - name: buildkit-cache
+              mountPath: /cache
+      containers:
+        - name: buildkit
+          image: docker.io/moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
+          env:
+            - name: XDG_RUNTIME_DIR
+              value: /run/user/1000
+            - name: BUILDKIT_PORT
+              value: "1234"
+            - name: IDLE_TIMEOUT_SECONDS
+              value: "900"
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              sock="${XDG_RUNTIME_DIR}/buildkit/buildkitd.sock"
+              mkdir -p "${XDG_RUNTIME_DIR}/buildkit"
+              port_hex="$(printf '%04X' "${BUILDKIT_PORT}")"
+              idle_limit="${IDLE_TIMEOUT_SECONDS}"
+              poll_interval=15
+
+              rootlesskit buildkitd \
+                --config=/etc/buildkit/buildkitd.toml \
+                --oci-worker-no-process-sandbox \
+                --addr="unix://${sock}" \
+                --addr="tcp://127.0.0.1:${BUILDKIT_PORT}" &
+              bk_pid=$!
+
+              shutdown_buildkit() {
+                kill -TERM "${bk_pid}" 2>/dev/null || true
+                wait "${bk_pid}" 2>/dev/null || true
+                exit 0
+              }
+              trap shutdown_buildkit TERM INT
+
+              is_busy() {
+                # 1. Established TCP session on loopback BUILDKIT_PORT (state 01).
+                if awk -v p=":${port_hex}" '$2 ~ (p "$") && $4 == "01" { found=1; exit } END { exit !found }' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
+                  return 0
+                fi
+                # 2. Connected unix-socket client (state 03) on buildkitd.sock.
+                if awk '$NF ~ /buildkitd\.sock$/ && $6 == "03" { found=1; exit } END { exit !found }' /proc/net/unix 2>/dev/null; then
+                  return 0
+                fi
+                # 3. Active OCI worker / runc build step.
+                if pgrep -f 'buildkit-runc|runc' >/dev/null 2>&1; then
+                  return 0
+                fi
+                return 1
+              }
+
+              idle=0
+              while kill -0 "${bk_pid}" 2>/dev/null; do
+                sleep "${poll_interval}" &
+                wait $! || true
+                if ! kill -0 "${bk_pid}" 2>/dev/null; then
+                  break
+                fi
+                if is_busy; then
+                  idle=0
+                else
+                  idle=$((idle + poll_interval))
+                  if [ "${idle}" -ge "${idle_limit}" ]; then
+                    echo "spark-buildkit-session: idle for ${idle}s (>= ${idle_limit}s); stopping buildkitd cleanly." >&2
+                    shutdown_buildkit
+                  fi
+                fi
+              done
+
+              wait "${bk_pid}"
+          ports:
+            - name: buildkit
+              containerPort: 1234
+              protocol: TCP
+          readinessProbe:
+            exec:
+              command:
+                - buildctl
+                - --addr=unix:///run/user/1000/buildkit/buildkitd.sock
+                - debug
+                - workers
+            initialDelaySeconds: 2
+            periodSeconds: 2
+            timeoutSeconds: 5
+          securityContext:
+            privileged: false
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            # Rootless BuildKit creates user namespaces and mounts, which the
+            # default profiles block.
+            seccompProfile:
+              type: Unconfined
+            appArmorProfile:
+              type: Unconfined
+          resources:
+            requests:
+              cpu: "8"
+              memory: 24Gi
+              ephemeral-storage: 2Gi
+            limits:
+              memory: 24Gi
+              ephemeral-storage: 20Gi
+          volumeMounts:
+            - name: buildkit-cache
+              mountPath: /home/user/.local/share/buildkit
+            - name: buildkit-config
+              mountPath: /etc/buildkit
+              readOnly: true
+      volumes:
+        - name: buildkit-cache
+          hostPath:
+            path: /var/mnt/spark-data/buildkit
+            type: DirectoryOrCreate
+        - name: buildkit-config
+          configMap:
+            name: spark-buildkit-config

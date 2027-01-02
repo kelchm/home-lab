@@ -11,6 +11,7 @@ Current-state, authoritative docs.
   / VLAN layout, the IP-addressing convention, LB pools, BGP, DNS, and storage
   strategy. The source of truth for how the cluster is wired and why.
 - [**dgx-spark-thermal.md**](dgx-spark-thermal.md) — measured thermal headroom for the two DGX Sparks: what the cabinet does and does not constrain, and the ambient ceiling.
+- [**compute/builds.md**](compute/builds.md) — scale-to-zero Kueue-queued BuildKit (`24Gi`) and separated `spark-nix` (`4Gi`) build architecture against the `28Gi` `spark-residual` pool, interactive session wrapper, and cutover from `spark-builder-0`.
 - [**repository-validation.md**](repository-validation.md) — CI event semantics,
   concurrency, aggregate-check invariants, and the boundary between validation
   and Flux deployment.
