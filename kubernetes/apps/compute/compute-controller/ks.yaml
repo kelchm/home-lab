@@ -15,12 +15,20 @@ spec:
   #    - compute-pod-guardrails rule 3b permits compute/compute-controller
   #      (matching both app.kubernetes.io/name=compute-controller and
   #      serviceAccountName=compute-controller) to use PriorityClass
-  #      compute-reservation-control while keeping arbitrary compute pods
-  #      rejected (policy remains in [Warn, Audit] soak mode).
-  #    - Peer CiliumNetworkPolicies allow observability/vmagent egress to
-  #      compute/compute-controller:9465, inference/agentgateway egress to
-  #      compute/compute-controller:8081, and inference/glimmer ingress from
-  #      compute/compute-controller on TCP 8888.
+  #      compute-reservation-control. Note the trust boundary:
+  #      compute-pod-guardrails remains in [Warn, Audit] soak mode (not yet
+  #      enforcing Deny), and Kubernetes does not authorize ServiceAccount
+  #      selection separately from Pod creation—any subject granted pods/create
+  #      in namespace compute could set both the label and serviceAccountName.
+  #      This is acceptable while compute has no non-admin pod-creation RBAC;
+  #      move compute-controller into a dedicated compute-system namespace
+  #      before ever granting non-admin workload creation in compute.
+  #    - Peer CiliumNetworkPolicies (matching namespace compute,
+  #      app.kubernetes.io/name=compute-controller, and
+  #      io.cilium.k8s.policy.serviceaccount=compute-controller) allow
+  #      observability/vmagent egress to compute/compute-controller:9465,
+  #      inference/agentgateway egress to compute/compute-controller:8081, and
+  #      inference/glimmer ingress from compute/compute-controller on TCP 8888.
   # 4. Coordinate Kueue ClusterQueue spec.stopPolicy ownership with Flux before
   #    arming --dry-run=false: compute-controller patches spec.stopPolicy via
   #    application/merge-patch+json on spark-residual (omitted in Flux
@@ -34,15 +42,28 @@ spec:
   #    prune spec.stopPolicy back to Kueue's default None and open
   #    spark-exclusive while GLM is live. Instead:
   #    (a) claim spec.stopPolicy: Hold under a separate SSA field manager first:
-  #        kubectl patch --server-side --field-manager=compute-controller \
-  #          --force-conflicts clusterqueue spark-exclusive --type=apply \
-  #          -p '{"apiVersion":"kueue.x-k8s.io/v1beta2","kind":"ClusterQueue","metadata":{"name":"spark-exclusive"},"spec":{"stopPolicy":"Hold"}}'
+  #        kubectl apply --server-side --field-manager=compute-controller \
+  #          --force-conflicts -f - <<'EOF'
+  #        apiVersion: kueue.x-k8s.io/v1beta2
+  #        kind: ClusterQueue
+  #        metadata:
+  #          name: spark-exclusive
+  #        spec:
+  #          stopPolicy: Hold
+  #        EOF
   #        (or annotate ClusterQueue/spark-exclusive with
   #        kustomize.toolkit.fluxcd.io/reconcile: disabled if freezing Flux
   #        management on that object entirely);
-  #    (b) remove spec.stopPolicy: Hold from clusterqueues.yaml and let
+  #    (b) BEFORE removing stopPolicy: Hold from
+  #        kubernetes/apps/compute/kueue-queues/app/clusterqueues.yaml, verify
+  #        metadata.managedFields confirms compute-controller owns
+  #        spec.stopPolicy:
+  #        kubectl get clusterqueue spark-exclusive --show-managed-fields \
+  #          -o jsonpath='{range .metadata.managedFields[*]}{.manager}{": "}{.fieldsV1}{"\n"}{end}'
+  #    (c) remove stopPolicy: Hold from
+  #        kubernetes/apps/compute/kueue-queues/app/clusterqueues.yaml and let
   #        compute-kueue-queues reconcile;
-  #    (c) verify `kubectl get clusterqueue spark-exclusive -o jsonpath='{.spec.stopPolicy}'`
+  #    (d) verify `kubectl get clusterqueue spark-exclusive -o jsonpath='{.spec.stopPolicy}'`
   #        stays Hold (and kustomize-controller no longer owns spec.stopPolicy
   #        in metadata.managedFields) before flipping --dry-run=false.
   # 5. Unsuspend with --dry-run=true first and verify clean /metrics (including

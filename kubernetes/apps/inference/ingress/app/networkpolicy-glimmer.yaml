@@ -34,6 +34,7 @@ spec:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: compute
             app.kubernetes.io/name: compute-controller
+            io.cilium.k8s.policy.serviceaccount: compute-controller
       toPorts:
         - ports:
             - port: "8888"

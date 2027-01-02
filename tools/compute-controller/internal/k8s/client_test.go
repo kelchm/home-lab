@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kelchm/home-lab/tools/compute-controller/internal/reconciler"
 	"github.com/kelchm/home-lab/tools/compute-controller/internal/types"
 )
 
@@ -301,5 +302,177 @@ func TestPrometheusScraperFreshnessAndAuth(t *testing.T) {
 	mgBody = "spark_memguard_effective_available_bytes 103079215104\nspark_memguard_last_tick_timestamp_seconds 0\n"
 	if _, err := scraper.GetEffectiveAvailableBytes(context.Background(), types.TargetSpark1); err == nil {
 		t.Fatal("expected zero last_tick_timestamp_seconds rejected")
+	}
+}
+
+func TestListPodsOnNodesDecodesSparkTargetingAndIdentity(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/namespaces/compute/pods" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[
+			{
+				"metadata":{"name":"controller-real","namespace":"compute","labels":{"app.kubernetes.io/name":"compute-controller"}},
+				"spec":{"nodeName":"k8s-prod-1","serviceAccountName":"compute-controller","nodeSelector":{"lab.kelch.io/pool":"core"}},
+				"status":{"phase":"Running"}
+			},
+			{
+				"metadata":{"name":"gpu-limit-pod","namespace":"compute"},
+				"spec":{
+					"serviceAccountName":"default",
+					"runtimeClassName":"nvidia",
+					"containers":[{"resources":{"limits":{"nvidia.com/gpu":"1"}}}]
+				},
+				"status":{"phase":"Pending"}
+			},
+			{
+				"metadata":{"name":"init-gpu-request-pod","namespace":"compute"},
+				"spec":{
+					"initContainers":[{"resources":{"requests":{"nvidia.com/gpu":"1000m"}}}],
+					"containers":[{"resources":{"limits":{"cpu":"2"}}}]
+				},
+				"status":{"phase":"Pending"}
+			},
+			{
+				"metadata":{"name":"zero-gpu-pod","namespace":"compute"},
+				"spec":{
+					"containers":[{"resources":{"limits":{"nvidia.com/gpu":"0"},"requests":{"nvidia.com/gpu":"0"}}}]
+				},
+				"status":{"phase":"Pending"}
+			},
+			{
+				"metadata":{"name":"toleration-exists-gpu","namespace":"compute"},
+				"spec":{
+					"tolerations":[{"key":"nvidia.com/gpu","operator":"Exists","effect":"NoSchedule"}]
+				},
+				"status":{"phase":"Pending"}
+			},
+			{
+				"metadata":{"name":"toleration-wildcard","namespace":"compute"},
+				"spec":{
+					"tolerations":[{"operator":"Exists"}]
+				},
+				"status":{"phase":"Pending"}
+			},
+			{
+				"metadata":{"name":"toleration-default-equal","namespace":"compute"},
+				"spec":{
+					"tolerations":[{"key":"nvidia.com/gpu","effect":"NoSchedule"}]
+				},
+				"status":{"phase":"Pending"}
+			},
+			{
+				"metadata":{"name":"toleration-nonmatching","namespace":"compute"},
+				"spec":{
+					"tolerations":[
+						{"key":"nvidia.com/gpu","operator":"Equal","value":"present","effect":"NoSchedule"},
+						{"key":"nvidia.com/gpu","operator":"Exists","effect":"NoExecute"},
+						{"key":"node.kubernetes.io/not-ready","operator":"Exists","effect":"NoExecute"}
+					]
+				},
+				"status":{"phase":"Pending"}
+			},
+			{
+				"metadata":{"name":"affinity-spark2-host","namespace":"compute"},
+				"spec":{
+					"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[
+						{"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["k8s-prod-spark-2"]}]}
+					]}}}
+				},
+				"status":{"phase":"Pending"}
+			},
+			{
+				"metadata":{"name":"affinity-fabric","namespace":"compute"},
+				"spec":{
+					"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[
+						{"matchExpressions":[{"key":"lab.kelch.io/fabric","operator":"In","values":["roce-200g-p2p"]}]}
+					]}}}
+				},
+				"status":{"phase":"Pending"}
+			},
+			{
+				"metadata":{"name":"affinity-core-only","namespace":"compute"},
+				"spec":{
+					"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[
+						{"matchExpressions":[{"key":"lab.kelch.io/pool","operator":"In","values":["core"]}]}
+					]}}}
+				},
+				"status":{"phase":"Pending"}
+			},
+			{
+				"metadata":{"name":"affinity-contradictory","namespace":"compute"},
+				"spec":{
+					"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[
+						{"matchExpressions":[
+							{"key":"lab.kelch.io/pool","operator":"In","values":["core"]},
+							{"key":"nvidia.com/gpu.present","operator":"In","values":["true"]}
+						]}
+					]}}}
+				},
+				"status":{"phase":"Pending"}
+			}
+		]}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(ClientConfig{BaseURL: srv.URL})
+	pods, err := c.ListPodsOnNodes(context.Background(), []string{"compute"}, nil)
+	if err != nil {
+		t.Fatalf("ListPodsOnNodes: %v", err)
+	}
+	byName := make(map[string]reconciler.PodSummary, len(pods))
+	for _, p := range pods {
+		byName[p.Name] = p
+	}
+
+	ctrl := byName["controller-real"]
+	if ctrl.ServiceAccountName != "compute-controller" || ctrl.NodeName != "k8s-prod-1" || ctrl.RequestsGPU || ctrl.ToleratesSparkGPU || ctrl.RequiredNodeAffinityTargetsSpark {
+		t.Fatalf("unexpected controller-real summary: %+v", ctrl)
+	}
+
+	gpuLim := byName["gpu-limit-pod"]
+	if gpuLim.ServiceAccountName != "default" || gpuLim.RuntimeClassName != "nvidia" || !gpuLim.RequestsGPU {
+		t.Fatalf("unexpected gpu-limit-pod summary: %+v", gpuLim)
+	}
+
+	initGPU := byName["init-gpu-request-pod"]
+	if !initGPU.RequestsGPU {
+		t.Fatalf("expected init-gpu-request-pod RequestsGPU=true, got %+v", initGPU)
+	}
+
+	zeroGPU := byName["zero-gpu-pod"]
+	if zeroGPU.RequestsGPU {
+		t.Fatalf("expected zero-gpu-pod RequestsGPU=false, got %+v", zeroGPU)
+	}
+
+	for _, name := range []string{"toleration-exists-gpu", "toleration-wildcard", "toleration-default-equal"} {
+		if !byName[name].ToleratesSparkGPU {
+			t.Fatalf("expected %s ToleratesSparkGPU=true, got %+v", name, byName[name])
+		}
+	}
+	if byName["toleration-nonmatching"].ToleratesSparkGPU {
+		t.Fatalf("expected toleration-nonmatching ToleratesSparkGPU=false, got %+v", byName["toleration-nonmatching"])
+	}
+
+	affS2 := byName["affinity-spark2-host"]
+	if !affS2.RequiredNodeAffinityTargetsSpark {
+		t.Fatalf("expected affinity-spark2-host RequiredNodeAffinityTargetsSpark=true, got %+v", affS2)
+	}
+	if canMatch, targets := reconciler.EvalRequiredNodeAffinity(affS2.RequiredNodeAffinityTerms, []string{types.NodeSpark1}); canMatch || targets {
+		t.Fatalf("affinity-spark2-host must not match spark-1 only, got canMatch=%v targets=%v", canMatch, targets)
+	}
+	if canMatch, targets := reconciler.EvalRequiredNodeAffinity(affS2.RequiredNodeAffinityTerms, []string{types.NodeSpark1, types.NodeSpark2}); !canMatch || !targets {
+		t.Fatalf("affinity-spark2-host must match bothSparks, got canMatch=%v targets=%v", canMatch, targets)
+	}
+
+	if !byName["affinity-fabric"].RequiredNodeAffinityTargetsSpark {
+		t.Fatalf("expected affinity-fabric RequiredNodeAffinityTargetsSpark=true, got %+v", byName["affinity-fabric"])
+	}
+	if byName["affinity-core-only"].RequiredNodeAffinityTargetsSpark {
+		t.Fatalf("expected affinity-core-only RequiredNodeAffinityTargetsSpark=false, got %+v", byName["affinity-core-only"])
+	}
+	if byName["affinity-contradictory"].RequiredNodeAffinityTargetsSpark {
+		t.Fatalf("expected affinity-contradictory RequiredNodeAffinityTargetsSpark=false, got %+v", byName["affinity-contradictory"])
 	}
 }

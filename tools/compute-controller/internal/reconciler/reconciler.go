@@ -21,8 +21,9 @@ const (
 	StopPolicyHoldAndDrain = "HoldAndDrain"
 	StopPolicyNone         = "None"
 
-	ControllerAppLabelKey   = "app.kubernetes.io/name"
-	ControllerAppLabelValue = "compute-controller"
+	ControllerAppLabelKey        = "app.kubernetes.io/name"
+	ControllerAppLabelValue      = "compute-controller"
+	ControllerServiceAccountName = "compute-controller"
 
 	KueueQueueNameLabel        = "kueue.x-k8s.io/queue-name"
 	KueueLocalQueueNameLabel   = "kueue.x-k8s.io/local-queue-name"
@@ -46,18 +47,38 @@ type RealClock struct{}
 // Now returns the current UTC time.
 func (RealClock) Now() time.Time { return time.Now().UTC() }
 
+// NodeSelectorRequirement models the subset of core/v1 NodeSelectorRequirement
+// used to evaluate required nodeAffinity targeting against Spark nodes.
+type NodeSelectorRequirement struct {
+	Key      string
+	Operator string
+	Values   []string
+}
+
+// NodeSelectorTerm models the subset of core/v1 NodeSelectorTerm used to
+// evaluate required nodeAffinity targeting against Spark nodes.
+type NodeSelectorTerm struct {
+	MatchExpressions []NodeSelectorRequirement
+}
+
 // PodSummary is the minimal pod metadata required for release verification,
 // residual drain verification, and exclusive borrower checks.
 type PodSummary struct {
-	Namespace          string
-	Name               string
-	NodeName           string
-	NodeSelector       map[string]string
-	Phase              string
-	Labels             map[string]string
-	DeletionTimestamp  *time.Time
-	HasSchedulingGates bool
-	SchedulingGates    []string
+	Namespace                        string
+	Name                             string
+	NodeName                         string
+	ServiceAccountName               string
+	RuntimeClassName                 string
+	NodeSelector                     map[string]string
+	Phase                            string
+	Labels                           map[string]string
+	DeletionTimestamp                *time.Time
+	HasSchedulingGates               bool
+	SchedulingGates                  []string
+	RequestsGPU                      bool
+	ToleratesSparkGPU                bool
+	RequiredNodeAffinityTargetsSpark bool
+	RequiredNodeAffinityTerms        []NodeSelectorTerm
 }
 
 // ClusterClient abstracts Kubernetes API interactions for testability.
@@ -838,7 +859,7 @@ func (r *Reconciler) reconcileVerifyingRelease(ctx context.Context, now time.Tim
 		if err != nil {
 			return fmt.Errorf("list borrower pods for residual drain check: %w", err)
 		}
-		activeResidual := filterActiveResidualPods(allBorrowerPods, r.cfg.ResidualQueue, r.cfg.ExclusiveQueue, "", targetNodes)
+		activeResidual := filterActiveResidualPods(allBorrowerPods, r.cfg.Namespace, r.cfg.ResidualQueue, r.cfg.ExclusiveQueue, "", targetNodes)
 		if len(activeResidual) > 0 {
 			msg := fmt.Sprintf("waiting for %d active spark-residual pod(s) to drain before opening %s",
 				len(activeResidual), r.cfg.ExclusiveQueue)
@@ -921,7 +942,7 @@ func (r *Reconciler) reconcileActive(ctx context.Context, now time.Time, cr *typ
 		if err != nil {
 			return fmt.Errorf("list borrower pods during active drift check: %w", err)
 		}
-		activeResidual := filterActiveResidualPods(allBorrowerPods, r.cfg.ResidualQueue, r.cfg.ExclusiveQueue, cr.Metadata.Name, targetNodes)
+		activeResidual := filterActiveResidualPods(allBorrowerPods, r.cfg.Namespace, r.cfg.ResidualQueue, r.cfg.ExclusiveQueue, cr.Metadata.Name, targetNodes)
 		if len(activeResidual) > 0 {
 			// Residual pods appeared during a drift window: hold spark-exclusive
 			// (without draining already-running exclusive pods) until they clear
@@ -976,7 +997,7 @@ func (r *Reconciler) reconcileRestoring(ctx context.Context, now time.Time, cr *
 		if err != nil {
 			return fmt.Errorf("list borrower pods: %w", err)
 		}
-		activeExclusive := filterExclusiveBorrowerPods(borrowerPods, cr.Spec.Mode, r.cfg.ExclusiveQueue, cr.Metadata.Name, targetNodes)
+		activeExclusive := filterExclusiveBorrowerPods(borrowerPods, r.cfg.Namespace, cr.Spec.Mode, r.cfg.ExclusiveQueue, cr.Metadata.Name, targetNodes)
 		if len(activeExclusive) > 0 {
 			expired := r.isExpired(now, cr)
 			if expired {
@@ -1801,21 +1822,46 @@ func isKueueAdmissionGated(p PodSummary) bool {
 	return len(p.SchedulingGates) > 0 && slices.Contains(p.SchedulingGates, KueueAdmissionGateName)
 }
 
+// isControllerSelfPod reports whether pod is the compute-controller itself and
+// safe to exclude from borrower blocking/eviction checks. A pod is excluded
+// ONLY when it lives in controllerNamespace (default "compute"), carries
+// app.kubernetes.io/name=compute-controller, runs with
+// serviceAccountName=compute-controller, AND is NOT scheduled onto any target
+// Spark node (a pod actually scheduled on a Spark node is never ignored).
+func isControllerSelfPod(p PodSummary, controllerNamespace string, targetNodes []string) bool {
+	if controllerNamespace == "" {
+		controllerNamespace = "compute"
+	}
+	if p.Namespace != controllerNamespace {
+		return false
+	}
+	if p.Labels[ControllerAppLabelKey] != ControllerAppLabelValue {
+		return false
+	}
+	if p.ServiceAccountName != ControllerServiceAccountName {
+		return false
+	}
+	if p.NodeName != "" && slices.Contains(targetNodes, p.NodeName) {
+		return false
+	}
+	return true
+}
+
 // filterActiveResidualPods returns active/non-terminal borrower pods that could
 // consume Spark residual capacity (including Pending unassigned pods queued on
-// spark unless held by Kueue's admission gate) so spark-exclusive is never
-// opened or re-opened while residual workloads remain.
+// spark or targeting Spark nodes unless held by Kueue's admission gate) so
+// spark-exclusive is never opened or re-opened while blocking workloads remain.
 // When activeReservationName is empty (VerifyingRelease), already-scheduled
 // spark-exclusive pods on targetNodes also block opening. When non-empty
 // (Active drift recovery), pods owned by spark-exclusive or explicitly labeled
 // for activeReservationName are excluded as legitimate lease consumers.
-func filterActiveResidualPods(pods []PodSummary, residualQueue, exclusiveQueue, activeReservationName string, targetNodes []string) []PodSummary {
+func filterActiveResidualPods(pods []PodSummary, controllerNamespace, residualQueue, exclusiveQueue, activeReservationName string, targetNodes []string) []PodSummary {
 	var out []PodSummary
 	for _, p := range pods {
 		if p.Phase == "Succeeded" || p.Phase == "Failed" {
 			continue
 		}
-		if p.Labels[ControllerAppLabelKey] == ControllerAppLabelValue {
+		if isControllerSelfPod(p, controllerNamespace, targetNodes) {
 			continue
 		}
 		if podBelongsToQueue(p, LocalQueueSpark, residualQueue) {
@@ -1865,55 +1911,247 @@ func filterActiveResidualPods(pods []PodSummary, residualQueue, exclusiveQueue, 
 	return out
 }
 
+// IsSparkOnlyNodeLabel reports whether key=value matches an exclusive DGX Spark
+// capability label from talos/patches/worker/node-labels-spark.yaml,
+// talos/patches/worker/machine-kubelet-gpu.yaml, or arm64 architecture.
+func IsSparkOnlyNodeLabel(key, value string) bool {
+	switch key {
+	case "lab.kelch.io/pool":
+		return value == "compute"
+	case "lab.kelch.io/hardware-profile":
+		return value == "dgx-spark-gb10"
+	case "lab.kelch.io/gpu":
+		return value == "nvidia"
+	case "lab.kelch.io/gpu-class":
+		return value == "gb10"
+	case "lab.kelch.io/page-size":
+		return value == "64k"
+	case "lab.kelch.io/memory-model":
+		return value == "unified"
+	case "lab.kelch.io/fabric":
+		return value == "roce-200g-p2p"
+	case "lab.kelch.io/fabric-domain":
+		return value == "spark-p2p-a"
+	case "lab.kelch.io/storage-local-nvme":
+		return value == "true"
+	case "nvidia.com/gpu.present":
+		return value == "true"
+	case "kubernetes.io/arch":
+		return value == "arm64"
+	default:
+		return false
+	}
+}
+
+func isSparkKnownLabelKey(key string) bool {
+	switch key {
+	case "lab.kelch.io/pool",
+		"lab.kelch.io/hardware-profile",
+		"lab.kelch.io/gpu",
+		"lab.kelch.io/gpu-class",
+		"lab.kelch.io/page-size",
+		"lab.kelch.io/memory-model",
+		"lab.kelch.io/fabric",
+		"lab.kelch.io/fabric-domain",
+		"lab.kelch.io/storage-local-nvme",
+		"nvidia.com/gpu.present",
+		"kubernetes.io/arch":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSparkHostname(host string) bool {
+	return host == types.NodeSpark1 || host == types.NodeSpark2 || strings.HasPrefix(host, "k8s-prod-spark-")
+}
+
+func selectorExcludesSpark(sel map[string]string) bool {
+	return sel["lab.kelch.io/pool"] == "core" ||
+		sel["kubernetes.io/arch"] == "amd64" ||
+		sel["lab.kelch.io/hardware-profile"] == "hp-705-g4" ||
+		sel["lab.kelch.io/page-size"] == "4k" ||
+		sel["lab.kelch.io/memory-model"] == "host" ||
+		sel["lab.kelch.io/gpu"] == "none" ||
+		sel["lab.kelch.io/fabric"] == "none"
+}
+
+// EvalRequiredNodeAffinity evaluates requiredDuringSchedulingIgnoredDuringExecution
+// nodeSelectorTerms (OR across terms, AND across matchExpressions within a term).
+// When targetNodes is non-empty, hostname expressions are checked against that
+// exact target set; when empty, any Spark hostname (k8s-prod-spark-*) matches.
+// Returns whether at least one term can match a target Spark node, and whether
+// any matchable term explicitly targets Spark via an In matchExpression.
+func EvalRequiredNodeAffinity(terms []NodeSelectorTerm, targetNodes []string) (canMatchTarget bool, targetsSpark bool) {
+	if len(terms) == 0 {
+		return true, false
+	}
+	for _, term := range terms {
+		if len(term.MatchExpressions) == 0 {
+			canMatchTarget = true
+			continue
+		}
+		candidates := slices.Clone(targetNodes)
+		termMatches := true
+		termTargets := false
+
+		for _, expr := range term.MatchExpressions {
+			switch expr.Operator {
+			case "In":
+				if len(expr.Values) == 0 {
+					termMatches = false
+					break
+				}
+				if expr.Key == "kubernetes.io/hostname" {
+					if len(targetNodes) > 0 {
+						filtered := candidates[:0]
+						for _, node := range candidates {
+							if slices.Contains(expr.Values, node) {
+								filtered = append(filtered, node)
+							}
+						}
+						candidates = filtered
+						if len(candidates) == 0 {
+							termMatches = false
+							break
+						}
+						termTargets = true
+					} else {
+						matchedSparkHost := false
+						for _, v := range expr.Values {
+							if isSparkHostname(v) {
+								matchedSparkHost = true
+								break
+							}
+						}
+						if !matchedSparkHost {
+							termMatches = false
+							break
+						}
+						termTargets = true
+					}
+				} else if isSparkKnownLabelKey(expr.Key) {
+					matchedSparkVal := false
+					for _, v := range expr.Values {
+						if IsSparkOnlyNodeLabel(expr.Key, v) {
+							matchedSparkVal = true
+							break
+						}
+					}
+					if !matchedSparkVal {
+						termMatches = false
+						break
+					}
+					termTargets = true
+				}
+			case "NotIn":
+				if expr.Key == "kubernetes.io/hostname" && len(targetNodes) > 0 {
+					filtered := candidates[:0]
+					for _, node := range candidates {
+						if !slices.Contains(expr.Values, node) {
+							filtered = append(filtered, node)
+						}
+					}
+					candidates = filtered
+					if len(candidates) == 0 {
+						termMatches = false
+						break
+					}
+				} else if isSparkKnownLabelKey(expr.Key) {
+					for _, v := range expr.Values {
+						if IsSparkOnlyNodeLabel(expr.Key, v) {
+							termMatches = false
+							break
+						}
+					}
+				}
+			case "DoesNotExist":
+				if expr.Key == "kubernetes.io/hostname" || isSparkKnownLabelKey(expr.Key) {
+					termMatches = false
+				}
+			}
+			if !termMatches {
+				break
+			}
+		}
+
+		if termMatches {
+			canMatchTarget = true
+			if termTargets {
+				targetsSpark = true
+			}
+		}
+	}
+	return canMatchTarget, targetsSpark
+}
+
 // podTargetsSpark reports whether an unassigned Pending pod targets one of
-// targetNodes via spec.nodeSelector or the opt-in compute.home.kelch.io/pool=spark
-// pod label (used by compute/build-jobs templates and MutatingAdmissionPolicy),
-// without false-matching core/amd64 pods or pods pinned to non-target hosts.
+// targetNodes via spec.nodeSelector, required nodeAffinity, GPU resource
+// requests, runtimeClassName=nvidia, Spark GPU tolerations, or the opt-in
+// compute.home.kelch.io/pool=spark pod label, without false-matching core/amd64
+// pods or pods pinned to non-target hosts (including another non-target Spark).
 func podTargetsSpark(p PodSummary, targetNodes []string) bool {
+	effectiveTargets := targetNodes
+	if len(p.NodeSelector) > 0 {
+		if selectorExcludesSpark(p.NodeSelector) {
+			return false
+		}
+		if host, ok := p.NodeSelector["kubernetes.io/hostname"]; ok && host != "" {
+			if !slices.Contains(targetNodes, host) {
+				return false
+			}
+			effectiveTargets = []string{host}
+		}
+	}
+
+	affinityTargetsSpark := p.RequiredNodeAffinityTargetsSpark
+	if len(p.RequiredNodeAffinityTerms) > 0 {
+		canMatch, targets := EvalRequiredNodeAffinity(p.RequiredNodeAffinityTerms, effectiveTargets)
+		if !canMatch {
+			return false
+		}
+		affinityTargetsSpark = targets
+	}
+
 	if targetsSparkBySelector(p.NodeSelector, targetNodes) {
 		return true
 	}
-	if len(p.NodeSelector) > 0 {
-		if p.NodeSelector["lab.kelch.io/pool"] == "core" || p.NodeSelector["kubernetes.io/arch"] == "amd64" {
-			return false
-		}
-		if host, ok := p.NodeSelector["kubernetes.io/hostname"]; ok && host != "" && !slices.Contains(targetNodes, host) {
-			return false
-		}
+	if p.Labels[PoolLabelKey] == "spark" {
+		return true
 	}
-	return p.Labels[PoolLabelKey] == "spark"
+	if p.RuntimeClassName == "nvidia" {
+		return true
+	}
+	if p.RequestsGPU {
+		return true
+	}
+	if p.ToleratesSparkGPU {
+		return true
+	}
+	return affinityTargetsSpark
 }
 
 // targetsSparkBySelector reports whether a pod's spec.nodeSelector targets the
-// DGX Spark nodes (which carry lab.kelch.io/pool=compute, kubernetes.io/arch=arm64,
-// nvidia.com/gpu.present="true", and lab.kelch.io/hardware-profile=dgx-spark-gb10,
-// while x86 core nodes carry lab.kelch.io/pool=core and kubernetes.io/arch=amd64).
+// DGX Spark nodes using live capability labels from
+// talos/patches/worker/node-labels-spark.yaml, nvidia.com/gpu.present,
+// kubernetes.io/arch=arm64, or kubernetes.io/hostname in targetNodes, while
+// excluding explicit x86 core selectors and non-target host pins.
 func targetsSparkBySelector(sel map[string]string, targetNodes []string) bool {
 	if len(sel) == 0 {
 		return false
 	}
 	// Explicit x86 core selectors cannot schedule onto arm64 DGX Spark nodes.
-	if sel["lab.kelch.io/pool"] == "core" || sel["kubernetes.io/arch"] == "amd64" {
+	if selectorExcludesSpark(sel) {
 		return false
 	}
 	// Explicit hostname pin takes precedence over broad pool/capability keys.
 	if host, ok := sel["kubernetes.io/hostname"]; ok && host != "" {
 		return slices.Contains(targetNodes, host)
 	}
-	if sel["lab.kelch.io/pool"] == "compute" {
-		return true
-	}
-	if sel["nvidia.com/gpu.present"] == "true" {
-		return true
-	}
-	if sel["kubernetes.io/arch"] == "arm64" {
-		return true
-	}
-	if sel["lab.kelch.io/gpu-family"] == "dgx-spark-gb10" ||
-		sel["lab.kelch.io/hardware-profile"] == "dgx-spark-gb10" ||
-		sel["lab.kelch.io/gpu-class"] == "gb10" ||
-		sel["lab.kelch.io/gpu"] == "nvidia" {
-		return true
+	for k, v := range sel {
+		if IsSparkOnlyNodeLabel(k, v) {
+			return true
+		}
 	}
 	return false
 }
@@ -1921,13 +2159,13 @@ func targetsSparkBySelector(sel map[string]string, targetNodes []string) bool {
 // filterExclusiveBorrowerPods returns active/non-terminal pods owned by
 // spark-exclusive or explicitly labeled with the current reservation.
 // Unrelated spark-residual pods are never included and never evicted.
-func filterExclusiveBorrowerPods(pods []PodSummary, mode, exclusiveQueue, reservationName string, targetNodes []string) []PodSummary {
+func filterExclusiveBorrowerPods(pods []PodSummary, controllerNamespace, mode, exclusiveQueue, reservationName string, targetNodes []string) []PodSummary {
 	var out []PodSummary
 	for _, p := range pods {
 		if p.Phase == "Succeeded" || p.Phase == "Failed" {
 			continue
 		}
-		if p.Labels[ControllerAppLabelKey] == ControllerAppLabelValue {
+		if isControllerSelfPod(p, controllerNamespace, targetNodes) {
 			continue
 		}
 		if p.NodeName == "" && isKueueAdmissionGated(p) {
