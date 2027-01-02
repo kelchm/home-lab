@@ -413,10 +413,15 @@ apiVersion: v1alpha1
 kind: SecurityProfileConfig
 $patch: delete
 YAML
-cat > "${TEST_DIR}/standalone/cluster.yaml" <<'YAML'
+if command -v sha256sum >/dev/null 2>&1; then
+    standalone_schematic_id="$(sha256sum "${TEST_DIR}/standalone/schematic.yaml" | awk '{print $1}')"
+else
+    standalone_schematic_id="$(shasum -a 256 "${TEST_DIR}/standalone/schematic.yaml" | awk '{print $1}')"
+fi
+cat > "${TEST_DIR}/standalone/cluster.yaml" <<YAML
 clusterName: standalone-lab
 withKubernetes: false
-defaultInstallImage: factory.talos.dev/installer/7c9e329e408b058e4bdb5e18e4af75eed95d5b53944d6024fa59f8fa235e1741:${talosVersion}
+defaultInstallImage: factory.talos.dev/installer/${standalone_schematic_id}:\${talosVersion}
 nodes:
   - hostname: "vm-host-1"
     ipAddress: "10.32.31.11"
