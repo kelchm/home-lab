@@ -8,6 +8,10 @@
 # 4. Ensure `Secret/hangar-compute-token` (key: `token`) exists in `compute` and the `spark-nvme-scratch`
 #    StorageClass, Cilium VLAN 25 `s3-direct` CCNP, and Kueue `spark` LocalQueue are active.
 #
+# Placement & BuildKit serialization: PR #2195 parks `spark-2`'s `spark-residual` quota at `0` until Phase 3
+# Glimmer `0↔1` lands, ensuring jobs on the `spark` LocalQueue route exclusively to `spark-1`, serialize
+# strictly with `24Gi` BuildKit, and never land beside BestEffort Glimmer on `spark-2`.
+#
 # Note on Hangar binary handoff: `ghcr.io/kelchm/home-lab/hangar` is built `FROM scratch` without `/bin/sh` or `cp`.
 # `hangar-stage-in` therefore runs the `hangar` entrypoint directly to pull the pinned Bronze commit to `/work/in`,
 # while Kubernetes v1.36 GA `volumes[].image` (permitted under `restricted` PSA) mounts the same digest-pinned
@@ -108,7 +112,7 @@ spec:
             - |
               mkdir -p /work/tmp /work/out
               atlas-compile --in /work/in --tmp /work/tmp --out /work/out
-              # Push Gold output only after compile exits 0; resumable if interrupted.
+              # Push Gold output only after compile exits 0; backoffLimit: 0 requires rerunning the Job if the Gold push fails.
               /tools/usr/bin/hangar push /work/out datasets/ritornel/atlas-gold --json
           env:
             - name: HOME

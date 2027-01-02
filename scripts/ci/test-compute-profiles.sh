@@ -7,7 +7,7 @@
 #   (kubernetes/apps/compute/guardrails/app/validating-admission-policies.yaml,
 #   limitrange.yaml, and kubernetes/apps/compute/resourcequota.yaml) plus
 #   Kubernetes v1.36 restricted Pod Security Admission rules:
-#   * batch/v1 Job in namespace compute with kueue.x-k8s.io/queue-name set
+#   * batch/v1 Job in namespace compute with kueue.x-k8s.io/queue-name set (never reserved 'default')
 #   * digest-pinned OCI images on every container, initContainer, and image volume
 #   * Burstable QoS (no limits.cpu anywhere; never Guaranteed oom_score_adj -997)
 #   * honest requests.memory >= 64Mi and finite limits.memory <= 112Gi
@@ -15,7 +15,8 @@
 #   * activeDeadlineSeconds > 0 and ttlSecondsAfterFinished > 0
 #   * restricted PSA securityContext and allowed volume types
 #   * Generic Ephemeral Volumes using StorageClass spark-nvme-scratch within 1Ti quota
-#   * offline evaluation of all compute-pod-guardrails and compute-job-guardrails rules
+#   * static structural checks mirroring compute-pod-guardrails and compute-job-guardrails rules
+#     (not full server-side CEL evaluation)
 
 set -o errexit
 set -o nounset
@@ -73,12 +74,12 @@ function main() {
     yq eval-all --output-format=json '[.]' "${GUARDRAILS_LR}" > "${tmpdir}/limitrange.json"
     yq eval-all --output-format=json '[.]' "${COMPUTE_QUOTA}" > "${tmpdir}/quota.json"
 
-    python3 - "${tmpdir}/profiles.json" "${tmpdir}/vap.json" "${tmpdir}/limitrange.json" "${tmpdir}/quota.json" <<'PY'
+    python3 - "${tmpdir}/profiles.json" "${tmpdir}/vap.json" "${tmpdir}/limitrange.json" "${tmpdir}/quota.json" "${K8S_VERSION}" <<'PY'
 import json
 import re
 import sys
 
-profiles_path, vap_path, lr_path, quota_path = sys.argv[1:5]
+profiles_path, vap_path, lr_path, quota_path, k8s_version = sys.argv[1:6]
 
 with open(profiles_path, encoding="utf-8") as fh:
     profiles = json.load(fh)
@@ -312,6 +313,8 @@ for doc in profiles:
     queue_name = job_labels.get("kueue.x-k8s.io/queue-name", "")
     if not queue_name:
         fail("metadata.labels['kueue.x-k8s.io/queue-name'] must be set")
+    elif queue_name == "default":
+        fail("metadata.labels['kueue.x-k8s.io/queue-name'] must not use the reserved 'default' queue name")
 
     spec = doc.get("spec") or {}
     deadline = spec.get("activeDeadlineSeconds")
@@ -507,8 +510,8 @@ for doc in profiles:
     elif pool == "core":
         if is_spark:
             fail("pool=core profile must not tolerate nvidia.com/gpu or select Spark nodes")
-        if queue_name != "default":
-            fail(f"pool=core profile must use kueue.x-k8s.io/queue-name: default (got {queue_name!r})")
+        if queue_name != "core":
+            fail(f"pool=core profile must use kueue.x-k8s.io/queue-name: core (got {queue_name!r})")
         if has_gev:
             fail("pool=core profile must not claim spark-nvme-scratch (Spark-only StorageClass)")
     else:
@@ -536,8 +539,9 @@ if errors:
     sys.exit(1)
 
 print(
-    f"Validated {len(profiles)} compute workload profiles against Kubernetes 1.36.0 schemas, "
-    "Phase 1 admission guardrails (zero warnings), LimitRange, ResourceQuota, and restricted PSA."
+    f"Validated {len(profiles)} compute workload profiles with strict Kubernetes {k8s_version} "
+    "schema checks and static structural guardrail checks (Phase 1 admission invariants, "
+    "LimitRange, ResourceQuota, Kueue queue alignment, and restricted PSA; not full server-side CEL evaluation)."
 )
 PY
 }
