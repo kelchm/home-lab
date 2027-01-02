@@ -1,5 +1,5 @@
 ---
-# Fail-closed VLAN 25 (10.32.25.0/24) egress boundary for Cilium-managed pod
+# Explicit egressDeny VLAN 25 (10.32.25.0/24) boundary for Cilium-managed pod
 # traffic, paired with enP7s7.25 attachment in CiliumNodeConfig/arm64-gpu-workers.
 #
 # Cilium v1.20.6 forbids combining nodeSelector and endpointSelector in a single
@@ -10,30 +10,31 @@
 #
 # enableDefaultDeny is explicitly false on both policies because Cilium enables
 # default-deny egress by default even for egressDeny-only rules; setting it
-# false prevents breaking cluster/DNS/internet egress for pods without their own
-# egress allow policies, while preserving default-deny on pods that already have
-# a namespace or workload CiliumNetworkPolicy (Cilium ORs enableDefaultDeny
-# across matching policies).
+# false synthesizes an egress wildcard-allow rule for pods without their own
+# egress allow policies (preventing disruption to kube-system and general
+# workload cluster/DNS/internet egress), while preserving default-deny on pods
+# that already have a namespace or workload CiliumNetworkPolicy (Cilium ORs
+# enableDefaultDeny across matching policies).
 #
-# Requiring k8s:io.kubernetes.pod.namespace to exist limits selection to
-# Kubernetes pods and excludes Cilium reserved identities (such as health).
+# Requiring k8s:io.kubernetes.pod.namespace to exist selects all non-hostNetwork
+# Kubernetes pods (including pod-network kube-system pods, which have no need to
+# reach 10.32.25.0/24 over Cilium eth0) while excluding Cilium reserved
+# identities (such as health). hostNetwork pods (cilium, cilium-operator,
+# multus, csi-driver-nfs) carry reserved:host and are outside pod-level policy
+# scope while enableHostFirewall is disabled.
 apiVersion: cilium.io/v2
 kind: CiliumClusterwideNetworkPolicy
 metadata:
   name: spark-vlan25-deny-non-optin
 spec:
   description: >-
-    Deny VLAN 25 (10.32.25.0/24) egress over Cilium for all non-kube-system
-    pods unless explicitly labeled storage.home.kelch.io/s3-direct=true, without
-    switching unmatched traffic into default-deny mode.
+    Deny VLAN 25 (10.32.25.0/24) egress over Cilium for all non-hostNetwork
+    Kubernetes pods unless explicitly labeled storage.home.kelch.io/s3-direct=true,
+    without switching unmatched traffic into default-deny mode.
   endpointSelector:
     matchExpressions:
       - key: k8s:io.kubernetes.pod.namespace
         operator: Exists
-      - key: k8s:io.kubernetes.pod.namespace
-        operator: NotIn
-        values:
-          - kube-system
       - key: storage.home.kelch.io/s3-direct
         operator: NotIn
         values:
@@ -48,9 +49,10 @@ spec:
 # Opt-in pods carrying storage.home.kelch.io/s3-direct=true may reach only
 # Athena S3 (10.32.25.5 TCP/9000) on VLAN 25. Every other VLAN 25 host and
 # every other TCP/UDP/SCTP port on 10.32.25.5 (including NFS :2049, rpcbind
-# :111, SMB :445, DSM :5000/:5001, SSH :22) is denied. Workloads in default-deny
-# namespaces still must explicitly allow 10.32.25.5/32 TCP/9000 (plus DNS and
-# traefik-services for hangar-direct.home.kelch.io) in a CiliumNetworkPolicy.
+# :111, SMB :445, DSM :5000/:5001, SSH :22) is denied; ICMP to 10.32.25.5 is
+# outside L4 toPorts scope. Workloads in default-deny namespaces still must
+# explicitly allow 10.32.25.5/32 TCP/9000 (plus DNS and traefik-services for
+# hangar-direct.home.kelch.io) in a CiliumNetworkPolicy.
 apiVersion: cilium.io/v2
 kind: CiliumClusterwideNetworkPolicy
 metadata:
@@ -58,18 +60,14 @@ metadata:
 spec:
   description: >-
     Confine pods labeled storage.home.kelch.io/s3-direct=true on VLAN 25
-    (10.32.25.0/24) to Athena S3 (10.32.25.5 TCP/9000) only, without switching
-    unmatched traffic into default-deny mode.
+    (10.32.25.0/24) to Athena S3 (10.32.25.5 TCP/9000) for TCP/UDP/SCTP via
+    egressDeny, without switching unmatched traffic into default-deny mode.
   endpointSelector:
     matchLabels:
       storage.home.kelch.io/s3-direct: "true"
     matchExpressions:
       - key: k8s:io.kubernetes.pod.namespace
         operator: Exists
-      - key: k8s:io.kubernetes.pod.namespace
-        operator: NotIn
-        values:
-          - kube-system
   enableDefaultDeny:
     ingress: false
     egress: false
