@@ -28,6 +28,7 @@ jobs:
       # default to true on main so the latest commit is validated as a whole.
       bootstrap_changed: ${{ steps.changed-files.outputs.bootstrap_any_changed || 'true' }}
       agentgateway_regression_changed: ${{ steps.changed-files.outputs.agentgateway_regression_any_changed || 'true' }}
+      compute_go_tools_changed: ${{ steps.changed-files.outputs.compute_go_tools_any_changed || 'true' }}
       docs_changed: ${{ steps.changed-files.outputs.docs_any_changed || 'true' }}
       hosts_changed: ${{ steps.changed-files.outputs.hosts_any_changed || 'true' }}
       kanidm_compatibility_changed: ${{ steps.changed-files.outputs.kanidm_compatibility_any_changed || 'true' }}
@@ -67,6 +68,13 @@ jobs:
               - 'kubernetes/apps/inference/ingress/app/httproute.yaml'
               - 'scripts/ci/check-agentgateway.py'
               - 'scripts/ci/test-check-agentgateway.py'
+            compute_go_tools:
+              - '.github/workflows/repository-validation.yaml'
+              - '.mise.toml'
+              - 'tools/spark-memguard/**'
+              - 'tools/rig/**'
+              - 'tools/compute-controller/**'
+              - 'tools/inference-handoff-test/**'
             docs:
               - '.github/workflows/repository-validation.yaml'
               - '.mise.toml'
@@ -120,7 +128,11 @@ jobs:
               - 'scripts/ci/validate-unsafe-sysctls.sh'
               - 'scripts/ci/validate-compute-guardrails.sh'
               - 'scripts/ci/validate-kueue.sh'
+              - 'scripts/ci/test-compute-profiles.sh'
+              - 'scripts/ci/test-spark-build-templates.sh'
               - 'scripts/ci/fetch-kubeconform-schemas.sh'
+              - 'scripts/build/**'
+              - 'sparks/build/**'
               - 'sparks/compute-profiles/**'
               - 'talos/patches/global/machine-kubelet.yaml'
             labels:
@@ -483,9 +495,69 @@ jobs:
           KUBECONFORM_SCHEMA_DIR: ${{ runner.temp }}/kubeconform-schemas
         run: scripts/ci/validate-kueue.sh
 
+      - name: Validate compute workload profiles
+        if: needs.pre-job.outputs.kubernetes_changed == 'true'
+        env:
+          KUBECONFORM_SCHEMA_DIR: ${{ runner.temp }}/kubeconform-schemas
+        run: scripts/ci/test-compute-profiles.sh
+
+      - name: Validate Spark BuildKit and Nix templates
+        if: needs.pre-job.outputs.kubernetes_changed == 'true'
+        env:
+          KUBECONFORM_SCHEMA_DIR: ${{ runner.temp }}/kubeconform-schemas
+        run: scripts/ci/test-spark-build-templates.sh
+
       - name: No Kubernetes changes
         if: needs.pre-job.outputs.kubernetes_changed != 'true'
         run: echo "Kubernetes static validation is not required."
+
+  compute-go-tools:
+    name: Compute Go Tools Validation
+    needs: pre-job
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        if: needs.pre-job.outputs.compute_go_tools_changed == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go and kubeconform
+        if: needs.pre-job.outputs.compute_go_tools_changed == 'true'
+        uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          install_args: "go@1.27.5 aqua:yannh/kubeconform"
+
+      - name: Vet and test Compute Go tools
+        if: needs.pre-job.outputs.compute_go_tools_changed == 'true'
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          mise exec go@1.27.5 aqua:yannh/kubeconform -- go version
+          mise exec go@1.27.5 aqua:yannh/kubeconform -- kubeconform -v
+          validated=0
+          for dir in tools/spark-memguard tools/rig tools/compute-controller tools/inference-handoff-test; do
+            if [[ ! -f "${dir}/go.mod" ]]; then
+              echo "Skipping ${dir} (no go.mod present)"
+              continue
+            fi
+            echo "::group::${dir}"
+            (
+              cd "${dir}"
+              mise exec go@1.27.5 aqua:yannh/kubeconform -- go vet ./...
+              mise exec go@1.27.5 aqua:yannh/kubeconform -- go test -count=1 -race ./...
+            )
+            echo "::endgroup::"
+            validated=$((validated + 1))
+          done
+          if (( validated == 0 )); then
+            echo "No Go tool modules found to validate." >&2
+            exit 1
+          fi
+
+      - name: No compute Go tool changes
+        if: needs.pre-job.outputs.compute_go_tools_changed != 'true'
+        run: echo "Compute Go tools validation is not required."
 
   talos:
     name: Talos Render Validation
@@ -936,6 +1008,7 @@ jobs:
       - flate-diff
       - kanidm-compatibility
       - kubernetes
+      - compute-go-tools
       - talos
       - bootstrap
       - sops

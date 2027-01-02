@@ -13,6 +13,7 @@ Current-state, authoritative docs.
 - [**dgx-spark-thermal.md**](dgx-spark-thermal.md) — measured thermal headroom for the two DGX Sparks: what the cabinet does and does not constrain, and the ambient ceiling.
 - [**compute/builds.md**](compute/builds.md) — scale-to-zero Kueue-queued BuildKit (`24Gi`) and separated `spark-nix` (`4Gi`) build architecture against the `28Gi` `spark-residual` pool, interactive session wrapper, and cutover from `spark-builder-0`.
 - [**compute/ci-runners.md**](compute/ci-runners.md) — staged Tier-1 x86 Kata Containers ARC runners (`ci-runners`), `#1968` capacity bounds, public-PR isolation rule, and gated future Tier-2 Kueue `Job` dispatch design.
+- [**compute/workload-profiles.md**](compute/workload-profiles.md) — arbitrary OCI compute workload profiles in `compute` (`sparks/compute-profiles/`), native pool, queue, and VLAN 25 S3-direct labels, `spark-nvme-scratch` Generic Ephemeral Volumes, and Hangar stage-in/stage-out patterns.
 - [**repository-validation.md**](repository-validation.md) — CI event semantics,
   concurrency, aggregate-check invariants, and the boundary between validation
   and Flux deployment.
@@ -119,4 +120,6 @@ Implemented or superseded plans preserve context. Use the maintained documentati
 
 - [network/unifi/README.md](../network/unifi/README.md) — UniFi-side BGP/FRR, firewall, and IDS/IPS suppression intent (UniFi isn't GitOps-managed).
 - [sparks/README.md](../sparks/README.md) — DGX Spark inference on `k8s-prod` (Talos GPU worker nodes): manually applied [Kubernetes manifests](../sparks/inference/k8s/README.md) and the [serving log](../sparks/inference/deployments/README.md) (outside Flux).
+- [tools/rig/README.md](../tools/rig/README.md) — stateless Go CLI (`rig`) compiling human and AI-agent compute intent (`run`, `shell`, `build`, `status`, `logs`, `cancel`, `wait`) into guardrail-compliant Kubernetes `Job` and `Pod` manifests.
+- [tools/spark-memguard/README.md](../tools/spark-memguard/README.md) — DGX Spark unified-memory DaemonSet (`spark-memguard`) sensing `/proc/meminfo`, `/proc/zoneinfo`, and memory PSI to shed lower-priority pods before UMA wedges or GLM evictions.
 - [AGENTS.md](../AGENTS.md) — working conventions, including branch vs. direct-to-main, issue-based planning, and documentation ownership.
