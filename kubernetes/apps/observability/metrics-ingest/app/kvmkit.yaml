@@ -1,5 +1,5 @@
 ---
-# Opt in via kustomization.yaml only after provisioning the dedicated token.
+# Write-only VMUser for the compute rack console (kvmkit).
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMUser
 metadata:
