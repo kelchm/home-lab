@@ -9,10 +9,14 @@
 #   once NVIDIA driver R615+/R620 adds __GFP_ACCOUNT.
 # - Out-of-band cgroup.kill can also orphan containerd-shim-runc-v2
 #   (siderolabs/talos#13622).
-# - Unified-memory shedding on Sparks is handled by honest requests +
-#   PriorityClasses + Kubernetes admission guardrails + a
-#   MemAvailable/PriorityClass-aware spark-memguard DaemonSet + Linux kernel
-#   oom_score_adj fallback.
+# - Unified-memory shedding on Sparks targets honest requests, PriorityClasses,
+#   a MemAvailable/PriorityClass-aware spark-memguard DaemonSet (staged in
+#   sibling PR #2192, qualifying in dry-run soak before arming), Kubernetes
+#   admission guardrails (staged in sibling PR #2193, qualifying in warn soak
+#   first), and Linux kernel oom_score_adj fallback. During the interim before
+#   those activate, GLM's in-process MemGuard and kernel oom_score_adj fallback
+#   remain the active safeguards, so arbitrary unvetted GPU co-residency stays
+#   gated until spark-memguard is armed.
 # - Applies live via `task talos:apply-node` without reboot.
 apiVersion: v1alpha1
 kind: OOMConfig
