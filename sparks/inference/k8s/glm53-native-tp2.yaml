@@ -76,11 +76,12 @@ data:
   # (3.06 GiB; the older 2.39 GiB note in alerts.yaml predates this engine) and
   # the 9.0 GiB Talos T1 floor, while acting before NodeMemoryAvailableLow (2.0 GiB).
   MEMGUARD_FLOOR_GIB: "2.5"
-  # Kubelet's Burstable baseline at requests.memory=84Gi on a 124.8-128 GiB Spark
-  # is ~327-344 (1000 - round(1000 * 84 / MemTotal)), so 400 sits above kubelet's
-  # baseline (allowing unprivileged preexec write) while keeping GLM protected
-  # below BestEffort pods (1000) and smaller Burstable builders/batch jobs
-  # (~487 at 64Gi, ~808 at 24Gi).
+  # Kubelet's Burstable baseline (1000 - floor(1000 * request / capacity)) at
+  # requests.memory=84Gi is 327 on a 124.8 GiB Spark (344 at 128 GiB), so 400
+  # sits above kubelet's baseline (allowing unprivileged preexec write) while
+  # keeping GLM below BestEffort pods (1000), the current 64Mi-request builder
+  # (~999), and smaller honest-request Burstable jobs (488-500 at 64Gi,
+  # 808-813 at 24Gi). MemGuard ignores failed writes, so verify live after boot.
   MEMGUARD_OOM_SCORE_ADJ: "400"
   TOP_K: "20"
   VISION_ENABLED: "1"
@@ -130,9 +131,10 @@ data:
 #    applied (see README.md).
 # 5. Apply Spark-only Talos OOMConfig (`talos/patches/worker/oom-config.yaml`,
 #    `>= 80 GiB` exemption) to both Sparks BEFORE deploying this manifest so
-#    `limits.memory: 96Gi` scores 0.0 under Talos userspace OOM ranking.
-#    Delete and recreate the LeaderWorkerSet when migrating from `Sequential`
-#    because `podTerminationPolicy` is immutable.
+#    `limits.memory: 120Gi` scores 0.0 under Talos userspace OOM ranking.
+#    Delete the existing LeaderWorkerSet, wait for its pods and StatefulSets to
+#    disappear, and then apply (because `podTerminationPolicy` is immutable; an
+#    in-place apply would update the ConfigMap while rejecting the LWS).
 apiVersion: leaderworkerset.x-k8s.io/v1
 kind: LeaderWorkerSet
 metadata:
@@ -141,12 +143,17 @@ metadata:
 spec:
   replicas: 1
   # Both Sparks share nvidia.com/gpu.present="true"; ExclusiveTopology holds
-  # rank 1 back until rank 0 is placed so a lone rank never strands on spark-2.
+  # rank 1 back until rank 0 is placed so rank 1 never strands on spark-2.
+  # Protection is one-sided (scale GLM down before draining spark-2), and the
+  # topology key spans all gpu.present=true nodes in `inference` (another LWS
+  # sharing that topology would conflict unless moved to a dedicated pair label).
   placementPolicy:
     type: ExclusiveTopology
     topology: nvidia.com/gpu.present
-  # Immutable (delete + recreate when migrating from Sequential); stops both
-  # ranks concurrently in ~4s instead of racing sequential shutdown/restart.
+  # Immutable (delete + recreate when migrating from Sequential); initiates
+  # termination of both ranks concurrently instead of racing sequential shutdown
+  # (~4 s idle in fake-Spark simulation; bounded at ~70 s on real hardware by
+  # the supervisor's 45 s rank-0 drain and 60 s + 10 s rank-1 grace + fsync).
   podTerminationPolicy: Parallel
   rolloutStrategy:
     type: RollingUpdate
@@ -180,6 +187,8 @@ spec:
             operator: Exists
             effect: NoSchedule
           # Prevent eviction of healthy GLM after 5 minutes of control-plane partition.
+          # Tradeoff: a genuinely failed/unreachable rank stays bound until node
+          # recovery or manual cleanup (explicit kubectl drain/delete still works).
           - key: node.kubernetes.io/not-ready
             operator: Exists
             effect: NoExecute
@@ -208,18 +217,19 @@ spec:
             resources:
               # Honest peak booking (84Gi request for the qualified 78 GiB CUDA cap
               # plus host/KV overhead) sets kubelet's Burstable baseline oom_score_adj
-              # to ~327-344 on a 124.8-128 GiB Spark (MEMGUARD_OOM_SCORE_ADJ pins the
-              # child to 400), keeping GLM protected below BestEffort pods (1000) and
-              # smaller Burstable builders/batch jobs. limits.memory: 96Gi triggers the
-              # Spark-only Talos OOMConfig (>= 80 GiB -> 0.0) exemption without risking
-              # spurious cgroup OOM kills if a future driver accounts CUDA in cgroups.
+              # to 327-344 on a 124.8-128 GiB Spark (MEMGUARD_OOM_SCORE_ADJ pins the
+              # child to 400). limits.memory: 120Gi triggers Talos OOMConfig (>= 80 GiB
+              # -> 0.0) while keeping MemGuard's cgroup headroom (117.5 GiB after the
+              # 2.5 GiB floor) above the ~99 GiB checkpoint + drafter page cache during
+              # cold-digest loads. Re-qualify this limit if a future driver accounts
+              # CUDA allocations in cgroups (78 GiB CUDA + up to 16 GiB /dev/shm + RSS).
               requests:
                 cpu: "2"
                 memory: "84Gi"
                 nvidia.com/gpu: "1"
                 devic.es/infiniband: "1"
               limits:
-                memory: "96Gi"
+                memory: "120Gi"
                 nvidia.com/gpu: "1"
                 devic.es/infiniband: "1"
             startupProbe:
@@ -324,6 +334,8 @@ spec:
             operator: Exists
             effect: NoSchedule
           # Prevent eviction of healthy GLM after 5 minutes of control-plane partition.
+          # Tradeoff: a genuinely failed/unreachable rank stays bound until node
+          # recovery or manual cleanup (explicit kubectl drain/delete still works).
           - key: node.kubernetes.io/not-ready
             operator: Exists
             effect: NoExecute
@@ -348,18 +360,19 @@ spec:
             resources:
               # Honest peak booking (84Gi request for the qualified 78 GiB CUDA cap
               # plus host/KV overhead) sets kubelet's Burstable baseline oom_score_adj
-              # to ~327-344 on a 124.8-128 GiB Spark (MEMGUARD_OOM_SCORE_ADJ pins the
-              # child to 400), keeping GLM protected below BestEffort pods (1000) and
-              # smaller Burstable builders/batch jobs. limits.memory: 96Gi triggers the
-              # Spark-only Talos OOMConfig (>= 80 GiB -> 0.0) exemption without risking
-              # spurious cgroup OOM kills if a future driver accounts CUDA in cgroups.
+              # to 327-344 on a 124.8-128 GiB Spark (MEMGUARD_OOM_SCORE_ADJ pins the
+              # child to 400). limits.memory: 120Gi triggers Talos OOMConfig (>= 80 GiB
+              # -> 0.0) while keeping MemGuard's cgroup headroom (117.5 GiB after the
+              # 2.5 GiB floor) above the ~99 GiB checkpoint + drafter page cache during
+              # cold-digest loads. Re-qualify this limit if a future driver accounts
+              # CUDA allocations in cgroups (78 GiB CUDA + up to 16 GiB /dev/shm + RSS).
               requests:
                 cpu: "2"
                 memory: "84Gi"
                 nvidia.com/gpu: "1"
                 devic.es/infiniband: "1"
               limits:
-                memory: "96Gi"
+                memory: "120Gi"
                 nvidia.com/gpu: "1"
                 devic.es/infiniband: "1"
             startupProbe:
