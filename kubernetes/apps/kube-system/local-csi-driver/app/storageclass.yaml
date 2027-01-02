@@ -1,4 +1,22 @@
 ---
+# Backed by /var/mnt/spark-data/csi-volumes on the shared 3.4 TB Spark XFS
+# user volume (alongside Hugging Face snapshots, TensorFold caches, and BuildKit).
+#
+# Capacity-accounting caveat: scylladb/local-csi-driver v1.0.1
+# (volumemanager.go:180-191) computes available capacity from total filesystem
+# blocks minus CSI reservations, ignoring non-CSI data already on
+# /var/mnt/spark-data. Individual XFS project quotas cap single PVCs, but
+# aggregate CSI allocations can still exhaust the shared filesystem unless
+# bounded externally.
+#
+# Activation prerequisites (do NOT unsuspend ../ks.yaml until ALL THREE are met):
+# 1. talos/patches/worker/user-volume-spark-data.yaml (projectQuotaSupport: true)
+#    applied and both Sparks rebooted (`mount | grep spark-data` shows `prjquota`).
+# 2. Namespace ResourceQuota capping
+#    `spark-nvme-scratch.storageclass.storage.k8s.io/requests.storage` (added in
+#    PR #2193, e.g. 1Ti in `compute`, reserving 2+ TB for Hugging Face, BuildKit,
+#    and TensorFold) reconciled in every namespace permitted to claim this class.
+# 3. Free-space alerting on /var/mnt/spark-data verified active.
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
