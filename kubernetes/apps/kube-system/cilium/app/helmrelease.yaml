@@ -36,7 +36,7 @@ spec:
         enabled: false
       hostRoot: /sys/fs/cgroup
     # x86 nodes match eno+ (primary VLAN 30 NIC); arm64 DGX Sparks override
-    # devices to "enP7s7.30" via CiliumNodeConfig/arm64-gpu-workers.
+    # devices to "enP7s7.30,enP7s7.25" via CiliumNodeConfig/arm64-gpu-workers.
     devices: "eno+"
     dashboards:
       enabled: true
