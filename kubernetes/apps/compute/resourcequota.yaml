@@ -1,0 +1,12 @@
+---
+# Cap aggregate local NVMe scratch PVCs in compute so workloads cannot starve
+# /var/mnt/spark-data, which also backs Hugging Face model caches, TensorFold
+# data, and BuildKit caches on the DGX Sparks once scylladb/local-csi-driver
+# (#2190) is unsuspended.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: spark-scratch-storage
+spec:
+  hard:
+    spark-nvme-scratch.storageclass.storage.k8s.io/requests.storage: "1Ti"

@@ -13,8 +13,8 @@ spec:
     resourceRules:
       - apiGroups: [""]
         apiVersions: ["v1"]
-        operations: ["CREATE"]
-        resources: ["pods"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/resize", "pods/ephemeralcontainers"]
   variables:
     - name: isManagedComputeNs
       expression: >-
@@ -52,52 +52,74 @@ spec:
             )
           )) ||
         (has(object.spec.tolerations) && object.spec.tolerations.exists(t,
-          t.?key.orValue("") == "nvidia.com/gpu" ||
-          (t.?operator.orValue("Equal") == "Exists" && t.?key.orValue("") == "")
+          (t.?effect.orValue("") == "" || t.?effect.orValue("") == "NoSchedule") && (
+            (t.?operator.orValue("Equal") == "Exists" &&
+              (t.?key.orValue("") == "" || t.?key.orValue("") == "nvidia.com/gpu")) ||
+            (t.?operator.orValue("Equal") == "Equal" &&
+              t.?key.orValue("") == "nvidia.com/gpu" && t.?value.orValue("") == "")
+          )
         )) ||
         object.spec.containers.exists(c,
           has(c.resources) && (
             (has(c.resources.limits) && "nvidia.com/gpu" in c.resources.limits) ||
             (has(c.resources.requests) && "nvidia.com/gpu" in c.resources.requests)
           )
-        )
+        ) ||
+        (has(object.spec.initContainers) && object.spec.initContainers.exists(c,
+          has(c.resources) && (
+            (has(c.resources.limits) && "nvidia.com/gpu" in c.resources.limits) ||
+            (has(c.resources.requests) && "nvidia.com/gpu" in c.resources.requests)
+          )
+        ))
+    - name: hasPodLevelResources
+      expression: "has(object.spec.resources)"
     - name: hasPodLevelMemReq
       expression: >-
-        has(object.spec.resources) &&
+        variables.hasPodLevelResources &&
         has(object.spec.resources.requests) &&
         "memory" in object.spec.resources.requests
     - name: hasPodLevelMemLim
       expression: >-
-        has(object.spec.resources) &&
+        variables.hasPodLevelResources &&
         has(object.spec.resources.limits) &&
         "memory" in object.spec.resources.limits
-    - name: hasPodLevelGuaranteed
+    # Match Kubernetes ComputePodQOS (pkg/apis/core/v1/helper/qos/qos.go:92-168):
+    # when pod-level spec.resources is present, QoS depends exclusively on
+    # pod-level requests == limits (> 0) for CPU and memory; otherwise every
+    # container and initContainer must have requests == limits (> 0) for both.
+    - name: isGuaranteedQoS
       expression: >-
-        has(object.spec.resources) &&
-        has(object.spec.resources.requests) &&
-        has(object.spec.resources.limits) &&
-        "cpu" in object.spec.resources.requests &&
-        "cpu" in object.spec.resources.limits &&
-        "memory" in object.spec.resources.requests &&
-        "memory" in object.spec.resources.limits &&
-        quantity(object.spec.resources.requests["cpu"]).compareTo(quantity(object.spec.resources.limits["cpu"])) == 0 &&
-        quantity(object.spec.resources.requests["memory"]).compareTo(quantity(object.spec.resources.limits["memory"])) == 0
-    - name: allContainersGuaranteed
-      expression: >-
-        object.spec.containers.all(c,
-          has(c.resources) && has(c.resources.requests) && has(c.resources.limits) &&
-          "cpu" in c.resources.requests && "cpu" in c.resources.limits &&
-          "memory" in c.resources.requests && "memory" in c.resources.limits &&
-          quantity(c.resources.requests["cpu"]).compareTo(quantity(c.resources.limits["cpu"])) == 0 &&
-          quantity(c.resources.requests["memory"]).compareTo(quantity(c.resources.limits["memory"])) == 0
-        ) &&
-        (!has(object.spec.initContainers) || object.spec.initContainers.all(c,
-          has(c.resources) && has(c.resources.requests) && has(c.resources.limits) &&
-          "cpu" in c.resources.requests && "cpu" in c.resources.limits &&
-          "memory" in c.resources.requests && "memory" in c.resources.limits &&
-          quantity(c.resources.requests["cpu"]).compareTo(quantity(c.resources.limits["cpu"])) == 0 &&
-          quantity(c.resources.requests["memory"]).compareTo(quantity(c.resources.limits["memory"])) == 0
-        ))
+        variables.hasPodLevelResources ? (
+          has(object.spec.resources.requests) &&
+          has(object.spec.resources.limits) &&
+          "cpu" in object.spec.resources.requests &&
+          "cpu" in object.spec.resources.limits &&
+          "memory" in object.spec.resources.requests &&
+          "memory" in object.spec.resources.limits &&
+          quantity(object.spec.resources.limits["cpu"]).compareTo(quantity("0")) > 0 &&
+          quantity(object.spec.resources.limits["memory"]).compareTo(quantity("0")) > 0 &&
+          quantity(object.spec.resources.requests["cpu"]).compareTo(quantity(object.spec.resources.limits["cpu"])) == 0 &&
+          quantity(object.spec.resources.requests["memory"]).compareTo(quantity(object.spec.resources.limits["memory"])) == 0
+        ) : (
+          object.spec.containers.all(c,
+            has(c.resources) && has(c.resources.requests) && has(c.resources.limits) &&
+            "cpu" in c.resources.requests && "cpu" in c.resources.limits &&
+            "memory" in c.resources.requests && "memory" in c.resources.limits &&
+            quantity(c.resources.limits["cpu"]).compareTo(quantity("0")) > 0 &&
+            quantity(c.resources.limits["memory"]).compareTo(quantity("0")) > 0 &&
+            quantity(c.resources.requests["cpu"]).compareTo(quantity(c.resources.limits["cpu"])) == 0 &&
+            quantity(c.resources.requests["memory"]).compareTo(quantity(c.resources.limits["memory"])) == 0
+          ) &&
+          (!has(object.spec.initContainers) || object.spec.initContainers.all(c,
+            has(c.resources) && has(c.resources.requests) && has(c.resources.limits) &&
+            "cpu" in c.resources.requests && "cpu" in c.resources.limits &&
+            "memory" in c.resources.requests && "memory" in c.resources.limits &&
+            quantity(c.resources.limits["cpu"]).compareTo(quantity("0")) > 0 &&
+            quantity(c.resources.limits["memory"]).compareTo(quantity("0")) > 0 &&
+            quantity(c.resources.requests["cpu"]).compareTo(quantity(c.resources.limits["cpu"])) == 0 &&
+            quantity(c.resources.requests["memory"]).compareTo(quantity(c.resources.limits["memory"])) == 0
+          ))
+        )
     - name: requestsGpu
       expression: >-
         object.spec.containers.exists(c,
@@ -113,41 +135,59 @@ spec:
         object.spec.containers.exists(c,
           has(c.env) && c.env.exists(e,
             e.name == "NVIDIA_VISIBLE_DEVICES" &&
-            !(e.?value.orValue("").lowerAscii() in ["void", "none"] && !has(e.valueFrom))
+            (has(e.valueFrom) || !(e.?value.orValue("").lowerAscii() in ["", "void", "none"]))
           )
         ) ||
         (has(object.spec.initContainers) && object.spec.initContainers.exists(c,
           has(c.env) && c.env.exists(e,
             e.name == "NVIDIA_VISIBLE_DEVICES" &&
-            !(e.?value.orValue("").lowerAscii() in ["void", "none"] && !has(e.valueFrom))
+            (has(e.valueFrom) || !(e.?value.orValue("").lowerAscii() in ["", "void", "none"]))
+          )
+        )) ||
+        (has(object.spec.ephemeralContainers) && object.spec.ephemeralContainers.exists(c,
+          has(c.env) && c.env.exists(e,
+            e.name == "NVIDIA_VISIBLE_DEVICES" &&
+            (has(e.valueFrom) || !(e.?value.orValue("").lowerAscii() in ["", "void", "none"]))
           )
         ))
   validations:
-    # 1a. Honest memory request >= 64Mi on Sparks (supports both container
-    #     resources and KEP-2837 pod-level spec.resources).
+    # 1a. Honest memory request >= 64Mi on Sparks across containers and
+    #     initContainers (or pod-level KEP-2837 spec.resources).
     - expression: >-
         request.namespace == "inference" || !variables.targetsSpark ||
         (variables.hasPodLevelMemReq &&
           quantity(object.spec.resources.requests["memory"]).compareTo(quantity("64Mi")) >= 0) ||
-        object.spec.containers.all(c,
-          has(c.resources) && has(c.resources.requests) && "memory" in c.resources.requests &&
-          quantity(c.resources.requests["memory"]).compareTo(quantity("64Mi")) >= 0)
-      message: "Non-inference pods targeting DGX Sparks must declare requests.memory >= 64Mi (container-level or pod-level spec.resources)."
-    # 1b. Finite memory limit (< 120Gi) on Sparks so host-RAM workloads stay
-    #     cgroup-bounded and cannot spoof GLM's 120Gi limit.
+        (!variables.hasPodLevelMemReq &&
+          object.spec.containers.all(c,
+            has(c.resources) && has(c.resources.requests) && "memory" in c.resources.requests &&
+            quantity(c.resources.requests["memory"]).compareTo(quantity("64Mi")) >= 0) &&
+          (!has(object.spec.initContainers) || object.spec.initContainers.all(c,
+            has(c.resources) && has(c.resources.requests) && "memory" in c.resources.requests &&
+            quantity(c.resources.requests["memory"]).compareTo(quantity("64Mi")) >= 0)))
+      message: "Non-inference pods targeting DGX Sparks must declare requests.memory >= 64Mi (container/initContainer or pod-level spec.resources)."
+    # 1b. Finite memory limit <= 112Gi on Sparks so host-RAM workloads stay
+    #     cgroup-bounded within each 128 GiB Spark's ~119 GiB allocatable
+    #     unified memory and leave headroom for the kernel, kubelet, CNI, and
+    #     node daemons. Future exclusive full-Spark leases can add an explicit
+    #     opt-in escape hatch here (for example gated on a lease namespace or
+    #     admission-controlled lease label).
     - expression: >-
         request.namespace == "inference" || !variables.targetsSpark ||
         (variables.hasPodLevelMemLim &&
-          quantity(object.spec.resources.limits["memory"]).compareTo(quantity("120Gi")) < 0) ||
-        (!variables.hasPodLevelMemLim && object.spec.containers.all(c,
-          has(c.resources) && has(c.resources.limits) && "memory" in c.resources.limits &&
-          quantity(c.resources.limits["memory"]).compareTo(quantity("120Gi")) < 0))
-      message: "Non-inference pods targeting DGX Sparks must declare a finite limits.memory < 120Gi (container-level or pod-level spec.resources)."
+          quantity(object.spec.resources.limits["memory"]).compareTo(quantity("112Gi")) <= 0) ||
+        (!variables.hasPodLevelMemLim &&
+          object.spec.containers.all(c,
+            has(c.resources) && has(c.resources.limits) && "memory" in c.resources.limits &&
+            quantity(c.resources.limits["memory"]).compareTo(quantity("112Gi")) <= 0) &&
+          (!has(object.spec.initContainers) || object.spec.initContainers.all(c,
+            has(c.resources) && has(c.resources.limits) && "memory" in c.resources.limits &&
+            quantity(c.resources.limits["memory"]).compareTo(quantity("112Gi")) <= 0)))
+      message: "Non-inference pods targeting DGX Sparks must declare a finite limits.memory <= 112Gi (container/initContainer or pod-level spec.resources)."
     # 2. Block Guaranteed QoS (oom_score_adj = -997) on Sparks outside inference
     #    so arbitrary workloads cannot outrank Burstable GLM (+400).
     - expression: >-
         request.namespace == "inference" || !variables.targetsSpark ||
-        !(variables.hasPodLevelGuaranteed || (!variables.hasPodLevelMemLim && variables.allContainersGuaranteed))
+        !variables.isGuaranteedQoS
       message: "Non-inference pods targeting DGX Sparks must not use Guaranteed QoS (oom_score_adj -997 outranks Burstable GLM +400); omit limits.cpu or keep requests < limits."
     # 3a. Restrict inference PriorityClasses to the inference namespace.
     - expression: >-
@@ -159,24 +199,33 @@ spec:
         object.spec.?priorityClassName.orValue("") != "compute-reservation-control" ||
         request.namespace in ["kube-system", "compute-system"]
       message: "PriorityClass compute-reservation-control is restricted to kube-system and compute-system."
+    # 3c. Restrict built-in Kubernetes system-critical PriorityClasses so
+    #     workload namespaces cannot spoof node-critical preemption priority.
+    - expression: >-
+        !(object.spec.?priorityClassName.orValue("") in ["system-node-critical", "system-cluster-critical"]) ||
+        request.namespace in ["kube-system", "flux-system", "longhorn-system", "cert-manager", "cnpg-system", "observability"]
+      message: "PriorityClasses system-node-critical and system-cluster-critical are restricted to system namespaces."
     # 4. Close the NVIDIA_VISIBLE_DEVICES / runtimeClassName: nvidia bypass.
     - expression: >-
         request.namespace in ["kube-system", "observability"] ||
         !(object.spec.?runtimeClassName.orValue("") == "nvidia" || variables.usesNvidiaVisibleDevices) ||
         variables.requestsGpu
-      message: "Pods setting runtimeClassName: nvidia or NVIDIA_VISIBLE_DEVICES (other than void/none) must request nvidia.com/gpu >= 1."
+      message: "Pods setting runtimeClassName: nvidia or NVIDIA_VISIBLE_DEVICES (other than empty, void, or none) must request nvidia.com/gpu >= 1."
     # 5a. Require activeDeadlineSeconds on unowned bare pods in managed compute namespaces.
     - expression: >-
         !variables.isManagedComputeNs ||
         (has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) > 0) ||
         (has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds > 0)
       message: "Unowned bare pods in managed compute namespaces must set spec.activeDeadlineSeconds."
-    # 5b. Block unauthorized privileged containers.
+    # 5b. Block unauthorized privileged containers (including initContainers
+    #     and ephemeralContainers).
     - expression: >-
         variables.isSparkBuilder || (
           object.spec.containers.all(c,
             !(has(c.securityContext) && c.securityContext.?privileged.orValue(false))) &&
           (!has(object.spec.initContainers) || object.spec.initContainers.all(c,
+            !(has(c.securityContext) && c.securityContext.?privileged.orValue(false)))) &&
+          (!has(object.spec.ephemeralContainers) || object.spec.ephemeralContainers.all(c,
             !(has(c.securityContext) && c.securityContext.?privileged.orValue(false))))
         )
       message: "Unauthorized privileged containers are blocked outside approved system namespaces and spark-builder."

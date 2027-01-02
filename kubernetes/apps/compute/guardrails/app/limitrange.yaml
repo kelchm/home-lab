@@ -1,8 +1,11 @@
 ---
-# Safe Burstable defaults for the compute namespace.
-# Keeping defaultRequest strictly below default prevents LimitRanger from
-# assigning Guaranteed QoS (oom_score_adj = -997), which would rank below
-# GLM-5.3-Flash (+400) during host memory pressure.
+# Hard memory and ephemeral-storage bounds for the compute namespace.
+# Container CPU, memory, and ephemeral-storage defaults live in
+# MutatingAdmissionPolicy compute-resource-defaults instead of LimitRange
+# default/defaultRequest so LimitRanger never injects limits.cpu on
+# reinvocation, never rejects >16Gi memory requests against a 16Gi default
+# limit, and never injects container defaults that conflict with KEP-2837
+# pod-level spec.resources.
 apiVersion: v1
 kind: LimitRange
 metadata:
@@ -10,17 +13,11 @@ metadata:
   namespace: compute
 spec:
   limits:
-    - type: Container
-      defaultRequest:
-        cpu: "1"
-        memory: "4Gi"
-        ephemeral-storage: "2Gi"
-      default:
-        cpu: "8"
-        memory: "16Gi"
-        ephemeral-storage: "20Gi"
+    - type: Pod
       min:
         memory: "64Mi"
       max:
         memory: "112Gi"
+    - type: Container
+      max:
         ephemeral-storage: "100Gi"
