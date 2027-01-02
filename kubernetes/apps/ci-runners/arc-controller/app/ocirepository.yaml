@@ -1,0 +1,18 @@
+---
+# Tracked by Renovate's flux manager with digest pinning (pinDigests: true,
+# automerge: false in .renovaterc.json5).
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: arc-controller
+  namespace: ci-runners
+spec:
+  suspend: true
+  interval: 15m
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+  ref:
+    tag: 0.15.1
+    digest: sha256:c2497a6dedaaa723322abfe9ea2f5a81b9b8fbb90b38e45d7835b6c7629a3aae
+  url: oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller

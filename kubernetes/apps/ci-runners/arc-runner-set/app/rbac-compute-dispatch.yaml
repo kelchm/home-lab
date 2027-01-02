@@ -1,0 +1,51 @@
+---
+# Least-privilege RBAC enabling Tier-1 x86 ARC runners in namespace `ci-runners`
+# to dispatch, monitor, stream logs from, and clean up Tier-2 Kueue-managed
+# `batch/v1` Jobs in namespace `compute` without granting any access to Secrets,
+# ConfigMaps, PVCs, or Pod mutations inside `compute`.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: arc-runner-compute-job-dispatch
+  namespace: compute
+rules:
+  - apiGroups:
+      - batch
+    resources:
+      - jobs
+    verbs:
+      - create
+      - get
+      - list
+      - watch
+      - delete
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - ""
+    resources:
+      - pods/log
+    verbs:
+      - get
+      - list
+      - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: arc-runner-compute-job-dispatch
+  namespace: compute
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: arc-runner-compute-job-dispatch
+subjects:
+  - kind: ServiceAccount
+    name: home-lab-x86-gha-rs-kube-mode
+    namespace: ci-runners

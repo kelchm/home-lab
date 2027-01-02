@@ -1,0 +1,77 @@
+---
+# Default-deny policy for the ARC controller manager. Allows only metrics
+# scrapes from vmagent, local kubelet health probes, DNS proxy, kube-apiserver,
+# and GitHub API registration/cleanup over HTTPS. Private LAN and VLAN 25
+# storage CIDRs are explicitly denied as defense-in-depth against DNS rebinding.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: arc-controller
+  namespace: ci-runners
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: gha-rs-controller
+      app.kubernetes.io/instance: arc-controller
+  enableDefaultDeny:
+    ingress: true
+    egress: true
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: observability
+            app.kubernetes.io/name: vmagent
+            app.kubernetes.io/instance: victoria-metrics-k8s-stack
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "8081"
+              protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchPattern: "*"
+    - toEntities:
+        - kube-apiserver
+    # GitHub API endpoints used by ARC to manage runner scale sets and JIT configs.
+    # IPv6 is disabled cluster-wide; add equivalent IPv6 rules before enabling it.
+    - toFQDNs:
+        - matchName: api.github.com
+        - matchName: github.com
+        - matchPattern: "*.actions.githubusercontent.com"
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+  egressDeny:
+    - toCIDRSet:
+        - cidr: 10.0.0.0/8
+          except:
+            # Control-plane API VIP/nodes (kube-apiserver) and cluster pod/service
+            # CIDRs (kube-dns); all other 10.0.0.0/8 space including VLAN 25
+            # storage (10.32.25.0/24) and LAN subnets stays hard-denied.
+            - 10.32.30.8/32
+            - 10.32.30.11/32
+            - 10.32.30.12/32
+            - 10.32.30.13/32
+            - 10.42.0.0/16
+            - 10.43.0.0/16
+        - cidr: 100.64.0.0/10
+        - cidr: 169.254.0.0/16
+        - cidr: 172.16.0.0/12
+        - cidr: 192.168.0.0/16
