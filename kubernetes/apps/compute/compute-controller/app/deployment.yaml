@@ -1,0 +1,92 @@
+---
+# Phase 3 ComputeReservation controller + embedded pre-dispatch Transition Holder
+# / Refusal Responder. Staged with --dry-run=true and ks.yaml suspend: true until
+# the GHCR image publishes, is digest-pinned, and completes its dry-run soak.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: compute-controller
+  namespace: compute
+  labels:
+    app.kubernetes.io/name: compute-controller
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: compute-controller
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: compute-controller
+      annotations:
+        resource.opentelemetry.io/service.name: compute-controller
+    spec:
+      priorityClassName: compute-reservation-control
+      serviceAccountName: compute-controller
+      terminationGracePeriodSeconds: 30
+      # Run on x86 core nodes so the reservation controller and automatic GLM
+      # restoration loop survive DGX Spark reboots.
+      nodeSelector:
+        lab.kelch.io/pool: core
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: compute-controller
+          # Pin by digest after .github/workflows/compute-controller-image.yaml publishes 0.1.0 from main.
+          image: ghcr.io/kelchm/home-lab/compute-controller:0.1.0
+          args:
+            - --dry-run=true
+            - --allow-glm-shrink=false
+            - --namespace=compute
+            - --inference-namespace=inference
+            - --metrics-addr=:9465
+            - --handoff-addr=:8081
+            - --health-addr=:8082
+          ports:
+            - name: handoff
+              containerPort: 8081
+              protocol: TCP
+            - name: health
+              containerPort: 8082
+              protocol: TCP
+            - name: metrics
+              containerPort: 9465
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            failureThreshold: 3
+          # Burstable QoS (no limits.cpu) fitting compute-safe-defaults Pod
+          # LimitRange (min memory 64Mi).
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault

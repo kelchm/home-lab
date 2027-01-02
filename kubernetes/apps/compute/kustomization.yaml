@@ -11,3 +11,4 @@ resources:
   - ./resourcequota.yaml
   - ./guardrails/ks.yaml
   - ./kueue-queues/ks.yaml
+  - ./compute-controller/ks.yaml
