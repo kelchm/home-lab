@@ -129,7 +129,7 @@ data:
 # 4. API keys Secret `inference/tensorfold-api-keys` (keys: `keys`, `vmagent-token`)
 #    applied (see README.md).
 # 5. Apply the Spark-only Talos OOMConfig disable (#2186) on both Sparks and
-#    ensure Flux has reconciled `PriorityClass/inference-primary` BEFORE
+#    ensure Flux has reconciled `PriorityClass/inference-primary` (#2188) BEFORE
 #    deploying this manifest. Delete the existing LeaderWorkerSet, wait for its
 #    pods and StatefulSets to disappear, and then apply (`podTerminationPolicy`
 #    is immutable and `MEMGUARD_OOM_SCORE_STRICT: "1"` will intentionally fail
@@ -154,8 +154,9 @@ spec:
     topology: nvidia.com/gpu.present
   # Immutable (delete + recreate when migrating from Sequential); initiates
   # termination of both ranks concurrently instead of racing sequential shutdown
-  # (~4 s idle in fake-Spark simulation; bounded at ~70 s on real hardware by
-  # the supervisor's 45 s rank-0 drain and 60 s + 10 s rank-1 grace + fsync).
+  # (~4 s idle in fake-Spark simulation; on real hardware ~70 s is the
+  # configured supervisor escalation budget of 60 s + 10 s plus blocking
+  # os.sync(), not a hard wall-clock bound, with a 45 s rank-0 drain grace).
   podTerminationPolicy: Parallel
   rolloutStrategy:
     type: RollingUpdate
