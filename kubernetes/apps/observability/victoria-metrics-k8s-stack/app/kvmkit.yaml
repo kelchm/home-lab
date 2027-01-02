@@ -1,6 +1,7 @@
 ---
-# Replace glkvm.yaml in kustomization.yaml only after validating remote write.
-# Reuse the VMRule identity so Flux updates it in place at cutover.
+# Alert rules for the compute rack console's local kvmkit-collector push
+# (glkvm-kvmkit). Reuses the glkvm VMRule identity; glkvm.yaml is retained
+# outside kustomization.yaml for physical rollback to the vendor unit.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:

@@ -153,7 +153,7 @@ Power and heat use the Pi rules, `NodeSupplyVoltageLow` and `NodeCPUTemperatureC
 
 ## GLKVM
 
-The [rack console](../../devices/kvm-compute-rack/README.md) now runs kvmkit. The vendor scrape (`glkvm-kvmd`, instance `glkvm`) fails on the replacement. The rack Pi's independent HTTPS and certificate checks still apply. The [collector migration](../../devices/kvm-compute-rack/monitoring.md) stages local collection and remote write under `glkvm-kvmkit`, instance `kvm-compute-rack`. Both use `platform="glkvm"`. Switching the alert source requires verified delivery and a separate change.
+The [rack console](../../devices/kvm-compute-rack/README.md) runs kvmkit and pushes local health metrics via `metrics-ingest` under `job="glkvm-kvmkit"`, `instance="kvm-compute-rack"`, `platform="glkvm"` (enrolled and cut over on 2027-01-02; see [compute rack console monitoring](../../devices/kvm-compute-rack/monitoring.md)). The rack Pi's independent HTTPS and certificate checks still apply, and the vendor `glkvm-kvmd` manifest (`glkvm.yaml`) is retained outside Flux for physical rollback.
 
 ## Verify a host
 
