@@ -111,13 +111,25 @@ spec:
   variables:
     - name: hasPodLevelResources
       expression: "has(object.spec.resources)"
+    - name: hasPodLevelCPU
+      expression: >-
+        variables.hasPodLevelResources && (
+          (has(object.spec.resources.requests) && "cpu" in object.spec.resources.requests) ||
+          (has(object.spec.resources.limits) && "cpu" in object.spec.resources.limits)
+        )
+    - name: hasPodLevelMemory
+      expression: >-
+        variables.hasPodLevelResources && (
+          (has(object.spec.resources.requests) && "memory" in object.spec.resources.requests) ||
+          (has(object.spec.resources.limits) && "memory" in object.spec.resources.limits)
+        )
   mutations:
     # Default container requests.cpu to 1 (never limits.cpu) when pod-level
-    # spec.resources is absent and neither requests.cpu nor limits.cpu is set.
+    # CPU is absent and neither requests.cpu nor limits.cpu is set.
     - patchType: ApplyConfiguration
       applyConfiguration:
         expression: >-
-          !variables.hasPodLevelResources && object.spec.containers.exists(c,
+          !variables.hasPodLevelCPU && object.spec.containers.exists(c,
             !(has(c.resources) && has(c.resources.requests) && "cpu" in c.resources.requests) &&
             !(has(c.resources) && has(c.resources.limits) && "cpu" in c.resources.limits)
           ) ?
@@ -137,11 +149,11 @@ spec:
               }
             } : Object{}
     # Default container requests.memory to min(4Gi, limits.memory) or 4Gi when
-    # pod-level spec.resources is absent and requests.memory is unset.
+    # pod-level memory is absent and requests.memory is unset.
     - patchType: ApplyConfiguration
       applyConfiguration:
         expression: >-
-          !variables.hasPodLevelResources && object.spec.containers.exists(c,
+          !variables.hasPodLevelMemory && object.spec.containers.exists(c,
             !(has(c.resources) && has(c.resources.requests) && "memory" in c.resources.requests)
           ) ?
             Object{
@@ -163,11 +175,11 @@ spec:
               }
             } : Object{}
     # Default container limits.memory to max(16Gi, requests.memory) when
-    # pod-level spec.resources is absent and limits.memory is unset.
+    # pod-level memory is absent and limits.memory is unset.
     - patchType: ApplyConfiguration
       applyConfiguration:
         expression: >-
-          !variables.hasPodLevelResources && object.spec.containers.exists(c,
+          !variables.hasPodLevelMemory && object.spec.containers.exists(c,
             !(has(c.resources) && has(c.resources.limits) && "memory" in c.resources.limits)
           ) ?
             Object{
@@ -189,11 +201,11 @@ spec:
               }
             } : Object{}
     # Apply the same CPU and memory defaults to initContainers when pod-level
-    # spec.resources is absent.
+    # CPU or memory is absent respectively.
     - patchType: ApplyConfiguration
       applyConfiguration:
         expression: >-
-          !variables.hasPodLevelResources && has(object.spec.initContainers) && object.spec.initContainers.exists(c,
+          !variables.hasPodLevelCPU && has(object.spec.initContainers) && object.spec.initContainers.exists(c,
             !(has(c.resources) && has(c.resources.requests) && "cpu" in c.resources.requests) &&
             !(has(c.resources) && has(c.resources.limits) && "cpu" in c.resources.limits)
           ) ?
@@ -215,7 +227,7 @@ spec:
     - patchType: ApplyConfiguration
       applyConfiguration:
         expression: >-
-          !variables.hasPodLevelResources && has(object.spec.initContainers) && object.spec.initContainers.exists(c,
+          !variables.hasPodLevelMemory && has(object.spec.initContainers) && object.spec.initContainers.exists(c,
             !(has(c.resources) && has(c.resources.requests) && "memory" in c.resources.requests)
           ) ?
             Object{
@@ -239,7 +251,7 @@ spec:
     - patchType: ApplyConfiguration
       applyConfiguration:
         expression: >-
-          !variables.hasPodLevelResources && has(object.spec.initContainers) && object.spec.initContainers.exists(c,
+          !variables.hasPodLevelMemory && has(object.spec.initContainers) && object.spec.initContainers.exists(c,
             !(has(c.resources) && has(c.resources.limits) && "memory" in c.resources.limits)
           ) ?
             Object{
@@ -295,7 +307,7 @@ spec:
               }
             } : Object{}
     # Default container and initContainer ephemeral-storage (2Gi request,
-    # max(20Gi, request) limit) so LimitRange max 100Gi per container is always
+    # max(20Gi, request) limit) so LimitRange max 100Gi per pod is always
     # satisfied without conflicting with pod-level CPU/memory spec.resources.
     - patchType: ApplyConfiguration
       applyConfiguration:

@@ -1,11 +1,13 @@
 ---
-# Hard memory and ephemeral-storage bounds for the compute namespace.
+# Hard pod-level memory and ephemeral-storage bounds for the compute namespace.
 # Container CPU, memory, and ephemeral-storage defaults live in
 # MutatingAdmissionPolicy compute-resource-defaults instead of LimitRange
-# default/defaultRequest so LimitRanger never injects limits.cpu on
-# reinvocation, never rejects >16Gi memory requests against a 16Gi default
-# limit, and never injects container defaults that conflict with KEP-2837
-# pod-level spec.resources.
+# type: Container entries so Kubernetes SetDefaults_LimitRangeItem never
+# auto-populates default/defaultRequest from Container max (for example 100Gi
+# ephemeral-storage), LimitRanger never injects limits.cpu on reinvocation,
+# never rejects >16Gi memory requests against a 16Gi default limit, and never
+# injects container defaults that conflict with KEP-2837 pod-level
+# spec.resources.
 apiVersion: v1
 kind: LimitRange
 metadata:
@@ -18,6 +20,4 @@ spec:
         memory: "64Mi"
       max:
         memory: "112Gi"
-    - type: Container
-      max:
         ephemeral-storage: "100Gi"
