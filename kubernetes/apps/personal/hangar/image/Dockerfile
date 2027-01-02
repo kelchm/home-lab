@@ -23,7 +23,7 @@ ARG TARGETARCH
 RUN CGO_ENABLED=0 GOARCH="${TARGETARCH}" go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/hangar ./cmd/hangar
 
 # Upstream's image, with only the binary replaced.
-FROM ghcr.io/hangar-hub/hangar:1.4.4@sha256:bb686bc3c274d1c7b54bb4d70446aad37fe4b8e9afabfb202c307c0cafe62b6e
+FROM ghcr.io/hangar-hub/hangar:1.5.0@sha256:9ae2e1108d509c74eabd50689dadc60afe90babe9882dd09686c4cc6609d26d2
 COPY --from=build /out/hangar /usr/bin/hangar
 # The licence, upstream's notices, the licences those name, and what we changed.
 COPY --from=build /src/LICENSE /src/NOTICE /src/MODIFICATIONS.md /usr/share/doc/hangar/
