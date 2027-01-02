@@ -1,11 +1,17 @@
 ---
-# Override Cilium's device list and BPF map sizing for arm64 GPU worker nodes
-# (DGX Sparks) without changing the global HelmRelease or rolling x86 agents.
+# Override Cilium's device list, NodePort address filter, and BPF map sizing
+# for arm64 GPU worker nodes (DGX Sparks) without changing the global
+# HelmRelease or rolling x86 agents.
 # enP7s7 is the unaddressed MTU-9000 physical trunk; enP7s7.30 (VLAN 30
 # management) and enP7s7.25 (VLAN 25 storage) are both MTU 1500 tagged
 # sub-interfaces. Attaching Cilium to enP7s7.25 enables local eBPF SNAT for
 # Spark pods reaching Athena S3 (10.32.25.5:9000) without hostNetwork: true,
-# paired with the fail-closed spark-vlan25-* CiliumClusterwideNetworkPolicies.
+# paired with the spark-vlan25-* CiliumClusterwideNetworkPolicy egressDeny
+# rules. Setting nodeport-addresses to "10.32.30.0/24" prevents Cilium
+# kube-proxy replacement from programming NodePort and LoadBalancer-allocated
+# NodePort frontends (such as traefik-admin) onto 10.32.25.14/.15 while leaving
+# enP7s7.25 Primary address selection and VLAN 25 eBPF SNAT intact
+# (pkg/datapath/tables/node_address.go in Cilium v1.20.6).
 # Both attached devices share MTU 1500, preserving 1500-byte pod/node MTU while
 # keeping the enP7s7 trunk, future VLAN 242 SDR (enP7s7.242), and the ConnectX-7
 # RoCE fabric interfaces (enp1s0f0np0, enP2p1s0f0np0) excluded from Cilium.
@@ -21,4 +27,5 @@ spec:
       kubernetes.io/arch: arm64
   defaults:
     devices: "enP7s7.30,enP7s7.25"
+    nodeport-addresses: "10.32.30.0/24"
     bpf-map-dynamic-size-ratio: "0.0001"
