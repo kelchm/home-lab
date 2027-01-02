@@ -119,6 +119,7 @@ jobs:
               - 'scripts/ci/test-validate-unsafe-sysctls.sh'
               - 'scripts/ci/validate-unsafe-sysctls.sh'
               - 'scripts/ci/validate-compute-guardrails.sh'
+              - 'scripts/ci/validate-kueue.sh'
               - 'scripts/ci/fetch-kubeconform-schemas.sh'
               - 'talos/patches/global/machine-kubelet.yaml'
             labels:
@@ -359,7 +360,7 @@ jobs:
         if: needs.pre-job.outputs.kubernetes_changed == 'true'
         uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
-          install_args: "aqua:fluxcd/flux2 aqua:kubernetes-sigs/kustomize aqua:yannh/kubeconform aqua:mikefarah/yq aqua:prometheus/prometheus aqua:prometheus/alertmanager"
+          install_args: "aqua:fluxcd/flux2 aqua:helm/helm aqua:kubernetes-sigs/kustomize aqua:yannh/kubeconform aqua:mikefarah/yq aqua:prometheus/prometheus aqua:prometheus/alertmanager"
 
       - name: Validate PVE backup alerts
         if: needs.pre-job.outputs.kubernetes_changed == 'true'
@@ -474,6 +475,12 @@ jobs:
         env:
           KUBECONFORM_SCHEMA_DIR: ${{ runner.temp }}/kubeconform-schemas
         run: scripts/ci/validate-compute-guardrails.sh
+
+      - name: Validate Kueue webhook isolation and multi-resource queues
+        if: needs.pre-job.outputs.kubernetes_changed == 'true'
+        env:
+          KUBECONFORM_SCHEMA_DIR: ${{ runner.temp }}/kubeconform-schemas
+        run: scripts/ci/validate-kueue.sh
 
       - name: No Kubernetes changes
         if: needs.pre-job.outputs.kubernetes_changed != 'true'

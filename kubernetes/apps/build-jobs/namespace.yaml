@@ -1,0 +1,15 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: build-jobs
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+  labels:
+    # Dedicated namespace for scale-to-zero rootless BuildKit (24Gi) and
+    # spark-nix (4Gi) jobs sharing the 28Gi spark-1 spark-residual Kueue pool
+    # with Atlas in compute, while keeping compute at baseline PSA and legacy
+    # build/spark-builder-0 outside Kueue.
+    compute.home.kelch.io/managed: "true"
+    kueue.x-k8s.io/managed: "true"
+    pod-security.kubernetes.io/enforce: privileged

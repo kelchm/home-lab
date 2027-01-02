@@ -1,0 +1,11 @@
+---
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: build-jobs
+
+components:
+  - ../../components/pod-quota
+
+resources:
+  - ./namespace.yaml
+  - ./kueue-queues/ks.yaml

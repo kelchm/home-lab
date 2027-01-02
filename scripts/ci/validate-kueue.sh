@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Validate the Kueue v0.21.2 controller release and compute multi-resource queues:
+# Validate the Kueue v0.21.2 controller release and compute/build-jobs multi-resource queues:
 # - Render the pinned Kueue OCI Helm chart with our exact HelmRelease values and
 #   assert EVERY non-kueue.x-k8s.io mutating and validating webhook (including
 #   mpod.kb.io and vpod.kb.io) carries
@@ -8,9 +8,13 @@
 #   metrics on :8080 matching vmagent egress allowlist, OTel service.name,
 #   metrics ClusterRoleBinding for vmagent).
 # - Extract Kueue v0.21.2 CRD OpenAPI schemas from the rendered chart and
-#   validate kubernetes/apps/compute/kueue-queues/app strictly with kubeconform.
-# - Assert queue topology, flavor references, cluster-scoped metadata hygiene,
-#   and cohort borrowing/lending/Hold safety invariants.
+#   validate kubernetes/apps/compute/kueue-queues/app,
+#   kubernetes/apps/build-jobs/kueue-queues/app, and job-requests-policy.yaml
+#   strictly with kubeconform (against both Kubernetes and Kueue CRD schemas).
+# - Assert queue topology, zero "default" LocalQueues (preventing Kueue
+#   pod_webhook.go unlabeled pod capture), queued Job memory request enforcement
+#   VAP, parked spark-2 quota, core-general N-1 CPU margin, build-jobs isolation,
+#   flavor references, cluster-scoped metadata hygiene, and cohort safety.
 
 set -o errexit
 set -o nounset
@@ -19,10 +23,18 @@ set -o pipefail
 readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 readonly KUEUE_DIR="${ROOT_DIR}/kubernetes/apps/kube-system/kueue"
 readonly QUEUES_DIR="${ROOT_DIR}/kubernetes/apps/compute/kueue-queues"
+readonly BUILD_JOBS_DIR="${ROOT_DIR}/kubernetes/apps/build-jobs"
+readonly BUILD_JOBS_QUEUES_DIR="${BUILD_JOBS_DIR}/kueue-queues"
 readonly COMPUTE_NS="${ROOT_DIR}/kubernetes/apps/compute/namespace.yaml"
+readonly BUILD_JOBS_NS="${BUILD_JOBS_DIR}/namespace.yaml"
+readonly BUILD_NS="${ROOT_DIR}/kubernetes/apps/build/namespace.yaml"
+readonly K8S_VERSION="${KUBECONFORM_KUBERNETES_VERSION:-1.36.0}"
+readonly SCHEMA_DIR="${KUBECONFORM_SCHEMA_DIR:-${TMPDIR:-/tmp}/kubeconform-schemas}"
 readonly CHART_CACHE_DIR="${KUEUE_CHART_CACHE_DIR:-${TMPDIR:-/tmp}/kueue-chart-cache}"
 
 function main() {
+    "${ROOT_DIR}/scripts/ci/fetch-kubeconform-schemas.sh" "${K8S_VERSION}" "${SCHEMA_DIR}"
+
     local tmpdir
     tmpdir="$(mktemp -d)"
     trap 'rm -rf "${tmpdir:-}"' EXIT
@@ -163,30 +175,125 @@ PY
         (.integrations.frameworks | sort | join(",")) == "batch/job,pod"
     ' "${tmpdir}/manager-config.yaml" > /dev/null
 
-    # Verify compute namespace carries opt-in kueue.x-k8s.io/managed label.
+    # Verify compute and build-jobs namespaces carry opt-in labels and expected PSA,
+    # while legacy build namespace stays outside Kueue.
     yq eval --exit-status '
         select(.kind == "Namespace" and .metadata.name == "compute") |
-        .metadata.labels["kueue.x-k8s.io/managed"] == "true"
+        .metadata.labels["kueue.x-k8s.io/managed"] == "true" and
+        .metadata.labels["compute.home.kelch.io/managed"] == "true" and
+        .metadata.labels["pod-security.kubernetes.io/enforce"] == "baseline"
     ' "${COMPUTE_NS}" > /dev/null
 
-    # Render and strictly validate compute/kueue-queues/app against the extracted
-    # Kueue v0.21.2 CRD schemas (zero missing schemas permitted).
+    yq eval --exit-status '
+        select(.kind == "Namespace" and .metadata.name == "build-jobs") |
+        .metadata.annotations["kustomize.toolkit.fluxcd.io/prune"] == "disabled" and
+        .metadata.labels["kueue.x-k8s.io/managed"] == "true" and
+        .metadata.labels["compute.home.kelch.io/managed"] == "true" and
+        .metadata.labels["pod-security.kubernetes.io/enforce"] == "privileged"
+    ' "${BUILD_JOBS_NS}" > /dev/null
+
+    if yq eval --exit-status '
+        select(.kind == "Namespace" and .metadata.name == "build") |
+        .metadata.labels | has("kueue.x-k8s.io/managed")
+    ' "${BUILD_NS}" >/dev/null 2>&1; then
+        echo "Legacy build namespace must remain outside Kueue (must not set kueue.x-k8s.io/managed)." >&2
+        return 1
+    fi
+
+    # Render and strictly validate compute/kueue-queues/app, build-jobs/kueue-queues/app,
+    # and job-requests-policy.yaml against both Kubernetes and extracted Kueue v0.21.2
+    # CRD schemas (zero missing schemas permitted).
     kustomize build "${QUEUES_DIR}/app" > "${tmpdir}/queues.yaml"
+    kustomize build "${BUILD_JOBS_QUEUES_DIR}/app" > "${tmpdir}/build-jobs-queues.yaml"
+    kustomize build "${BUILD_JOBS_DIR}" > "${tmpdir}/build-jobs.yaml"
+
     kubeconform \
         -strict \
+        -kubernetes-version "${K8S_VERSION}" \
+        -schema-location "${SCHEMA_DIR}" \
         -schema-location "${tmpdir}/schemas/{{ .Group }}_{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json" \
         -summary \
         "${tmpdir}/queues.yaml"
 
-    # Verify cluster-scoped Kueue resources omit metadata.namespace and LocalQueues target compute.
+    kubeconform \
+        -strict \
+        -kubernetes-version "${K8S_VERSION}" \
+        -schema-location "${SCHEMA_DIR}" \
+        -schema-location "${tmpdir}/schemas/{{ .Group }}_{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json" \
+        -summary \
+        "${tmpdir}/build-jobs-queues.yaml"
+
+    kubeconform \
+        -strict \
+        -kubernetes-version "${K8S_VERSION}" \
+        -schema-location "${SCHEMA_DIR}" \
+        -summary \
+        "${QUEUES_DIR}/app/job-requests-policy.yaml"
+
+    kubeconform \
+        -strict \
+        -ignore-missing-schemas \
+        -kubernetes-version "${K8S_VERSION}" \
+        -schema-location "${SCHEMA_DIR}" \
+        -summary \
+        "${tmpdir}/build-jobs.yaml"
+
+    {
+        cat "${tmpdir}/queues.yaml"
+        printf '\n---\n'
+        cat "${tmpdir}/build-jobs-queues.yaml"
+    } > "${tmpdir}/all-queues.yaml"
+
+    # H1: Explicitly forbid any LocalQueue named "default" across the repo.
+    # Kueue's pod_webhook.go automatically captures unlabeled pods whenever a
+    # LocalQueue named "default" exists, even with manageJobsWithoutQueueName: false.
     if yq eval --exit-status '
-        select(.kind == "ResourceFlavor" or .kind == "ClusterQueue" or .kind == "WorkloadPriorityClass") |
-        select(.metadata | has("namespace"))
-    ' "${tmpdir}/queues.yaml" >/dev/null 2>&1; then
-        echo "Cluster-scoped Kueue resource must not set metadata.namespace." >&2
+        select(.kind == "LocalQueue" and .metadata.name == "default")
+    ' "${tmpdir}/all-queues.yaml" >/dev/null 2>&1; then
+        echo 'LocalQueue must not be named "default" (Kueue pod_webhook.go auto-captures unlabeled pods).' >&2
         return 1
     fi
 
+    python3 - "${ROOT_DIR}/kubernetes/apps" <<'PY'
+import json
+import pathlib
+import subprocess
+import sys
+
+apps_root = pathlib.Path(sys.argv[1])
+for path in sorted(apps_root.rglob("*.yaml")):
+    if path.name.endswith(".sops.yaml"):
+        continue
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    if "LocalQueue" not in text:
+        continue
+    for line in subprocess.check_output(
+        ["yq", "eval", "-o=json", "-I=0", ".", str(path)], text=True
+    ).splitlines():
+        if not line.strip() or line.strip() == "null":
+            continue
+        doc = json.loads(line)
+        if doc.get("kind") == "LocalQueue" and (doc.get("metadata") or {}).get("name") == "default":
+            raise SystemExit(
+                f'Forbidden LocalQueue named "default" found in {path.relative_to(apps_root.parent.parent)}.'
+            )
+PY
+
+    # Verify cluster-scoped resources omit metadata.namespace.
+    if yq eval --exit-status '
+        select(
+            .kind == "ResourceFlavor" or
+            .kind == "ClusterQueue" or
+            .kind == "WorkloadPriorityClass" or
+            .kind == "ValidatingAdmissionPolicy" or
+            .kind == "ValidatingAdmissionPolicyBinding"
+        ) | select(.metadata | has("namespace"))
+    ' "${tmpdir}/all-queues.yaml" >/dev/null 2>&1; then
+        echo "Cluster-scoped Kueue or admission policy resource must not set metadata.namespace." >&2
+        return 1
+    fi
+
+    # Verify compute LocalQueues target compute and include core, spark, spark-exclusive.
     if yq eval --exit-status '
         select(.kind == "LocalQueue") |
         select(.metadata.namespace != "compute")
@@ -194,6 +301,45 @@ PY
         echo "LocalQueue in compute/kueue-queues must set metadata.namespace: compute." >&2
         return 1
     fi
+
+    yq eval-all --exit-status '
+        [.] |
+        ([.[] | select(.kind == "LocalQueue") | .metadata.name] | sort | join(",")) == "core,spark,spark-exclusive"
+    ' "${tmpdir}/queues.yaml" > /dev/null
+
+    # Verify build-jobs LocalQueue targets build-jobs -> spark-residual and ks.yaml dependencies.
+    yq eval-all --exit-status '
+        [.] | (
+            ([.[] | select(.kind == "LocalQueue")] | length) == 1 and
+            ([.[] | select(.kind == "LocalQueue" and .metadata.name == "spark" and .metadata.namespace == "build-jobs" and .spec.clusterQueue == "spark-residual")] | length) == 1
+        )
+    ' "${tmpdir}/build-jobs-queues.yaml" > /dev/null
+
+    yq eval --exit-status '
+        select(.kind == "Kustomization" and .metadata.name == "build-jobs-kueue-queues") |
+        .spec.suspend == true and
+        ([.spec.dependsOn[] | select(.name == "kueue" and .namespace == "kube-system")] | length) == 1 and
+        ([.spec.dependsOn[] | select(.name == "compute-kueue-queues" and .namespace == "compute")] | length) == 1
+    ' "${BUILD_JOBS_QUEUES_DIR}/ks.yaml" > /dev/null
+
+    # H2: Verify ValidatingAdmissionPolicy + Binding enforce explicit requests.memory
+    # on queued batch/v1 Jobs in kueue.x-k8s.io/managed namespaces with Deny action.
+    yq eval --exit-status '
+        select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "kueue-job-memory-requests") |
+        .spec.failurePolicy == "Fail" and
+        (.spec.matchConstraints.resourceRules[0].apiGroups | join(",")) == "batch" and
+        (.spec.matchConstraints.resourceRules[0].apiVersions | join(",")) == "v1" and
+        (.spec.matchConstraints.resourceRules[0].resources | join(",")) == "jobs" and
+        (.spec.validations | length) >= 1
+    ' "${tmpdir}/queues.yaml" > /dev/null
+
+    yq eval --exit-status '
+        select(.kind == "ValidatingAdmissionPolicyBinding" and .metadata.name == "kueue-job-memory-requests") |
+        .spec.policyName == "kueue-job-memory-requests" and
+        (.spec.validationActions | join(",")) == "Deny" and
+        .spec.matchResources.namespaceSelector.matchLabels["kueue.x-k8s.io/managed"] == "true" and
+        ([.spec.matchResources.objectSelector.matchExpressions[] | select(.key == "kueue.x-k8s.io/queue-name" and .operator == "Exists")] | length) == 1
+    ' "${tmpdir}/queues.yaml" > /dev/null
 
     # Verify every ClusterQueue restricts namespaceSelector to kueue.x-k8s.io/managed=true.
     if yq eval --exit-status '
@@ -204,8 +350,25 @@ PY
         return 1
     fi
 
-    # Verify spark-exclusive is held and cannot lend/borrow across cohort sparks,
-    # and spark-residual cannot borrow from spark-exclusive.
+    # M3: Verify core-general respects the 4.41 CPU N-1 drain margin (nominalQuota == "4").
+    yq eval --exit-status '
+        select(.kind == "ClusterQueue" and .metadata.name == "core-general") |
+        ([.spec.resourceGroups[].flavors[] | select(.name == "core-x86") | .resources[] | select(.name == "cpu" and .nominalQuota == "4")] | length) == 1
+    ' "${tmpdir}/queues.yaml" > /dev/null
+
+    # M2: Verify spark-residual keeps spark-1 at 28Gi/1 GPU with borrowingLimit "0"
+    # and parks spark-2 at "0" across all covered resources until Phase 3 Glimmer 0<->1.
+    yq eval --exit-status '
+        select(.kind == "ClusterQueue" and .metadata.name == "spark-residual") |
+        .spec.cohortName == "sparks" and
+        ([.spec.resourceGroups[].flavors[].resources[] | select(.borrowingLimit != "0")] | length) == 0 and
+        ([.spec.resourceGroups[].flavors[] | select(.name == "spark-1") | .resources[] | select(.name == "memory" and .nominalQuota == "28Gi")] | length) == 1 and
+        ([.spec.resourceGroups[].flavors[] | select(.name == "spark-1") | .resources[] | select(.name == "nvidia.com/gpu" and .nominalQuota == "1")] | length) == 1 and
+        ([.spec.resourceGroups[].flavors[] | select(.name == "spark-2") | .resources[] | select(.nominalQuota != "0")] | length) == 0 and
+        ([.spec.resourceGroups[].flavors[] | select(.name == "spark-2") | .resources[]] | length) == 4
+    ' "${tmpdir}/queues.yaml" > /dev/null
+
+    # Verify spark-exclusive is held and cannot lend/borrow across cohort sparks.
     yq eval --exit-status '
         select(.kind == "ClusterQueue" and .metadata.name == "spark-exclusive") |
         .spec.stopPolicy == "Hold" and
@@ -213,21 +376,16 @@ PY
         ([.spec.resourceGroups[].flavors[].resources[] | select(.lendingLimit != "0" or .borrowingLimit != "0")] | length) == 0
     ' "${tmpdir}/queues.yaml" > /dev/null
 
-    yq eval --exit-status '
-        select(.kind == "ClusterQueue" and .metadata.name == "spark-residual") |
-        .spec.cohortName == "sparks" and
-        ([.spec.resourceGroups[].flavors[].resources[] | select(.borrowingLimit != "0")] | length) == 0
-    ' "${tmpdir}/queues.yaml" > /dev/null
-
-    # Verify all LocalQueue -> ClusterQueue and ClusterQueue -> ResourceFlavor references resolve.
+    # Verify all LocalQueue -> ClusterQueue (compute + build-jobs) and
+    # ClusterQueue -> ResourceFlavor references resolve.
     # shellcheck disable=SC2016
     local missing_cq missing_rf
     missing_cq="$(yq eval-all --no-doc '[.] |
         ([.[] | select(.kind == "ClusterQueue") | .metadata.name]) as $cqs |
         .[] | select(.kind == "LocalQueue") |
         select((.spec.clusterQueue as $cq | $cqs | any_c(. == $cq)) | not) |
-        .metadata.name
-    ' "${tmpdir}/queues.yaml")"
+        .metadata.namespace + "/" + .metadata.name
+    ' "${tmpdir}/all-queues.yaml")"
     if [[ -n "${missing_cq}" ]]; then
         echo "LocalQueue references unknown ClusterQueue: ${missing_cq}" >&2
         return 1
@@ -239,13 +397,13 @@ PY
         .[] | select(.kind == "ClusterQueue") |
         .spec.resourceGroups[].flavors[].name |
         select((. as $rf | $rfs | any_c(. == $rf)) | not)
-    ' "${tmpdir}/queues.yaml")"
+    ' "${tmpdir}/all-queues.yaml")"
     if [[ -n "${missing_rf}" ]]; then
         echo "ClusterQueue references unknown ResourceFlavor: ${missing_rf}" >&2
         return 1
     fi
 
-    echo "Kueue v${chart_tag} webhook isolation, metrics configuration, and multi-resource queues validated successfully."
+    echo "Kueue v${chart_tag} webhook isolation, metrics configuration, job memory request policy, and multi-resource queues validated successfully."
 }
 
 main "$@"

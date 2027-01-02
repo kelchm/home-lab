@@ -1,0 +1,69 @@
+---
+# Require every Kueue-managed batch/v1 Job (carrying kueue.x-k8s.io/queue-name)
+# to declare explicit positive requests.memory either at the pod level
+# (spec.template.spec.resources.requests.memory) or on every container in
+# spec.template.spec.containers.
+#
+# Kueue's effective_resources.go evaluates Job quota at Job admission time,
+# BEFORE Pod MutatingAdmissionPolicies (compute-resource-defaults) run on the
+# child Pods. Without this policy, a queued Job omitting requests.memory would
+# be admitted against zero memory quota in Kueue while its child Pod later
+# receives defaulted memory requests, silently undercounting ClusterQueue quota.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kueue-job-memory-requests
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs"]
+  matchConditions:
+    - name: has-kueue-queue-name
+      expression: >-
+        has(object.metadata.labels) &&
+        "kueue.x-k8s.io/queue-name" in object.metadata.labels &&
+        object.metadata.labels["kueue.x-k8s.io/queue-name"] != ""
+  variables:
+    - name: hasPodLevelMemoryRequest
+      expression: >-
+        has(object.spec.template.spec.resources) &&
+        has(object.spec.template.spec.resources.requests) &&
+        "memory" in object.spec.template.spec.resources.requests &&
+        quantity(object.spec.template.spec.resources.requests["memory"]).compareTo(quantity("0")) > 0
+    - name: allContainersHaveMemoryRequest
+      expression: >-
+        size(object.spec.template.spec.containers) > 0 &&
+        object.spec.template.spec.containers.all(c,
+          has(c.resources) &&
+          has(c.resources.requests) &&
+          "memory" in c.resources.requests &&
+          quantity(c.resources.requests["memory"]).compareTo(quantity("0")) > 0
+        )
+  validations:
+    - expression: "variables.hasPodLevelMemoryRequest || variables.allContainersHaveMemoryRequest"
+      message: >-
+        Jobs labeled kueue.x-k8s.io/queue-name must declare explicit positive
+        requests.memory (either pod-level spec.template.spec.resources.requests.memory
+        or on every container in spec.template.spec.containers) so Kueue accounts
+        for memory quota ahead of Pod admission defaulting.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kueue-job-memory-requests
+spec:
+  policyName: kueue-job-memory-requests
+  validationActions:
+    - Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kueue.x-k8s.io/managed: "true"
+    objectSelector:
+      matchExpressions:
+        - key: kueue.x-k8s.io/queue-name
+          operator: Exists
