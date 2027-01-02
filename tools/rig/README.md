@@ -16,7 +16,9 @@
 | `rig run [flags] [-- CMD...]` | Compile and submit any arbitrary OCI workload as a `batch/v1` `Job` in `compute` (or `-n <ns>`). Also accepts `-f rig.yaml` for concise 10-line declarative specs. |
 | `rig shell [flags] [-- CMD...]` | Start an ephemeral, interactive, TTL-bounded `v1` `Pod` (`restartPolicy: Never`, default `--for 2h`), attach via `kubectl attach -it`, propagate the remote container exit code, and delete the Pod cleanly on exit. |
 | `rig build [flags] [-- CMD...]` | Compile and submit a Kueue-queued rootless BuildKit `batch/v1` `Job` in `build-jobs` (`24Gi` Burstable, `compute-interactive`, `queue: spark`, `Unconfined` seccomp/AppArmor, self-contained 3-tier `buildkitd.toml` GC policy matching `#2174`/`#2196`, `build.home.kelch.io/cache-lock: spark-1-buildkit` + legacy `build/spark-builder` pod anti-affinity, `k8s-prod-spark-1` pin and `buildkit-cache-owner` `chown` init container for the Spark `/var/mnt/spark-data/buildkit` hostPath cache or CSI cache with `fsGroup: 1000`, remote Git `--context`, and optional `--registry-secret`). |
-| `rig status [-n compute] [--json]` | Display Fleet nodes, `inference` Pods (GLM/Glimmer, counting only Ready Running pods), Kueue queues (tolerating missing CRDs cleanly), and active/queued compute workloads with exact wait reasons including init containers. |
+| `rig status [-n compute] [--json]` | Display Fleet nodes, `inference` Pods (GLM/Glimmer, counting only Ready Running pods), active `ComputeReservation` leases (tolerating missing CRDs cleanly), Kueue queues, and active/queued compute workloads with exact wait reasons including init containers. |
+| `rig models [-n compute] [--json]` | Display live `inference` `LeaderWorkerSet`s (`GLM-5.3-Flash`) and `Deployment`s (`Muse-Glimmer-1.5`), desired/ready pods, target nodes, `priorityClassName`, `MEMGUARD_OOM_SCORE_ADJ`, serving state (`Serving`, `ScaledToZero`, `Draining`, `Degraded`), and any active `ComputeReservation` holding or draining them. |
+| `rig reserve <create\|list\|release\|wait>` | Manage `compute.home.kelch.io/v1alpha1` `ComputeReservation` leases (`quiet`, `glimmer-off`, `glm-off`, or opt-in `glm-shrink`) with client-side CEL-aligned validation, create-only submission, `--dry-run`, `--cascade=background` release, and event-driven `--output-watch-events` waits. |
 | `rig logs <job\|pod> [-f] [--since 10m]` | Stream logs from a compute Job or Pod. |
 | `rig cancel <job\|pod> [--json]` | Delete a compute Job or Pod cleanly with `--cascade=background`. |
 | `rig wait <job> [--timeout 30m] [--json]` | Event-driven streaming watch (with automatic reconnect on watch EOF / `410 Gone`) returning the Job's terminal status, container or init container exit code (`124` on deadline/timeout), and structured JSON summary. |
@@ -72,12 +74,25 @@ Queue a rootless BuildKit build in `build-jobs` on Spark from a remote Git URL (
 rig build --name build-demo --context https://github.com/kelchm/home-lab.git#main --tag ghcr.io/kelchm/demo:v1 --registry-secret ghcr-push --push --dry-run=yaml
 ```
 
-Inspect cluster status or wait on a running Job for scripts and AI agents:
+Inspect cluster status, live inference serving state, or wait on a running Job for scripts and AI agents:
 
 ```sh
 rig status
 rig status --json
+rig models
+rig models --json
 rig wait atlas-rebuild --json
+```
+
+Preview, create, watch, list, and release a `ComputeReservation` lease (client-side validation enforces `glm-off` on both Sparks, `glimmer-off` including `spark-2`, TTL `1m..8h`, drain timeout `10s..10m`, and `--allow-unqualified-shrink` for `glm-shrink`):
+
+```sh
+rig reserve create --mode glimmer-off --ttl 2h --reason "spark-2 headroom" --dry-run
+rig reserve create --mode glm-off --ttl 4h --reason "2-spark exclusive eval" --wait --json
+rig reserve list
+rig reserve list --json
+rig reserve release res-glm-off-20270102-060000-abcd
+rig reserve wait res-glm-off-20270102-060000-abcd --for restored --timeout 10m --json
 ```
 
 ## Local verification

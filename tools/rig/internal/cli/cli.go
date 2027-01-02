@@ -120,6 +120,10 @@ dispatch:
 		return a.cmdBuild(ctx, subArgs, clientFactory)
 	case "status":
 		return a.cmdStatus(ctx, subArgs, clientFactory)
+	case "models":
+		return a.cmdModels(ctx, subArgs, clientFactory)
+	case "reserve":
+		return a.cmdReserve(ctx, subArgs, clientFactory)
 	case "logs":
 		return a.cmdLogs(ctx, subArgs, clientFactory)
 	case "cancel":
@@ -143,7 +147,9 @@ Commands:
   run      Submit an arbitrary OCI workload as a guardrail-compliant batch/v1 Job
   shell    Start an ephemeral TTL-bounded interactive Pod and delete it on exit
   build    Run a Kueue-queued rootless BuildKit batch/v1 Job in build-jobs
-  status   Show fleet, inference (GLM/Glimmer), Kueue queues, and compute workloads
+  status   Show fleet, inference (GLM/Glimmer), reservations, Kueue queues, and workloads
+  models   Show live inference models (GLM-5.3-Flash, Muse-Glimmer-1.5) and active reservations
+  reserve  Create, list, release, or wait on ComputeReservation leases
   logs     Stream logs from a compute Job or Pod
   cancel   Delete a compute Job or Pod cleanly (--cascade=background)
   wait     Event-driven watch for Job completion with exit code and JSON summary

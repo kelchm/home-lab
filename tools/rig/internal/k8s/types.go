@@ -11,6 +11,7 @@ type ObjectMeta struct {
 	Labels            map[string]string `json:"labels,omitempty"`
 	Annotations       map[string]string `json:"annotations,omitempty"`
 	CreationTimestamp time.Time         `json:"creationTimestamp,omitempty"`
+	DeletionTimestamp *time.Time        `json:"deletionTimestamp,omitempty"`
 	OwnerReferences   []OwnerReference  `json:"ownerReferences,omitempty"`
 }
 
@@ -70,16 +71,23 @@ type Pod struct {
 }
 
 type PodSpec struct {
-	NodeName              string         `json:"nodeName,omitempty"`
-	PriorityClassName     string         `json:"priorityClassName,omitempty"`
-	RuntimeClassName      string         `json:"runtimeClassName,omitempty"`
-	ActiveDeadlineSeconds *int64         `json:"activeDeadlineSeconds,omitempty"`
-	Containers            []PodContainer `json:"containers,omitempty"`
+	NodeName              string            `json:"nodeName,omitempty"`
+	NodeSelector          map[string]string `json:"nodeSelector,omitempty"`
+	PriorityClassName     string            `json:"priorityClassName,omitempty"`
+	RuntimeClassName      string            `json:"runtimeClassName,omitempty"`
+	ActiveDeadlineSeconds *int64            `json:"activeDeadlineSeconds,omitempty"`
+	Containers            []PodContainer    `json:"containers,omitempty"`
+}
+
+type EnvVar struct {
+	Name  string `json:"name"`
+	Value string `json:"value,omitempty"`
 }
 
 type PodContainer struct {
 	Name      string       `json:"name"`
 	Image     string       `json:"image"`
+	Env       []EnvVar     `json:"env,omitempty"`
 	Resources PodResources `json:"resources,omitempty"`
 }
 
@@ -227,15 +235,127 @@ type AdmissionCheck struct {
 	Message string `json:"message,omitempty"`
 }
 
+// ComputeReservation types (compute.home.kelch.io/v1alpha1)
+
+type ComputeReservationList struct {
+	Items []ComputeReservation `json:"items"`
+}
+
+type ComputeReservation struct {
+	APIVersion string                   `json:"apiVersion,omitempty"`
+	Kind       string                   `json:"kind,omitempty"`
+	Metadata   ObjectMeta               `json:"metadata"`
+	Spec       ComputeReservationSpec   `json:"spec"`
+	Status     ComputeReservationStatus `json:"status"`
+}
+
+type ComputeReservationSpec struct {
+	Mode         string   `json:"mode,omitempty"`
+	Targets      []string `json:"targets,omitempty"`
+	TTL          string   `json:"ttl,omitempty"`
+	DrainTimeout string   `json:"drainTimeout,omitempty"`
+	Reason       string   `json:"reason,omitempty"`
+	Holder       string   `json:"holder,omitempty"`
+}
+
+type ComputeReservationStatus struct {
+	Phase              string           `json:"phase,omitempty"`
+	Reason             string           `json:"reason,omitempty"`
+	Message            string           `json:"message,omitempty"`
+	ObservedGeneration int64            `json:"observedGeneration,omitempty"`
+	ActivatedAt        *time.Time       `json:"activatedAt,omitempty"`
+	ExpiresAt          *time.Time       `json:"expiresAt,omitempty"`
+	CompletedAt        *time.Time       `json:"completedAt,omitempty"`
+	SavedReplicas      map[string]int32 `json:"savedReplicas,omitempty"`
+	Conditions         []Condition      `json:"conditions,omitempty"`
+}
+
+// Inference workload types (leaderworkerset.x-k8s.io/v1 and apps/v1)
+
+type LabelSelector struct {
+	MatchLabels map[string]string `json:"matchLabels,omitempty"`
+}
+
+type PodTemplateSpec struct {
+	Metadata ObjectMeta `json:"metadata,omitempty"`
+	Spec     PodSpec    `json:"spec,omitempty"`
+}
+
+type LeaderWorkerSetList struct {
+	Items []LeaderWorkerSet `json:"items"`
+}
+
+type LeaderWorkerSet struct {
+	Metadata ObjectMeta            `json:"metadata"`
+	Spec     LeaderWorkerSetSpec   `json:"spec"`
+	Status   LeaderWorkerSetStatus `json:"status"`
+}
+
+type LeaderWorkerSetSpec struct {
+	Replicas             *int32               `json:"replicas,omitempty"`
+	LeaderWorkerTemplate LeaderWorkerTemplate `json:"leaderWorkerTemplate,omitempty"`
+}
+
+type LeaderWorkerTemplate struct {
+	Size           *int32           `json:"size,omitempty"`
+	LeaderTemplate *PodTemplateSpec `json:"leaderTemplate,omitempty"`
+	WorkerTemplate PodTemplateSpec  `json:"workerTemplate,omitempty"`
+}
+
+type LeaderWorkerSetStatus struct {
+	Replicas        int32       `json:"replicas,omitempty"`
+	ReadyReplicas   int32       `json:"readyReplicas,omitempty"`
+	UpdatedReplicas int32       `json:"updatedReplicas,omitempty"`
+	Conditions      []Condition `json:"conditions,omitempty"`
+}
+
+type DeploymentList struct {
+	Items []Deployment `json:"items"`
+}
+
+type Deployment struct {
+	Metadata ObjectMeta       `json:"metadata"`
+	Spec     DeploymentSpec   `json:"spec"`
+	Status   DeploymentStatus `json:"status"`
+}
+
+type DeploymentSpec struct {
+	Replicas *int32          `json:"replicas,omitempty"`
+	Selector *LabelSelector  `json:"selector,omitempty"`
+	Template PodTemplateSpec `json:"template,omitempty"`
+}
+
+type DeploymentStatus struct {
+	Replicas          int32       `json:"replicas,omitempty"`
+	ReadyReplicas     int32       `json:"readyReplicas,omitempty"`
+	AvailableReplicas int32       `json:"availableReplicas,omitempty"`
+	UpdatedReplicas   int32       `json:"updatedReplicas,omitempty"`
+	Conditions        []Condition `json:"conditions,omitempty"`
+}
+
 // ClusterSnapshot holds the raw cluster objects fetched for `rig status`.
 type ClusterSnapshot struct {
-	Namespace      string
-	Nodes          []Node
-	InferencePods  []Pod
-	ComputeJobs    []Job
-	ComputePods    []Pod
-	KueueInstalled bool
-	LocalQueues    []LocalQueue
-	ClusterQueues  []ClusterQueue
-	Workloads      []Workload
+	Namespace             string
+	Nodes                 []Node
+	InferencePods         []Pod
+	ComputeJobs           []Job
+	ComputePods           []Pod
+	KueueInstalled        bool
+	LocalQueues           []LocalQueue
+	ClusterQueues         []ClusterQueue
+	Workloads             []Workload
+	ReservationsInstalled bool
+	Reservations          []ComputeReservation
+}
+
+// ModelsSnapshot holds the raw inference and reservation objects fetched for `rig models`.
+type ModelsSnapshot struct {
+	InferenceNamespace    string
+	ReservationNamespace  string
+	LWSInstalled          bool
+	ReservationsInstalled bool
+	LeaderWorkerSets      []LeaderWorkerSet
+	Deployments           []Deployment
+	InferencePods         []Pod
+	Reservations          []ComputeReservation
 }

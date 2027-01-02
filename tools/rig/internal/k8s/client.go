@@ -226,6 +226,8 @@ type apiStatusObject struct {
 
 type watchEventOutcome struct {
 	objBytes      json.RawMessage
+	deleted       bool
+	notFound      bool
 	skip          bool
 	watchExpired  bool
 	transientStat bool
@@ -233,17 +235,20 @@ type watchEventOutcome struct {
 	decodeErr     error
 }
 
-func unwrapWatchEvent(kind, namespace, name string, raw json.RawMessage) watchEventOutcome {
+func unwrapWatchEventRaw(kind, namespace, name string, raw json.RawMessage) watchEventOutcome {
 	var env watchEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return watchEventOutcome{decodeErr: err}
 	}
 	if env.Kind == "Status" {
+		if env.Code == 403 || env.Code == 401 || strings.EqualFold(env.Reason, "Forbidden") || strings.EqualFold(env.Reason, "Unauthorized") {
+			return watchEventOutcome{fatalErr: fmt.Errorf("watch %s %s/%s forbidden (code=%d reason=%s): %s", kind, namespace, name, env.Code, env.Reason, env.Message)}
+		}
 		if env.Code == 410 || strings.EqualFold(env.Reason, "Expired") {
 			return watchEventOutcome{watchExpired: true}
 		}
 		if env.Code == 404 || strings.EqualFold(env.Reason, "NotFound") {
-			return watchEventOutcome{fatalErr: fmt.Errorf("%s %s/%s not found: %s", kind, namespace, name, env.Message)}
+			return watchEventOutcome{notFound: true, fatalErr: fmt.Errorf("%s %s/%s not found: %s", kind, namespace, name, env.Message)}
 		}
 		if env.Code >= 500 || env.Code == 429 {
 			return watchEventOutcome{transientStat: true}
@@ -255,7 +260,7 @@ func unwrapWatchEvent(kind, namespace, name string, raw json.RawMessage) watchEv
 	}
 	switch strings.ToUpper(env.Type) {
 	case "DELETED":
-		return watchEventOutcome{fatalErr: fmt.Errorf("%s %s/%s was deleted while waiting", kind, namespace, name)}
+		return watchEventOutcome{deleted: true, objBytes: env.Object}
 	case "BOOKMARK":
 		return watchEventOutcome{skip: true}
 	case "ERROR":
@@ -263,11 +268,14 @@ func unwrapWatchEvent(kind, namespace, name string, raw json.RawMessage) watchEv
 		if err := json.Unmarshal(env.Object, &st); err != nil {
 			return watchEventOutcome{decodeErr: err}
 		}
+		if st.Code == 403 || st.Code == 401 || strings.EqualFold(st.Reason, "Forbidden") || strings.EqualFold(st.Reason, "Unauthorized") {
+			return watchEventOutcome{fatalErr: fmt.Errorf("watch %s %s/%s forbidden (code=%d reason=%s): %s", kind, namespace, name, st.Code, st.Reason, st.Message)}
+		}
 		if st.Code == 410 || strings.EqualFold(st.Reason, "Expired") {
 			return watchEventOutcome{watchExpired: true}
 		}
 		if st.Code == 404 || strings.EqualFold(st.Reason, "NotFound") {
-			return watchEventOutcome{fatalErr: fmt.Errorf("%s %s/%s not found: %s", kind, namespace, name, st.Message)}
+			return watchEventOutcome{notFound: true, fatalErr: fmt.Errorf("%s %s/%s not found: %s", kind, namespace, name, st.Message)}
 		}
 		if st.Code >= 500 || st.Code == 429 {
 			return watchEventOutcome{transientStat: true}
@@ -276,6 +284,14 @@ func unwrapWatchEvent(kind, namespace, name string, raw json.RawMessage) watchEv
 	default:
 		return watchEventOutcome{objBytes: env.Object}
 	}
+}
+
+func unwrapWatchEvent(kind, namespace, name string, raw json.RawMessage) watchEventOutcome {
+	ev := unwrapWatchEventRaw(kind, namespace, name, raw)
+	if ev.deleted {
+		ev.fatalErr = fmt.Errorf("%s %s/%s was deleted while waiting", kind, namespace, name)
+	}
+	return ev
 }
 
 // WaitJob watches a Job via Kubernetes API streaming
@@ -877,6 +893,15 @@ func (c *Client) SnapshotStatus(ctx context.Context, namespace string) (ClusterS
 		snap.Workloads = wls.Items
 	} else if !runner.IsNotFound(err) {
 		return snap, fmt.Errorf("query kueue workloads: %w", err)
+	}
+
+	// ComputeReservation CRD is optional; degrade cleanly when not installed yet.
+	var reservations ComputeReservationList
+	if err := c.getJSON(ctx, &reservations, "get", spec.ComputeReservationResource, "-n", namespace, "-o", "json"); err == nil {
+		snap.ReservationsInstalled = true
+		snap.Reservations = reservations.Items
+	} else if !runner.IsNotFound(err) {
+		return snap, fmt.Errorf("query compute reservations: %w", err)
 	}
 
 	return snap, nil

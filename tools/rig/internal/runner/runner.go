@@ -156,17 +156,35 @@ func errorClassificationText(err error) string {
 	return strings.ToLower(err.Error())
 }
 
+// IsCRDNotInstalled reports whether a kubectl error indicates the requested
+// API resource or CRD is not installed on the cluster.
+func IsCRDNotInstalled(err error) bool {
+	if err == nil {
+		return false
+	}
+	if IsForbidden(err) {
+		return false
+	}
+	s := errorClassificationText(err)
+	return strings.Contains(s, "doesn't have a resource type") ||
+		strings.Contains(s, "no matches for kind") ||
+		strings.Contains(s, "could not find the requested resource")
+}
+
 // IsNotFound reports whether a kubectl error indicates a missing object or CRD.
 func IsNotFound(err error) bool {
 	if err == nil {
 		return false
 	}
+	if IsForbidden(err) {
+		return false
+	}
+	if IsCRDNotInstalled(err) {
+		return true
+	}
 	s := errorClassificationText(err)
 	return strings.Contains(s, "notfound") ||
-		strings.Contains(s, "not found") ||
-		strings.Contains(s, "doesn't have a resource type") ||
-		strings.Contains(s, "no matches for kind") ||
-		strings.Contains(s, "could not find the requested resource")
+		strings.Contains(s, "not found")
 }
 
 // IsForbidden reports whether a kubectl/API error indicates an authorization
