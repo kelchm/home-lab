@@ -5,10 +5,9 @@ metadata:
   name: compute-controller
 spec:
   # Staged suspended for safe Phase 3 rollout. Before flipping suspend to false:
-  # 1. Publish ghcr.io/kelchm/home-lab/compute-controller:0.1.1 from main via
-  #    .github/workflows/compute-controller-image.yaml and re-pin its @sha256
-  #    digest in app/deployment.yaml (currently pinned to 0.1.0 until 0.1.1
-  #    publishes).
+  # 1. [DONE] ghcr.io/kelchm/home-lab/compute-controller:0.1.1 is published
+  #    from main via .github/workflows/compute-controller-image.yaml and
+  #    digest-pinned in app/deployment.yaml.
   # 2. Confirm compute-guardrails, compute-kueue-queues (with lab.kelch.io/pool:
   #    core on k8s-prod-1..3), and kube-system/spark-memguard are Ready.
   # 3. [DONE] Admission & peer network boundaries reconciled:
