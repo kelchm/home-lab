@@ -19,7 +19,7 @@ function run_go() {
     if go version >/dev/null 2>&1; then
         go "$@"
     elif command -v mise >/dev/null 2>&1; then
-        mise x go@1.27.5 -- go "$@"
+        mise exec go -- go "$@"
     else
         echo "go toolchain not found on PATH and mise is unavailable." >&2
         return 1
@@ -27,6 +27,25 @@ function run_go() {
 }
 
 function main() {
+    local manifests_only=false
+    while (($# > 0)); do
+        case "$1" in
+            --manifests-only)
+                manifests_only=true
+                shift
+                ;;
+            -h|--help)
+                echo "Usage: $0 [--manifests-only]" >&2
+                return 0
+                ;;
+            *)
+                echo "Unknown argument: $1" >&2
+                echo "Usage: $0 [--manifests-only]" >&2
+                return 1
+                ;;
+        esac
+    done
+
     "${ROOT_DIR}/scripts/ci/fetch-kubeconform-schemas.sh" "${K8S_VERSION}" "${SCHEMA_DIR}"
 
     local tmpdir
@@ -300,6 +319,11 @@ PY
     if grep -Eq '^[[:space:]]*require([[:space:]]|\()' "${GO_DIR}/go.mod"; then
         echo "tools/compute-controller/go.mod must have zero external dependencies." >&2
         return 1
+    fi
+
+    if [[ "${manifests_only}" == "true" ]]; then
+        echo "ComputeReservation CRD, staged Flux manifests, and RBAC boundaries validated successfully."
+        return 0
     fi
 
     # Run Go vet and race-enabled unit test suite.

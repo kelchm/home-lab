@@ -71,6 +71,7 @@ jobs:
             compute_go_tools:
               - '.github/workflows/repository-validation.yaml'
               - '.mise.toml'
+              - 'scripts/ci/fetch-kubeconform-schemas.sh'
               - 'tools/spark-memguard/**'
               - 'tools/rig/**'
               - 'tools/compute-controller/**'
@@ -126,11 +127,13 @@ jobs:
               - 'scripts/ci/validate-cilium-policies.sh'
               - 'scripts/ci/test-validate-unsafe-sysctls.sh'
               - 'scripts/ci/validate-unsafe-sysctls.sh'
+              - 'scripts/ci/validate-compute-controller.sh'
               - 'scripts/ci/validate-compute-guardrails.sh'
               - 'scripts/ci/validate-kueue.sh'
               - 'scripts/ci/test-compute-profiles.sh'
               - 'scripts/ci/test-spark-build-templates.sh'
               - 'scripts/ci/fetch-kubeconform-schemas.sh'
+              - 'kubernetes/apps/compute/compute-controller/**'
               - 'scripts/build/**'
               - 'sparks/build/**'
               - 'sparks/compute-profiles/**'
@@ -489,6 +492,12 @@ jobs:
           KUBECONFORM_SCHEMA_DIR: ${{ runner.temp }}/kubeconform-schemas
         run: scripts/ci/validate-compute-guardrails.sh
 
+      - name: Validate ComputeReservation CRD, staged manifests, and RBAC
+        if: needs.pre-job.outputs.kubernetes_changed == 'true'
+        env:
+          KUBECONFORM_SCHEMA_DIR: ${{ runner.temp }}/kubeconform-schemas
+        run: scripts/ci/validate-compute-controller.sh --manifests-only
+
       - name: Validate Kueue webhook isolation and multi-resource queues
         if: needs.pre-job.outputs.kubernetes_changed == 'true'
         env:
@@ -526,15 +535,27 @@ jobs:
         if: needs.pre-job.outputs.compute_go_tools_changed == 'true'
         uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
-          install_args: "go@1.27.5 aqua:yannh/kubeconform"
+          install_args: "go aqua:yannh/kubeconform"
+
+      - name: Restore kubeconform schemas cache
+        if: needs.pre-job.outputs.compute_go_tools_changed == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/kubeconform-schemas
+          key: kubeconform-schemas-v${{ env.KUBECONFORM_KUBERNETES_VERSION }}-standalone-strict-v2
+
+      - name: Ensure kubeconform schemas are present
+        if: needs.pre-job.outputs.compute_go_tools_changed == 'true'
+        run: scripts/ci/fetch-kubeconform-schemas.sh "${KUBECONFORM_KUBERNETES_VERSION}" "${RUNNER_TEMP}/kubeconform-schemas"
 
       - name: Vet and test Compute Go tools
         if: needs.pre-job.outputs.compute_go_tools_changed == 'true'
         env:
           GOTOOLCHAIN: local
+          KUBECONFORM_SCHEMA_DIR: ${{ runner.temp }}/kubeconform-schemas
         run: |
-          mise exec go@1.27.5 aqua:yannh/kubeconform -- go version
-          mise exec go@1.27.5 aqua:yannh/kubeconform -- kubeconform -v
+          go version
+          kubeconform -v
           validated=0
           for dir in tools/spark-memguard tools/rig tools/compute-controller tools/inference-handoff-test; do
             if [[ ! -f "${dir}/go.mod" ]]; then
@@ -544,8 +565,8 @@ jobs:
             echo "::group::${dir}"
             (
               cd "${dir}"
-              mise exec go@1.27.5 aqua:yannh/kubeconform -- go vet ./...
-              mise exec go@1.27.5 aqua:yannh/kubeconform -- go test -count=1 -race ./...
+              go vet ./...
+              go test -count=1 -race ./...
             )
             echo "::endgroup::"
             validated=$((validated + 1))

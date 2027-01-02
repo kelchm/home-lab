@@ -2,9 +2,38 @@ package spec
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
+	"reflect"
+	"strings"
 	"testing"
 )
+
+func kubeconformArgs(schemaDir string) []string {
+	args := []string{"-strict", "-kubernetes-version", "1.36.0", "-summary"}
+	schemaDir = strings.TrimSpace(schemaDir)
+	if schemaDir != "" {
+		if info, err := os.Stat(schemaDir); err == nil && info.IsDir() {
+			args = append(args, "-schema-location", schemaDir)
+		}
+	}
+	return args
+}
+
+func TestKubeconformArgsLocalSchemaDir(t *testing.T) {
+	base := []string{"-strict", "-kubernetes-version", "1.36.0", "-summary"}
+	if got := kubeconformArgs(""); !reflect.DeepEqual(got, base) {
+		t.Fatalf("empty schema dir: got %v, want %v", got, base)
+	}
+	if got := kubeconformArgs("/nonexistent-kubeconform-schema-dir"); !reflect.DeepEqual(got, base) {
+		t.Fatalf("missing schema dir: got %v, want %v", got, base)
+	}
+	dir := t.TempDir()
+	want := append(append([]string{}, base...), "-schema-location", dir)
+	if got := kubeconformArgs(" " + dir + " "); !reflect.DeepEqual(got, want) {
+		t.Fatalf("existing schema dir: got %v, want %v", got, want)
+	}
+}
 
 // TestRenderedYAMLPassesKubeconformStrict pipes every workload archetype compiled
 // by rig through `kubeconform -strict -kubernetes-version 1.36.0` when available.
@@ -122,7 +151,7 @@ func TestRenderedYAMLPassesKubeconformStrict(t *testing.T) {
 		combined.Write(raw)
 	}
 
-	cmd := exec.Command(bin, "-strict", "-kubernetes-version", "1.36.0", "-summary")
+	cmd := exec.Command(bin, kubeconformArgs(os.Getenv("KUBECONFORM_SCHEMA_DIR"))...)
 	cmd.Stdin = &combined
 	out, err := cmd.CombinedOutput()
 	if err != nil {

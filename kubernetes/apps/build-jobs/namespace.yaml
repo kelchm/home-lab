@@ -11,12 +11,13 @@ metadata:
     # with Atlas in compute, while keeping compute at baseline PSA and legacy
     # build/spark-builder-0 outside Kueue.
     #
-    # Phase-1 Deny promotion gate: compute-pod-guardrails currently runs in
-    # [Warn, Audit] soak mode. Before promoting compute-pod-guardrails from
-    # [Warn, Audit] to Deny, extend its isSparkBuilder / hostPath allowlist to
-    # cover build-jobs BuildKit/Nix pods (or drop privileged Nix and hostPath
-    # mounts from those templates), otherwise those jobs will be rejected at
-    # pod admission.
+    # compute-pod-guardrails currently runs in [Warn, Audit] soak mode. Its
+    # narrow build-jobs allowlist landed in #2203, permitting only the
+    # separated spark-nix `nix` container's privileged: true and the two
+    # persisted /var/mnt/spark-data/{buildkit,nix} hostPath mounts while
+    # keeping arbitrary privileged containers and hostPaths rejected. Keep
+    # build-jobs restricted to trusted submitters before promoting
+    # compute-pod-guardrails from [Warn, Audit] to Deny.
     compute.home.kelch.io/managed: "true"
     kueue.x-k8s.io/managed: "true"
     pod-security.kubernetes.io/enforce: privileged
