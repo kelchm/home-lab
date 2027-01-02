@@ -1,0 +1,98 @@
+---
+name: Spark Memguard Image
+
+on:
+  pull_request:
+    paths: &paths
+      - tools/spark-memguard/**
+      - '!tools/spark-memguard/README.md'
+      - .github/workflows/spark-memguard-image.yaml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spark-memguard-image-${{ github.event.number || github.ref }}
+  # Never cancel a publication from main.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  image:
+    name: Build and Try Spark Memguard
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # used only on main
+    env:
+      VERSION: 0.1.0
+      DIRECTORY: tools/spark-memguard
+      IMAGE: ghcr.io/kelchm/home-lab/spark-memguard
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up pinned Buildx and BuildKit
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # renovate: datasource=github-releases depName=docker/buildx
+          version: v0.39.1
+          driver-opts: image=moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
+      - name: Build amd64 candidate
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ env.DIRECTORY }}
+          platforms: linux/amd64
+          build-args: VERSION=${{ env.VERSION }}
+          load: true
+          push: false
+          provenance: false
+          tags: localhost/spark-memguard:candidate
+      - name: Smoke test candidate binary
+        run: |
+          out="$(docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true localhost/spark-memguard:candidate --version)"
+          echo "$out"
+          [[ "$out" == "spark-memguard ${VERSION}" ]]
+      - name: Login with short-lived repository token
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Refuse to replace a published version
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          if answer="$(docker manifest inspect "$IMAGE:$VERSION" 2>&1)"; then
+            echo "$IMAGE:$VERSION is already published; raise VERSION to publish a change." >&2
+            exit 1
+          elif [[ "$answer" != *"manifest unknown"* ]]; then
+            echo "Cannot tell whether $IMAGE:$VERSION exists: $answer" >&2
+            exit 1
+          fi
+      # The amd64 half comes from the build cache above; arm64 cross-compiles
+      # directly via Go without QEMU.
+      - name: Build for both platforms, and publish from main
+        id: both
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ env.DIRECTORY }}
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ env.VERSION }}
+          push: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      - name: Print the reference to pin
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          DIGEST: ${{ steps.both.outputs.digest }}
+        run: echo "$IMAGE:$VERSION@$DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
