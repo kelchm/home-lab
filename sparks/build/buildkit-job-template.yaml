@@ -1,0 +1,179 @@
+---
+# Shared BuildKit daemon configuration for queued Spark builds in compute.
+# Mirrors the 3-tier GC policy from kubernetes/apps/build/spark-builder/app/buildkitd.toml
+# (#2174) so Talos ThinLTO and Zig cache mounts survive multi-day gaps instead
+# of being pruned at 48 hours / 512 MB.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spark-buildkit-config
+  namespace: compute
+  labels:
+    app.kubernetes.io/name: spark-buildkit
+    app.kubernetes.io/part-of: spark-build
+data:
+  buildkitd.toml: |
+    [worker.oci]
+      gc = true
+      maxUsedSpace = "150GB"
+
+    # Replace BuildKit's default GC rules, whose first rule prunes stale cache
+    # mounts and source checkouts after 48 hours whenever total cache exceeds
+    # 512 MB, regardless of worker maxUsedSpace.
+    [[worker.oci.gcpolicy]]
+      keepDuration = "1440h"
+      maxUsedSpace = "150GB"
+
+    [[worker.oci.gcpolicy]]
+      maxUsedSpace = "150GB"
+
+    [[worker.oci.gcpolicy]]
+      all = true
+      maxUsedSpace = "150GB"
+---
+# Reusable Kueue-queued rootless BuildKit batch Job for DGX Spark 1.
+# - Books an honest 24Gi Burstable memory slice (NO limits.cpu -> never
+#   Guaranteed QoS -997) inside the 28Gi spark-residual Kueue pool so heavy
+#   builds strictly serialize with 28Gi Ritornel Atlas runs.
+# - Serializes concurrency=1 on /var/mnt/spark-data/buildkit via pod
+#   anti-affinity against both queued BuildKit Jobs/sessions and the legacy
+#   build/spark-builder StatefulSet during cutover.
+# - Image pin matches the Renovate-tracked pin in
+#   kubernetes/apps/build/spark-builder/app/statefulset.yaml.
+# - See docs/compute/builds.md for PSA/VAP cutover prerequisites before
+#   submitting directly to compute.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: spark-buildkit-job
+  namespace: compute
+  labels:
+    kueue.x-k8s.io/queue-name: spark
+    app.kubernetes.io/name: spark-buildkit
+    app.kubernetes.io/component: buildkit-batch
+    app.kubernetes.io/part-of: spark-build
+    compute.home.kelch.io/pool: spark
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 7200
+  ttlSecondsAfterFinished: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: spark-buildkit
+        app.kubernetes.io/component: buildkit-batch
+        app.kubernetes.io/part-of: spark-build
+        build.home.kelch.io/cache-lock: spark-1-buildkit
+        compute.home.kelch.io/pool: spark
+        # Optional: uncomment to opt in to fail-closed VLAN 25 direct Athena S3
+        # remote cache push/pull (https://s3-storage.home.kelch.io:9000, #2191).
+        # storage.home.kelch.io/s3-direct: "true"
+    spec:
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 60
+      priorityClassName: compute-interactive
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: k8s-prod-spark-1
+        kubernetes.io/arch: arm64
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            # Strictly serialize single-writer access to the BoltDB cache on spark-1.
+            - labelSelector:
+                matchLabels:
+                  build.home.kelch.io/cache-lock: spark-1-buildkit
+              namespaceSelector: {}
+              topologyKey: kubernetes.io/hostname
+            # Prevent BoltDB corruption while legacy build/spark-builder-0 is running.
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: spark-builder
+              namespaces:
+                - build
+              topologyKey: kubernetes.io/hostname
+      initContainers:
+        # Rootless BuildKit (UID 1000) cannot write to a hostPath directory owned by root.
+        - name: buildkit-cache-owner
+          image: docker.io/moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
+          command: ["chown", "1000:1000", "/cache"]
+          securityContext:
+            privileged: false
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+              ephemeral-storage: 256Mi
+            limits:
+              memory: 256Mi
+              ephemeral-storage: 1Gi
+          volumeMounts:
+            - name: buildkit-cache
+              mountPath: /cache
+      containers:
+        - name: buildkit
+          image: docker.io/moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
+          command: ["buildctl-daemonless.sh"]
+          env:
+            - name: XDG_RUNTIME_DIR
+              value: /run/user/1000
+            - name: BUILDKITD_FLAGS
+              value: --config=/etc/buildkit/buildkitd.toml --oci-worker-no-process-sandbox
+          args:
+            - build
+            - --frontend
+            - dockerfile.v0
+            - --local
+            - context=/workspace
+            - --local
+            - dockerfile=/workspace
+            # Example remote cache via Athena S3 (requires storage.home.kelch.io/s3-direct: "true"):
+            # - --import-cache
+            # - type=s3,region=us-east-1,bucket=buildkit-cache,endpoint_url=https://s3-storage.home.kelch.io:9000,use_path_style=true,name=example
+            # - --export-cache
+            # - type=s3,region=us-east-1,bucket=buildkit-cache,endpoint_url=https://s3-storage.home.kelch.io:9000,use_path_style=true,name=example,mode=max
+          securityContext:
+            privileged: false
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            # Rootless BuildKit creates user namespaces and mounts, which the
+            # default profiles block.
+            seccompProfile:
+              type: Unconfined
+            appArmorProfile:
+              type: Unconfined
+          resources:
+            requests:
+              cpu: "8"
+              memory: 24Gi
+              ephemeral-storage: 2Gi
+            limits:
+              memory: 24Gi
+              ephemeral-storage: 20Gi
+          volumeMounts:
+            - name: buildkit-cache
+              mountPath: /home/user/.local/share/buildkit
+            - name: buildkit-config
+              mountPath: /etc/buildkit
+              readOnly: true
+            - name: workspace
+              mountPath: /workspace
+      volumes:
+        - name: buildkit-cache
+          hostPath:
+            path: /var/mnt/spark-data/buildkit
+            type: DirectoryOrCreate
+        - name: buildkit-config
+          configMap:
+            name: spark-buildkit-config
+        - name: workspace
+          emptyDir:
+            sizeLimit: 16Gi
