@@ -168,12 +168,15 @@ func TestCLIShell_LifecycleAndCleanup(t *testing.T) {
 	spec.NameSuffixFn = func() string { return "abcd" }
 	defer func() { spec.NameSuffixFn = origSuffix }()
 
-	var deletedPod bool
+	var deletedArgs []string
 	var attached bool
 	fr := &fakeRunner{
 		runFn: func(_ context.Context, _ string, args []string) ([]byte, []byte, error) {
-			if len(args) >= 3 && args[0] == "delete" && args[1] == "pod" && args[2] == "rig-shell-alpine-abcd" {
-				deletedPod = true
+			if len(args) >= 2 && args[0] == "delete" && args[1] == "pod" {
+				deletedArgs = append([]string(nil), args...)
+			}
+			if len(args) >= 2 && args[0] == "get" && args[1] == "pod" {
+				return []byte(`{"metadata":{"name":"rig-shell-alpine-abcd"},"status":{"phase":"Succeeded","containerStatuses":[{"name":"main","state":{"terminated":{"exitCode":0}}}]}}`), nil, nil
 			}
 			return nil, nil, nil
 		},
@@ -184,7 +187,7 @@ func TestCLIShell_LifecycleAndCleanup(t *testing.T) {
 		},
 		interFn: func(_ context.Context, _ io.Reader, stdout, _ io.Writer, args []string) error {
 			attached = true
-			if strings.Join(args, " ") != "attach -it -n compute rig-shell-alpine-abcd -c main" {
+			if strings.Join(args, " ") != "attach -it -n compute -c main -- rig-shell-alpine-abcd" {
 				return fmt.Errorf("unexpected attach args: %v", args)
 			}
 			fmt.Fprintln(stdout, "interactive-ok")
@@ -200,8 +203,8 @@ func TestCLIShell_LifecycleAndCleanup(t *testing.T) {
 	if !attached {
 		t.Errorf("expected interactive attach to run")
 	}
-	if !deletedPod {
-		t.Errorf("expected ephemeral shell pod to be deleted cleanly on exit")
+	if got := strings.Join(deletedArgs, " "); got != "delete pod -n compute --ignore-not-found=true --cascade=background -- rig-shell-alpine-abcd" {
+		t.Errorf("unexpected shell cleanup delete args: %q", got)
 	}
 	if !strings.Contains(stdout.String(), "interactive-ok") {
 		t.Errorf("unexpected stdout: %s", stdout.String())
@@ -212,25 +215,35 @@ func TestCLIBuild_DryRunAndSubmit(t *testing.T) {
 	fr := &fakeRunner{}
 	app, stdout, stderr := newTestApp(fr)
 	code := app.Execute(context.Background(), []string{
-		"build", "--name", "build-test", "--tag", "ghcr.io/kelchm/demo:v1", "--dry-run=yaml",
+		"build", "--name", "build-test",
+		"--context", "https://github.com/kelchm/home-lab.git#main",
+		"--tag", "ghcr.io/kelchm/demo:v1",
+		"--registry-secret", "ghcr-push",
+		"--push",
+		"--dry-run=yaml",
 	})
 	if code != ExitOK {
 		t.Fatalf("exit=%d, stderr=%s", code, stderr.String())
 	}
 	out := stdout.String()
 	for _, want := range []string{
+		"namespace: build-jobs",
 		"priorityClassName: compute-interactive",
 		"kueue.x-k8s.io/queue-name: spark",
 		"memory: 24Gi",
 		"podAntiAffinity:",
-		"compute.home.kelch.io/build-cache: buildkit",
+		"build.home.kelch.io/cache: spark-buildkit",
+		"appArmorProfile:",
+		"seccompProfile:",
+		"path: /var/mnt/spark-data/buildkit",
+		"secretName: ghcr-push",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("rig build YAML missing %q:\n%s", want, out)
 		}
 	}
 
-	// Verify live submit + --json output.
+	// Verify live submit sends canonical JSON and returns build-jobs in --json output.
 	app2, stdout2, stderr2 := newTestApp(fr)
 	code = app2.Execute(context.Background(), []string{
 		"build", "--name", "build-live", "--context", "https://github.com/kelchm/home-lab.git#main", "--tag", "ghcr.io/kelchm/demo:v1", "--json",
@@ -238,11 +251,19 @@ func TestCLIBuild_DryRunAndSubmit(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("submit exit=%d, stderr=%s", code, stderr2.String())
 	}
+	calls := fr.snapshotCalls()
+	if len(calls) != 1 || calls[0].Args[0] != "create" {
+		t.Fatalf("expected 1 create call, got %+v", calls)
+	}
+	var submitted map[string]any
+	if err := json.Unmarshal([]byte(calls[0].Stdin), &submitted); err != nil {
+		t.Fatalf("expected canonical JSON sent to kubectl create -f -, got error %v:\n%s", err, calls[0].Stdin)
+	}
 	var payload map[string]any
 	if err := json.Unmarshal(stdout2.Bytes(), &payload); err != nil {
 		t.Fatalf("invalid build JSON: %v", err)
 	}
-	if payload["ok"] != true || payload["queue"] != "spark" || payload["cacheLock"] != "buildkit" {
+	if payload["ok"] != true || payload["namespace"] != "build-jobs" || payload["queue"] != "spark" || payload["cacheLock"] != "spark-buildkit" {
 		t.Errorf("unexpected build submit payload: %+v", payload)
 	}
 }
@@ -301,7 +322,7 @@ func TestCLILogs_ResolvesJobAndForwardsFlags(t *testing.T) {
 		t.Fatalf("exit=%d, stderr=%s", code, stderr.String())
 	}
 	got := strings.Join(logArgs, " ")
-	if got != "logs -n compute job/atlas-job -f --since=10m" {
+	if got != "logs -n compute -f --since=10m -- job/atlas-job" {
 		t.Errorf("unexpected kubectl logs args: %q", got)
 	}
 	if !strings.Contains(stdout.String(), "hello from atlas") {
@@ -324,12 +345,145 @@ func TestCLICancel_FallbackToPodAndJSON(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("exit=%d, stderr=%s", code, stderr.String())
 	}
+	calls := fr.snapshotCalls()
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 delete calls (job then pod), got %+v", calls)
+	}
+	if got := strings.Join(calls[0].Args, " "); got != "delete job -n compute --cascade=background -- cuda-shell" {
+		t.Errorf("job delete args = %q, want --cascade=background", got)
+	}
+	if got := strings.Join(calls[1].Args, " "); got != "delete pod -n compute --cascade=background -- cuda-shell" {
+		t.Errorf("pod delete args = %q, want --cascade=background", got)
+	}
 	var payload map[string]any
 	if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
 		t.Fatalf("invalid json: %v", err)
 	}
-	if payload["kind"] != "Pod" || payload["propagation"] != "Background" {
+	if payload["kind"] != "Pod" || payload["cascade"] != "background" {
 		t.Errorf("unexpected cancel payload: %+v", payload)
+	}
+}
+
+func TestCLICancelAndVerbs_RejectArgumentInjection(t *testing.T) {
+	cases := [][]string{
+		{"cancel", "--", "--all"},
+		{"cancel", "-n", "--all", "demo"},
+		{"logs", "--", "--all"},
+		{"logs", "job/--all"},
+		{"logs", "secret/foo"},
+		{"wait", "--", "--all"},
+		{"status", "-n", "--all"},
+	}
+	for _, args := range cases {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			fr := &fakeRunner{}
+			app, _, stderr := newTestApp(fr)
+			code := app.Execute(context.Background(), args)
+			if code != ExitUsageError {
+				t.Fatalf("args=%v: exit=%d, want %d; stderr=%s", args, code, ExitUsageError, stderr.String())
+			}
+			if len(fr.snapshotCalls()) != 0 {
+				t.Fatalf("args=%v: expected 0 kubectl calls, got %+v", args, fr.snapshotCalls())
+			}
+		})
+	}
+}
+
+func TestCLIRun_ExplicitGPUZeroOverridesRigYAML(t *testing.T) {
+	dir := t.TempDir()
+	specPath := filepath.Join(dir, "rig.yaml")
+	if err := os.WriteFile(specPath, []byte(`
+name: gpu-override
+image: ghcr.io/kelchm/cuda-dev:12.8
+resources: { cpu: 4, mem: 16Gi, gpu: 1 }
+vlan25: true
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fr := &fakeRunner{}
+	app, stdout, stderr := newTestApp(fr)
+	code := app.Execute(context.Background(), []string{
+		"run", "-f", specPath, "--gpu=0", "--vlan25=false", "--dry-run=json",
+	})
+	if code != ExitOK {
+		t.Fatalf("exit=%d, stderr=%s", code, stderr.String())
+	}
+	out := stdout.String()
+	if strings.Contains(out, "nvidia.com/gpu") {
+		t.Errorf("expected --gpu=0 to override rig.yaml gpu:1, got:\n%s", out)
+	}
+	if strings.Contains(out, "storage.home.kelch.io/s3-direct") {
+		t.Errorf("expected --vlan25=false to override rig.yaml vlan25:true, got:\n%s", out)
+	}
+	if !strings.Contains(out, `"kueue.x-k8s.io/queue-name": "core"`) {
+		t.Errorf("expected core queue after --gpu=0 override, got:\n%s", out)
+	}
+}
+
+func TestCLIShell_PropagatesRemoteExitCodeAnd45sCleanup(t *testing.T) {
+	origSuffix := spec.NameSuffixFn
+	spec.NameSuffixFn = func() string { return "ef01" }
+	defer func() { spec.NameSuffixFn = origSuffix }()
+
+	var cleanupDeadline time.Duration
+	fr := &fakeRunner{
+		runFn: func(ctx context.Context, _ string, args []string) ([]byte, []byte, error) {
+			if len(args) >= 2 && args[0] == "get" && args[1] == "pod" {
+				return []byte(`{"metadata":{"name":"rig-shell-alpine-ef01"},"status":{"phase":"Failed","containerStatuses":[{"name":"main","state":{"terminated":{"exitCode":42,"reason":"Error"}}}]}}`), nil, nil
+			}
+			if len(args) >= 2 && args[0] == "delete" && args[1] == "pod" {
+				if dl, ok := ctx.Deadline(); ok {
+					cleanupDeadline = time.Until(dl)
+				}
+			}
+			return nil, nil, nil
+		},
+		streamFn: func(_ context.Context, stdout, _ io.Writer, _ []string) error {
+			fmt.Fprintln(stdout, `{"metadata":{"name":"rig-shell-alpine-ef01","namespace":"compute"},"status":{"phase":"Running"}}`)
+			return nil
+		},
+		interFn: func(_ context.Context, _ io.Reader, _, _ io.Writer, _ []string) error {
+			// kubectl attach returns 0 even when remote process exits 42.
+			return nil
+		},
+	}
+
+	app, _, stderr := newTestApp(fr)
+	code := app.Execute(context.Background(), []string{"shell", "--image", "alpine:3.21"})
+	if code != 42 {
+		t.Fatalf("exit=%d, want 42; stderr=%s", code, stderr.String())
+	}
+	if cleanupDeadline < 40*time.Second || cleanupDeadline > 46*time.Second {
+		t.Errorf("expected ~45s cleanup timeout, got %s", cleanupDeadline)
+	}
+}
+
+func TestCLIRunAndBuild_PrevalidateWaitTimeoutBeforeSubmit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "run invalid wait-timeout",
+			args: []string{"run", "--image", "alpine:3.21", "--wait", "--wait-timeout", "not-a-duration"},
+		},
+		{
+			name: "build invalid wait-timeout",
+			args: []string{"build", "--context", "https://github.com/kelchm/home-lab.git#main", "--wait", "--wait-timeout", "-5m"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fr := &fakeRunner{}
+			app, _, stderr := newTestApp(fr)
+			code := app.Execute(context.Background(), tc.args)
+			if code != ExitUsageError {
+				t.Fatalf("exit=%d, want %d; stderr=%s", code, ExitUsageError, stderr.String())
+			}
+			if len(fr.snapshotCalls()) != 0 {
+				t.Fatalf("expected 0 kubectl calls before submit, got %+v", fr.snapshotCalls())
+			}
+		})
 	}
 }
 

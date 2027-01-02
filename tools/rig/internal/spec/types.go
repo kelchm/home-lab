@@ -8,32 +8,35 @@ import (
 	"strings"
 )
 
-// Cluster and guardrail constants aligned with home-lab Phase 1 manifests.
+// Cluster and guardrail constants aligned with home-lab Phase 1/2 manifests.
 const (
-	DefaultNamespace        = "compute"
-	DefaultRunCPU           = "2"
-	DefaultRunMemory        = "8Gi"
-	DefaultRunFor           = "4h"
-	DefaultRunTTL           = "24h"
-	DefaultShellCPU         = "2"
-	DefaultShellMemory      = "8Gi"
-	DefaultShellFor         = "2h"
-	DefaultBuildCPU         = "4"
-	DefaultBuildMemory      = "24Gi"
-	DefaultBuildFor         = "2h"
-	DefaultBuildTTL         = "24h"
-	DefaultBuildScratch     = "150Gi"
-	DefaultBuildImage       = "docker.io/moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585"
-	DefaultBuildCacheLock   = "buildkit"
-	DefaultBuildCacheMount  = "/home/user/.local/share/buildkit"
-	DefaultScratchMount     = "/scratch"
-	ScratchStorageClassName = "spark-nvme-scratch"
+	DefaultNamespace          = "compute"
+	DefaultBuildNamespace     = "build-jobs"
+	DefaultRunCPU             = "2"
+	DefaultRunMemory          = "8Gi"
+	DefaultRunFor             = "4h"
+	DefaultRunTTL             = "24h"
+	DefaultShellCPU           = "2"
+	DefaultShellMemory        = "8Gi"
+	DefaultShellFor           = "2h"
+	DefaultBuildCPU           = "4"
+	DefaultBuildMemory        = "24Gi"
+	DefaultBuildFor           = "2h"
+	DefaultBuildTTL           = "24h"
+	DefaultBuildScratch       = "150Gi"
+	DefaultBuildImage         = "docker.io/moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585"
+	DefaultBuildCacheLock     = "spark-buildkit"
+	DefaultBuildCacheMount    = "/home/user/.local/share/buildkit"
+	DefaultBuildHostCachePath = "/var/mnt/spark-data/buildkit"
+	DefaultBuildDockerMount   = "/home/user/.docker"
+	DefaultScratchMount       = "/scratch"
+	ScratchStorageClassName   = "spark-nvme-scratch"
 
 	LabelManagedBy  = "app.kubernetes.io/managed-by"
 	LabelPool       = "compute.home.kelch.io/pool"
 	LabelKind       = "compute.home.kelch.io/kind"
 	LabelOwner      = "compute.home.kelch.io/owner"
-	LabelBuildCache = "compute.home.kelch.io/build-cache"
+	LabelBuildCache = "build.home.kelch.io/cache"
 	LabelKueueQueue = "kueue.x-k8s.io/queue-name"
 	LabelVLAN25     = "storage.home.kelch.io/s3-direct"
 	AnnotationWhy   = "compute.home.kelch.io/why"
@@ -42,7 +45,7 @@ const (
 	PriorityDefault     = "workload-default"
 	PriorityBatch       = "compute-batch"
 
-	QueueDefault        = "default"
+	QueueCore           = "core"
 	QueueSpark          = "spark"
 	QueueSparkExclusive = "spark-exclusive"
 
@@ -52,9 +55,14 @@ const (
 
 	RuntimeNvidia = "nvidia"
 	RuntimeKata   = "kata"
+
+	// Per-Spark nominalQuota bounds of the spark-residual ClusterQueue (#2195).
+	SparkResidualMaxMemoryBytes int64 = 28 * GiB
+	SparkResidualMaxCPUMillis   int64 = 16 * 1000
+	SparkResidualMaxGPU         int   = 1
 )
 
-// FlexString accepts either a JSON/YAML string or number as a string.
+// FlexString accepts a JSON/YAML string, number, or boolean as a string.
 type FlexString string
 
 func (f *FlexString) UnmarshalJSON(data []byte) error {
@@ -73,7 +81,34 @@ func (f *FlexString) UnmarshalJSON(data []byte) error {
 		*f = FlexString(n.String())
 		return nil
 	}
-	return fmt.Errorf("expected string or number, got %s", trimmed)
+	var b bool
+	if err := json.Unmarshal(data, &b); err == nil {
+		*f = FlexString(strconv.FormatBool(b))
+		return nil
+	}
+	return fmt.Errorf("expected string, number, or boolean, got %s", trimmed)
+}
+
+// FlexStringSlice accepts a list of strings, numbers, or booleans (for example
+// `command: [sleep, 300]`) and normalizes each element to a string.
+type FlexStringSlice []string
+
+func (fs *FlexStringSlice) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "null" {
+		*fs = nil
+		return nil
+	}
+	var raw []FlexString
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	out := make([]string, len(raw))
+	for i, v := range raw {
+		out[i] = string(v)
+	}
+	*fs = out
+	return nil
 }
 
 // FlexEnv accepts env as either a mapping {KEY: VAL} or a list ["KEY=VAL"].
@@ -97,12 +132,13 @@ func (e *FlexEnv) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	if strings.HasPrefix(trimmed, "[") {
-		var list []string
+		var list []FlexString
 		if err := json.Unmarshal(data, &list); err != nil {
 			return fmt.Errorf("env list: %w", err)
 		}
 		out := make(map[string]string, len(list))
-		for _, kv := range list {
+		for _, item := range list {
+			kv := string(item)
 			k, v, ok := strings.Cut(kv, "=")
 			if !ok || strings.TrimSpace(k) == "" {
 				return fmt.Errorf("invalid env entry %q (expected KEY=VAL)", kv)
@@ -152,8 +188,8 @@ type RunFile struct {
 	Owner        string           `json:"owner,omitempty"`
 	Why          string           `json:"why,omitempty"`
 	Env          FlexEnv          `json:"env,omitempty"`
-	Command      []string         `json:"command,omitempty"`
-	Args         []string         `json:"args,omitempty"`
+	Command      FlexStringSlice  `json:"command,omitempty"`
+	Args         FlexStringSlice  `json:"args,omitempty"`
 }
 
 // RunSpec captures validated user intent for `rig run`.
@@ -206,31 +242,32 @@ type ShellSpec struct {
 
 // BuildSpec captures validated user intent for `rig build`.
 type BuildSpec struct {
-	Name       string
-	Namespace  string
-	Image      string
-	CPU        string
-	Mem        string
-	MemLimit   string
-	For        string
-	TTL        string
-	Pool       string
-	Queue      string
-	Priority   string
-	CacheLock  string
-	CachePVC   string
-	Scratch    string
-	Context    string
-	Dockerfile string
-	Tag        string
-	Platform   string
-	Push       bool
-	BuildArgs  map[string]string
-	VLAN25     bool
-	Owner      string
-	Why        string
-	Env        map[string]string
-	Command    []string
+	Name           string
+	Namespace      string
+	Image          string
+	CPU            string
+	Mem            string
+	MemLimit       string
+	For            string
+	TTL            string
+	Pool           string
+	Queue          string
+	Priority       string
+	CacheLock      string
+	CachePVC       string
+	Scratch        string
+	Context        string
+	Dockerfile     string
+	Tag            string
+	Platform       string
+	Push           bool
+	RegistrySecret string
+	BuildArgs      map[string]string
+	VLAN25         bool
+	Owner          string
+	Why            string
+	Env            map[string]string
+	Command        []string
 }
 
 // Kubernetes manifest types (batch/v1 Job and core/v1 Pod), intentionally tiny
@@ -275,17 +312,22 @@ type Pod struct {
 }
 
 type PodSpec struct {
-	ActiveDeadlineSeconds        *int64            `json:"activeDeadlineSeconds,omitempty"`
-	RestartPolicy                string            `json:"restartPolicy"`
-	PriorityClassName            string            `json:"priorityClassName,omitempty"`
-	RuntimeClassName             string            `json:"runtimeClassName,omitempty"`
-	AutomountServiceAccountToken *bool             `json:"automountServiceAccountToken,omitempty"`
-	EnableServiceLinks           *bool             `json:"enableServiceLinks,omitempty"`
-	NodeSelector                 map[string]string `json:"nodeSelector,omitempty"`
-	Tolerations                  []Toleration      `json:"tolerations,omitempty"`
-	Affinity                     *Affinity         `json:"affinity,omitempty"`
-	Containers                   []Container       `json:"containers"`
-	Volumes                      []Volume          `json:"volumes,omitempty"`
+	ActiveDeadlineSeconds        *int64              `json:"activeDeadlineSeconds,omitempty"`
+	RestartPolicy                string              `json:"restartPolicy"`
+	PriorityClassName            string              `json:"priorityClassName,omitempty"`
+	RuntimeClassName             string              `json:"runtimeClassName,omitempty"`
+	AutomountServiceAccountToken *bool               `json:"automountServiceAccountToken,omitempty"`
+	EnableServiceLinks           *bool               `json:"enableServiceLinks,omitempty"`
+	SecurityContext              *PodSecurityContext `json:"securityContext,omitempty"`
+	NodeSelector                 map[string]string   `json:"nodeSelector,omitempty"`
+	Tolerations                  []Toleration        `json:"tolerations,omitempty"`
+	Affinity                     *Affinity           `json:"affinity,omitempty"`
+	Containers                   []Container         `json:"containers"`
+	Volumes                      []Volume            `json:"volumes,omitempty"`
+}
+
+type PodSecurityContext struct {
+	FSGroup *int64 `json:"fsGroup,omitempty"`
 }
 
 type Toleration struct {
@@ -304,8 +346,9 @@ type PodAntiAffinity struct {
 }
 
 type PodAffinityTerm struct {
-	LabelSelector *LabelSelector `json:"labelSelector,omitempty"`
-	TopologyKey   string         `json:"topologyKey"`
+	LabelSelector     *LabelSelector `json:"labelSelector,omitempty"`
+	NamespaceSelector *LabelSelector `json:"namespaceSelector,omitempty"`
+	TopologyKey       string         `json:"topologyKey"`
 }
 
 type LabelSelector struct {
@@ -339,17 +382,23 @@ type ResourceRequirements struct {
 type VolumeMount struct {
 	Name      string `json:"name"`
 	MountPath string `json:"mountPath"`
+	ReadOnly  bool   `json:"readOnly,omitempty"`
 }
 
 type SecurityContext struct {
-	RunAsNonRoot   *bool           `json:"runAsNonRoot,omitempty"`
-	RunAsUser      *int64          `json:"runAsUser,omitempty"`
-	RunAsGroup     *int64          `json:"runAsGroup,omitempty"`
-	Privileged     *bool           `json:"privileged,omitempty"`
-	SeccompProfile *SeccompProfile `json:"seccompProfile,omitempty"`
+	RunAsNonRoot    *bool            `json:"runAsNonRoot,omitempty"`
+	RunAsUser       *int64           `json:"runAsUser,omitempty"`
+	RunAsGroup      *int64           `json:"runAsGroup,omitempty"`
+	Privileged      *bool            `json:"privileged,omitempty"`
+	SeccompProfile  *SeccompProfile  `json:"seccompProfile,omitempty"`
+	AppArmorProfile *AppArmorProfile `json:"appArmorProfile,omitempty"`
 }
 
 type SeccompProfile struct {
+	Type string `json:"type"`
+}
+
+type AppArmorProfile struct {
 	Type string `json:"type"`
 }
 
@@ -357,7 +406,24 @@ type Volume struct {
 	Name                  string                 `json:"name"`
 	Ephemeral             *EphemeralVolumeSource `json:"ephemeral,omitempty"`
 	PersistentVolumeClaim *PVCVolumeSource       `json:"persistentVolumeClaim,omitempty"`
+	HostPath              *HostPathVolumeSource  `json:"hostPath,omitempty"`
+	Secret                *SecretVolumeSource    `json:"secret,omitempty"`
 	EmptyDir              *EmptyDirVolumeSource  `json:"emptyDir,omitempty"`
+}
+
+type HostPathVolumeSource struct {
+	Path string `json:"path"`
+	Type string `json:"type,omitempty"`
+}
+
+type SecretVolumeSource struct {
+	SecretName string      `json:"secretName"`
+	Items      []KeyToPath `json:"items,omitempty"`
+}
+
+type KeyToPath struct {
+	Key  string `json:"key"`
+	Path string `json:"path"`
 }
 
 type EphemeralVolumeSource struct {

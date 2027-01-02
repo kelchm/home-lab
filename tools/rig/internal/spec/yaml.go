@@ -3,7 +3,9 @@ package spec
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"sort"
 	"strconv"
@@ -300,7 +302,8 @@ func needsYAMLQuoting(s string) bool {
 	}
 	lower := strings.ToLower(s)
 	switch lower {
-	case "true", "false", "yes", "no", "on", "off", "y", "n", "null", "~":
+	case "true", "false", "yes", "no", "on", "off", "y", "n", "null", "~",
+		".inf", "+.inf", "-.inf", ".nan", "inf", "+inf", "-inf", "nan", "...":
 		return true
 	}
 	if _, err := strconv.ParseInt(s, 0, 64); err == nil {
@@ -309,14 +312,16 @@ func needsYAMLQuoting(s string) bool {
 	if _, err := strconv.ParseFloat(s, 64); err == nil {
 		return true
 	}
-	if s[0] == ' ' || s[len(s)-1] == ' ' || s[0] == '-' || s[0] == '?' || s[0] == ':' ||
+	if s[0] == ' ' || s[len(s)-1] == ' ' || s[0] == '-' || s[0] == '+' || s[0] == '?' || s[0] == ':' ||
 		s[0] == ',' || s[0] == '[' || s[0] == ']' || s[0] == '{' || s[0] == '}' ||
 		s[0] == '#' || s[0] == '&' || s[0] == '*' || s[0] == '!' || s[0] == '|' ||
 		s[0] == '>' || s[0] == '\'' || s[0] == '"' || s[0] == '%' || s[0] == '@' || s[0] == '`' {
 		return true
 	}
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f || r == '#' || r == '\n' || r == '\r' || r == '\t' || r == '"' || r == '\'' {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+			r == 0x0085 || r == 0x2028 || r == 0x2029 ||
+			r == '#' || r == '\n' || r == '\r' || r == '\t' || r == '"' || r == '\'' {
 			return true
 		}
 	}
@@ -326,7 +331,9 @@ func needsYAMLQuoting(s string) bool {
 	return false
 }
 
-// ParseRigFile parses a declarative rig.yaml (or JSON) specification into a RunFile.
+// ParseRigFile parses a strict declarative rig.yaml (or JSON) specification
+// into a RunFile. Multi-document files, duplicate keys, unknown fields, and
+// malformed indentation are rejected.
 func ParseRigFile(data []byte) (RunFile, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
@@ -334,8 +341,11 @@ func ParseRigFile(data []byte) (RunFile, error) {
 	}
 	// JSON is valid YAML 1.2.
 	if trimmed[0] == '{' {
-		var rf RunFile
-		if err := json.Unmarshal(trimmed, &rf); err != nil {
+		if err := checkDuplicateJSONKeys(trimmed); err != nil {
+			return RunFile{}, fmt.Errorf("parse rig JSON spec: %w", err)
+		}
+		rf, err := decodeStrictRunFileJSON(trimmed)
+		if err != nil {
 			return RunFile{}, fmt.Errorf("parse rig JSON spec: %w", err)
 		}
 		return rf, nil
@@ -353,11 +363,75 @@ func ParseRigFile(data []byte) (RunFile, error) {
 	if err != nil {
 		return RunFile{}, fmt.Errorf("normalize rig spec: %w", err)
 	}
-	var rf RunFile
-	if err := json.Unmarshal(rawJSON, &rf); err != nil {
+	rf, err := decodeStrictRunFileJSON(rawJSON)
+	if err != nil {
 		return RunFile{}, fmt.Errorf("decode rig spec: %w", err)
 	}
 	return rf, nil
+}
+
+func decodeStrictRunFileJSON(raw []byte) (RunFile, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var rf RunFile
+	if err := dec.Decode(&rf); err != nil {
+		return RunFile{}, err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != nil && !errors.Is(err, io.EOF) {
+		return RunFile{}, fmt.Errorf("unexpected trailing content after spec document: %w", err)
+	} else if err == nil {
+		return RunFile{}, fmt.Errorf("multi-document JSON is not supported in rig spec")
+	}
+	return rf, nil
+}
+
+func checkDuplicateJSONKeys(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	return checkJSONTokenDuplicates(dec)
+}
+
+func checkJSONTokenDuplicates(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := make(map[string]struct{})
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return fmt.Errorf("expected object key string")
+			}
+			if _, dup := seen[key]; dup {
+				return fmt.Errorf("duplicate key %q", key)
+			}
+			seen[key] = struct{}{}
+			if err := checkJSONTokenDuplicates(dec); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token() // consume '}'
+		return err
+	case '[':
+		for dec.More() {
+			if err := checkJSONTokenDuplicates(dec); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token() // consume ']'
+		return err
+	}
+	return nil
 }
 
 type yamlLine struct {
@@ -369,11 +443,34 @@ type yamlLine struct {
 func parseSimpleYAML(src string) (any, error) {
 	rawLines := strings.Split(src, "\n")
 	lines := make([]yamlLine, 0, len(rawLines))
+	seenDocStart := false
+	seenDocEnd := false
 	for i, raw := range rawLines {
 		raw = strings.TrimRight(raw, "\r")
 		stripped := stripYAMLComment(raw)
-		if strings.TrimSpace(stripped) == "" || strings.TrimSpace(stripped) == "---" || strings.TrimSpace(stripped) == "..." {
+		trimmed := strings.TrimSpace(stripped)
+		if trimmed == "" {
 			continue
+		}
+		if trimmed == "---" || strings.HasPrefix(trimmed, "--- ") {
+			if len(lines) > 0 || seenDocStart || seenDocEnd {
+				return nil, fmt.Errorf("line %d: multi-document YAML (---) is not supported", i+1)
+			}
+			seenDocStart = true
+			if trimmed != "---" {
+				return nil, fmt.Errorf("line %d: inline document content after --- is not supported", i+1)
+			}
+			continue
+		}
+		if trimmed == "..." || strings.HasPrefix(trimmed, "... ") {
+			if seenDocEnd {
+				return nil, fmt.Errorf("line %d: multiple YAML document end markers (...)", i+1)
+			}
+			seenDocEnd = true
+			continue
+		}
+		if seenDocEnd {
+			return nil, fmt.Errorf("line %d: unexpected content after YAML document end marker (...)", i+1)
 		}
 		indent := 0
 		for indent < len(stripped) && stripped[indent] == ' ' {
@@ -384,15 +481,21 @@ func parseSimpleYAML(src string) (any, error) {
 		}
 		lines = append(lines, yamlLine{
 			indent: indent,
-			text:   strings.TrimSpace(stripped),
+			text:   trimmed,
 			lineNo: i + 1,
 		})
 	}
 	if len(lines) == 0 {
-		return map[string]any{}, nil
+		return nil, fmt.Errorf("empty YAML document")
 	}
-	val, _, err := parseYAMLBlock(lines, 0, lines[0].indent)
-	return val, err
+	val, next, err := parseYAMLBlock(lines, 0, lines[0].indent)
+	if err != nil {
+		return nil, err
+	}
+	if next < len(lines) {
+		return nil, fmt.Errorf("line %d: unexpected indentation or unread content %q", lines[next].lineNo, lines[next].text)
+	}
+	return val, nil
 }
 
 func parseYAMLBlock(lines []yamlLine, idx int, baseIndent int) (any, int, error) {
@@ -461,9 +564,13 @@ func parseYAMLMap(lines []yamlLine, idx int, baseIndent int) (map[string]any, in
 		if err != nil {
 			return nil, idx, fmt.Errorf("line %d: invalid key %q: %w", ln.lineNo, k, err)
 		}
+		if _, dup := out[key]; dup {
+			return nil, idx, fmt.Errorf("line %d: duplicate key %q", ln.lineNo, key)
+		}
 		if rest == "" {
 			idx++
-			if idx < len(lines) && lines[idx].indent > baseIndent {
+			if idx < len(lines) && (lines[idx].indent > baseIndent ||
+				(lines[idx].indent == baseIndent && (strings.HasPrefix(lines[idx].text, "- ") || lines[idx].text == "-"))) {
 				child, next, err := parseYAMLBlock(lines, idx, lines[idx].indent)
 				if err != nil {
 					return nil, idx, err
@@ -490,14 +597,28 @@ func parseYAMLScalarOrFlow(raw string, lineNo int) (any, error) {
 	if s == "" {
 		return nil, nil
 	}
-	if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
+	if strings.HasPrefix(s, "{") {
+		if !strings.HasSuffix(s, "}") {
+			return nil, fmt.Errorf("line %d: unclosed flow mapping %q", lineNo, s)
+		}
 		return parseYAMLFlowMap(s[1:len(s)-1], lineNo)
 	}
-	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+	if strings.HasPrefix(s, "[") {
+		if !strings.HasSuffix(s, "]") {
+			return nil, fmt.Errorf("line %d: unclosed flow sequence %q", lineNo, s)
+		}
 		return parseYAMLFlowSeq(s[1:len(s)-1], lineNo)
 	}
-	if (strings.HasPrefix(s, "\"") && strings.HasSuffix(s, "\"")) ||
-		(strings.HasPrefix(s, "'") && strings.HasSuffix(s, "'")) {
+	if strings.HasPrefix(s, "\"") {
+		if len(s) < 2 || !strings.HasSuffix(s, "\"") {
+			return nil, fmt.Errorf("line %d: unclosed double-quoted string %q", lineNo, s)
+		}
+		return unquoteYAMLString(s)
+	}
+	if strings.HasPrefix(s, "'") {
+		if len(s) < 2 || !strings.HasSuffix(s, "'") {
+			return nil, fmt.Errorf("line %d: unclosed single-quoted string %q", lineNo, s)
+		}
 		return unquoteYAMLString(s)
 	}
 	switch s {
@@ -507,6 +628,10 @@ func parseYAMLScalarOrFlow(raw string, lineNo int) (any, error) {
 		return false, nil
 	case "null", "Null", "NULL", "~":
 		return nil, nil
+	}
+	// Preserve octal-looking / leading-zero strings like 007 or 0755 verbatim.
+	if len(s) > 1 && s[0] == '0' && s[1] >= '0' && s[1] <= '9' {
+		return s, nil
 	}
 	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return i, nil
@@ -529,6 +654,9 @@ func parseYAMLFlowMap(inner string, lineNo int) (map[string]any, error) {
 		key, err := unquoteYAMLString(k)
 		if err != nil {
 			return nil, fmt.Errorf("line %d: invalid flow map key %q: %w", lineNo, k, err)
+		}
+		if _, dup := out[key]; dup {
+			return nil, fmt.Errorf("line %d: duplicate key %q", lineNo, key)
 		}
 		val, err := parseYAMLScalarOrFlow(v, lineNo)
 		if err != nil {

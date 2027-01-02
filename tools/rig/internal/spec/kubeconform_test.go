@@ -83,11 +83,22 @@ func TestRenderedYAMLPassesKubeconformStrict(t *testing.T) {
 			}),
 		},
 		{
-			name: "build-spark-nvme",
+			name: "build-spark-hostpath-push",
 			obj: mustCompileBuild(t, BuildSpec{
-				Name:    "build-cuda",
+				Name:           "build-cuda",
+				Context:        "https://github.com/kelchm/home-lab.git#main",
+				Tag:            "ghcr.io/kelchm/cuda-dev:test",
+				Push:           true,
+				RegistrySecret: "ghcr-push",
+			}),
+		},
+		{
+			name: "build-spark-csi-scratch",
+			obj: mustCompileBuild(t, BuildSpec{
+				Name:    "build-csi",
 				Context: "https://github.com/kelchm/home-lab.git#main",
-				Tag:     "ghcr.io/kelchm/cuda-dev:test",
+				Scratch: "150Gi",
+				Tag:     "ghcr.io/kelchm/cuda-dev:csi",
 			}),
 		},
 		{

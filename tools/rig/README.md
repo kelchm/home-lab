@@ -6,31 +6,31 @@
 
 - **Zero private state:** All live state lives in the Kubernetes API (`Nodes`, `Jobs`, `Pods`, and optional Kueue `LocalQueue`/`ClusterQueue`/`Workload` objects).
 - **Zero-dependency Go stdlib:** Built cleanly with the Go standard library and a mockable `kubectl` adapter (`internal/runner`) so every verb is 100% unit-testable offline without touching the cluster.
-- **Guardrail-compliant by construction:** Enforces every `kubernetes/apps/compute/guardrails/app/` invariant locally before submission: Burstable QoS (`requests.memory >= 64Mi`, `limits.memory <= 112Gi`, never setting `limits.cpu`), explicit `activeDeadlineSeconds`, `ttlSecondsAfterFinished`, allowed PriorityClasses (`compute-interactive`, `workload-default`, `compute-batch`), Spark `nvidia.com/gpu` + `runtimeClassName: nvidia` pairing, Kata microVM isolation on x86 core nodes, Spark NVMe scratch Generic Ephemeral Volumes (`spark-nvme-scratch`), and zero privileged containers or `hostPath` mounts.
-- **Dual human and AI-agent ergonomics:** Supports `--dry-run=yaml` (and `--dry-run=json`) to inspect exact rendered Kubernetes manifests, deterministic `--json` output, and event-driven watch waits (`rig wait` / `rig run --wait`) with no sleep polling.
+- **Guardrail-compliant by construction:** Enforces every `kubernetes/apps/compute/guardrails/app/` invariant locally before submission: Burstable QoS (`requests.memory >= 64Mi`, `limits.memory <= 112Gi`, never setting `limits.cpu`), explicit `activeDeadlineSeconds`, `ttlSecondsAfterFinished`, allowed PriorityClasses (`compute-interactive`, `workload-default`, `compute-batch`), Kueue queue alignment (`core` default on non-Spark pools, `spark` residual bounds `<= 28Gi` / `<= 16` CPU / `<= 1` GPU with explicit `--queue spark-exclusive` opt-in for larger Spark runs), Spark `nvidia.com/gpu` + `runtimeClassName: nvidia` pairing, Kata microVM isolation on x86 core nodes, Spark NVMe scratch Generic Ephemeral Volumes (`spark-nvme-scratch`), and zero privileged containers or `hostPath` mounts in `compute` (`rig build` defaults to the privileged Kueue-managed `build-jobs` namespace).
+- **Dual human and AI-agent ergonomics:** Sends canonical JSON to `kubectl create -f -` on live submission, supports `--dry-run=yaml` (and `--dry-run=json`) to inspect exact rendered Kubernetes manifests, produces deterministic `--json` output, and uses reconnecting event-driven watch waits (`rig wait` / `rig run --wait`) with no sleep polling.
 
 ## Commands
 
 | Command | Purpose |
 |---|---|
 | `rig run [flags] [-- CMD...]` | Compile and submit any arbitrary OCI workload as a `batch/v1` `Job` in `compute` (or `-n <ns>`). Also accepts `-f rig.yaml` for concise 10-line declarative specs. |
-| `rig shell [flags] [-- CMD...]` | Start an ephemeral, interactive, TTL-bounded `v1` `Pod` (`restartPolicy: Never`, default `--for 2h`), attach via `kubectl attach -it`, and delete the Pod cleanly on exit. |
-| `rig build [flags] [-- CMD...]` | Compile and submit a Kueue-queued rootless BuildKit `batch/v1` `Job` (`24Gi` Burstable, `compute-interactive`, `queue: spark`, cache-lock `podAntiAffinity`, `spark-nvme-scratch` cache volume). |
-| `rig status [-n compute] [--json]` | Display Fleet nodes, `inference` Pods (GLM/Glimmer), Kueue queues (tolerating missing CRDs cleanly), and active/queued compute workloads with exact wait reasons. |
+| `rig shell [flags] [-- CMD...]` | Start an ephemeral, interactive, TTL-bounded `v1` `Pod` (`restartPolicy: Never`, default `--for 2h`), attach via `kubectl attach -it`, propagate the remote container exit code, and delete the Pod cleanly on exit. |
+| `rig build [flags] [-- CMD...]` | Compile and submit a Kueue-queued rootless BuildKit `batch/v1` `Job` in `build-jobs` (`24Gi` Burstable, `compute-interactive`, `queue: spark`, `Unconfined` seccomp/AppArmor, `build.home.kelch.io/cache: spark-buildkit` pod anti-affinity, Spark `/var/mnt/spark-data/buildkit` hostPath cache or CSI cache with `fsGroup: 1000`, remote Git `--context`, and optional `--registry-secret`). |
+| `rig status [-n compute] [--json]` | Display Fleet nodes, `inference` Pods (GLM/Glimmer, counting only Ready Running pods), Kueue queues (tolerating missing CRDs cleanly), and active/queued compute workloads with exact wait reasons including init containers. |
 | `rig logs <job\|pod> [-f] [--since 10m]` | Stream logs from a compute Job or Pod. |
-| `rig cancel <job\|pod> [--json]` | Delete a compute Job or Pod cleanly with `--propagation=Background`. |
-| `rig wait <job> [--timeout 30m] [--json]` | Event-driven streaming watch returning the Job's terminal status, container exit code (`124` on deadline/timeout), and structured JSON summary. |
+| `rig cancel <job\|pod> [--json]` | Delete a compute Job or Pod cleanly with `--cascade=background`. |
+| `rig wait <job> [--timeout 30m] [--json]` | Event-driven streaming watch (with automatic reconnect on watch EOF / `410 Gone`) returning the Job's terminal status, container or init container exit code (`124` on deadline/timeout), and structured JSON summary. |
 
 ## Examples
 
-Run a Ritornel Atlas batch job on a DGX Spark with 12 vCPU, 28 GiB RAM, 200 GiB NVMe scratch, VLAN 25 direct S3 access, and a 6-hour deadline:
+Run a Ritornel Atlas job on a DGX Spark with 12 vCPU, 28 GiB RAM, 200 GiB NVMe scratch, VLAN 25 direct S3 access, interactive priority, and a 6-hour deadline:
 
 ```sh
 rig run \
   --name atlas-rebuild \
   --image ghcr.io/kelchm/ritornel/atlas:v1 \
   --cpu 12 --mem 28Gi --scratch 200Gi --for 6h \
-  --vlan25 --pool spark \
+  --priority interactive --vlan25 --pool spark \
   -- atlas-worker --shard all
 ```
 
@@ -43,6 +43,7 @@ name: atlas-rebuild
 image: ghcr.io/kelchm/ritornel/atlas:v1
 resources: { cpu: 12, mem: 28Gi, scratch: 200Gi }
 timeout: 6h
+priority: interactive
 network: storage-vlan25
 pool: spark
 command: [atlas-worker, --shard, all]
@@ -58,17 +59,17 @@ Start an ephemeral interactive CUDA shell on a Spark (24 GiB RAM, 2-hour deadlin
 rig shell --gpu 1 --mem 24Gi --for 2h --image ghcr.io/kelchm/cuda-dev:12.8
 ```
 
-Run a lightweight x86 batch job or Kata microVM sandbox on the core pool:
+Run a lightweight x86 batch job or Kata microVM sandbox on the core pool (`queue: core`):
 
 ```sh
 rig run --name nightly-index --image alpine:3.21 --priority batch --pool core -- sh -c "echo ok"
 rig run --name untrusted-eval --image python:3.13-slim --kata -- python3 -c "print(42)"
 ```
 
-Queue a rootless BuildKit build on Spark with cache-lock anti-affinity:
+Queue a rootless BuildKit build in `build-jobs` on Spark from a remote Git URL (for local `docker buildx` contexts, use `scripts/build/spark-buildkit-session.sh`):
 
 ```sh
-rig build --name build-demo --context https://github.com/kelchm/home-lab.git#main --tag ghcr.io/kelchm/demo:v1 --dry-run=yaml
+rig build --name build-demo --context https://github.com/kelchm/home-lab.git#main --tag ghcr.io/kelchm/demo:v1 --registry-secret ghcr-push --push --dry-run=yaml
 ```
 
 Inspect cluster status or wait on a running Job for scripts and AI agents:
@@ -86,5 +87,5 @@ cd tools/rig
 go vet ./...
 go test -count=1 -v -race ./...
 go build -o /tmp/rig ./cmd/rig
-/tmp/rig run --name atlas-rebuild --image ghcr.io/kelchm/ritornel/atlas:v1 --cpu 12 --mem 28Gi --scratch 200Gi --for 6h --vlan25 --pool spark --dry-run=yaml | kubeconform -strict -kubernetes-version 1.36.0 -summary
+/tmp/rig run --name atlas-rebuild --image ghcr.io/kelchm/ritornel/atlas:v1 --cpu 12 --mem 28Gi --scratch 200Gi --for 6h --priority interactive --vlan25 --pool spark --dry-run=yaml | kubeconform -strict -kubernetes-version 1.36.0 -summary
 ```

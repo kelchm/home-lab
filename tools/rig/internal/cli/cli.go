@@ -25,14 +25,17 @@ const (
 	ExitTimeout    = 124
 )
 
+const defaultShellCleanupTimeout = 45 * time.Second
+
 // App holds injectable dependencies for offline testing.
 type App struct {
-	Version   string
-	Stdin     io.Reader
-	Stdout    io.Writer
-	Stderr    io.Writer
-	Now       func() time.Time
-	NewRunner func(kubeconfig, kubeContext string) runner.Runner
+	Version             string
+	Stdin               io.Reader
+	Stdout              io.Writer
+	Stderr              io.Writer
+	Now                 func() time.Time
+	ShellCleanupTimeout time.Duration
+	NewRunner           func(kubeconfig, kubeContext string) runner.Runner
 }
 
 // DefaultApp constructs an App wired to standard OS streams and kubectl.
@@ -130,10 +133,10 @@ Usage:
 Commands:
   run      Submit an arbitrary OCI workload as a guardrail-compliant batch/v1 Job
   shell    Start an ephemeral TTL-bounded interactive Pod and delete it on exit
-  build    Run a Kueue-queued rootless BuildKit batch/v1 Job on Spark NVMe cache
+  build    Run a Kueue-queued rootless BuildKit batch/v1 Job in build-jobs
   status   Show fleet, inference (GLM/Glimmer), Kueue queues, and compute workloads
   logs     Stream logs from a compute Job or Pod
-  cancel   Delete a compute Job or Pod cleanly (--propagation=Background)
+  cancel   Delete a compute Job or Pod cleanly (--cascade=background)
   wait     Event-driven watch for Job completion with exit code and JSON summary
   version  Print rig version
 `)
@@ -208,7 +211,7 @@ func (a *App) cmdRun(ctx context.Context, args []string, clientFactory func(stri
 	fs.StringVar(&forDur, "for", "", "Maximum active deadline duration (default 4h)")
 	fs.StringVar(&ttlDur, "ttl", "", "TTL after job completion (default 24h)")
 	fs.StringVar(&pool, "pool", "", "Target pool: auto, core, or spark")
-	fs.StringVar(&queue, "queue", "", "Kueue LocalQueue name (default spark for Spark/GPU/scratch else default)")
+	fs.StringVar(&queue, "queue", "", "Kueue LocalQueue name (default spark for Spark/GPU/scratch else core)")
 	fs.StringVar(&priority, "priority", "", "Priority tier: interactive, default, or batch")
 	fs.BoolVar(&vlan25, "vlan25", false, "Enable VLAN 25 direct S3 storage label (storage.home.kelch.io/s3-direct=true)")
 	fs.BoolVar(&kata, "kata", false, "Run inside a Kata microVM (runtimeClassName: kata)")
@@ -227,6 +230,21 @@ func (a *App) cmdRun(ctx context.Context, args []string, clientFactory func(stri
 			return ExitOK
 		}
 		return ExitUsageError
+	}
+
+	explicit := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		explicit[f.Name] = true
+	})
+
+	var waitTimeoutDur time.Duration
+	if waitTimeout != "" {
+		d, err := spec.ParseDuration(waitTimeout)
+		if err != nil {
+			fmt.Fprintf(a.Stderr, "rig run: invalid --wait-timeout: %v\n", err)
+			return ExitUsageError
+		}
+		waitTimeoutDur = d
 	}
 
 	rs := spec.RunSpec{
@@ -263,7 +281,7 @@ func (a *App) cmdRun(ctx context.Context, args []string, clientFactory func(stri
 			fmt.Fprintf(a.Stderr, "rig run: %v\n", err)
 			return ExitUsageError
 		}
-		spec.MergeRunFile(rf, &rs)
+		spec.MergeRunFile(rf, &rs, explicit)
 	}
 
 	job, err := spec.CompileRunJob(rs)
@@ -276,29 +294,20 @@ func (a *App) cmdRun(ctx context.Context, args []string, clientFactory func(stri
 		return a.renderDryRun(job, dryRun)
 	}
 
-	yamlBytes, err := spec.MarshalYAML(job)
+	payload, err := json.Marshal(job)
 	if err != nil {
 		fmt.Fprintf(a.Stderr, "rig run: marshal manifest: %v\n", err)
 		return ExitError
 	}
 
 	client := clientFactory(kubeconfig, kubeContext)
-	if err := client.Create(ctx, yamlBytes); err != nil {
+	if err := client.Create(ctx, payload); err != nil {
 		fmt.Fprintf(a.Stderr, "rig run: submit job: %v\n", err)
 		return ExitError
 	}
 
 	if waitFlag {
-		var timeout time.Duration
-		if waitTimeout != "" {
-			d, err := spec.ParseDuration(waitTimeout)
-			if err != nil {
-				fmt.Fprintf(a.Stderr, "rig run: invalid --wait-timeout: %v\n", err)
-				return ExitUsageError
-			}
-			timeout = d
-		}
-		return a.finishWait(ctx, client, job.Metadata.Namespace, job.Metadata.Name, timeout, jsonOut)
+		return a.finishWait(ctx, client, job.Metadata.Namespace, job.Metadata.Name, waitTimeoutDur, jsonOut)
 	}
 
 	if jsonOut {
@@ -412,31 +421,36 @@ func (a *App) cmdShell(ctx context.Context, args []string, clientFactory func(st
 		return ExitUsageError
 	}
 
-	if dryRun != "" {
-		return a.renderDryRun(pod, dryRun)
-	}
-
 	timeout, err := spec.ParseDuration(startTimeout)
 	if err != nil {
 		fmt.Fprintf(a.Stderr, "rig shell: invalid --start-timeout: %v\n", err)
 		return ExitUsageError
 	}
 
-	yamlBytes, err := spec.MarshalYAML(pod)
+	if dryRun != "" {
+		return a.renderDryRun(pod, dryRun)
+	}
+
+	payload, err := json.Marshal(pod)
 	if err != nil {
 		fmt.Fprintf(a.Stderr, "rig shell: marshal manifest: %v\n", err)
 		return ExitError
 	}
 
 	client := clientFactory(kubeconfig, kubeContext)
-	if err := client.Create(ctx, yamlBytes); err != nil {
+	if err := client.Create(ctx, payload); err != nil {
 		fmt.Fprintf(a.Stderr, "rig shell: create pod: %v\n", err)
 		return ExitError
 	}
 
+	cleanupTimeout := a.ShellCleanupTimeout
+	if cleanupTimeout <= 0 {
+		cleanupTimeout = defaultShellCleanupTimeout
+	}
+
 	// Always clean up the ephemeral shell pod on exit, even on interrupt or error.
 	defer func() {
-		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		cleanCtx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 		defer cancel()
 		if delErr := client.DeletePodIgnoreNotFound(cleanCtx, pod.Metadata.Namespace, pod.Metadata.Name); delErr != nil {
 			fmt.Fprintf(a.Stderr, "rig shell: warning: failed to delete pod %s/%s: %v\n", pod.Metadata.Namespace, pod.Metadata.Name, delErr)
@@ -452,8 +466,42 @@ func (a *App) cmdShell(ctx context.Context, args []string, clientFactory func(st
 		return ExitError
 	}
 
-	if err := client.AttachPod(ctx, pod.Metadata.Namespace, pod.Metadata.Name, "main", a.Stdin, a.Stdout, a.Stderr); err != nil {
-		fmt.Fprintf(a.Stderr, "rig shell: attach: %v\n", err)
+	attachErr := client.AttachPod(ctx, pod.Metadata.Namespace, pod.Metadata.Name, "main", a.Stdin, a.Stdout, a.Stderr)
+
+	// Inspect the remote Pod's termination status because kubectl attach exits 0
+	// even when the container process exited non-zero or hit activeDeadlineSeconds.
+	inspectCtx, inspectCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer inspectCancel()
+	if podObj, found, getErr := client.GetPodIgnoreNotFound(inspectCtx, pod.Metadata.Namespace, pod.Metadata.Name); getErr == nil && found {
+		if podObj.Status.Reason == "DeadlineExceeded" {
+			fmt.Fprintf(a.Stderr, "rig shell: pod %s/%s reached activeDeadlineSeconds (DeadlineExceeded)\n", pod.Metadata.Namespace, pod.Metadata.Name)
+			return ExitTimeout
+		}
+		for _, cs := range podObj.Status.ContainerStatuses {
+			if cs.Name == "main" && cs.State.Terminated != nil {
+				if cs.State.Terminated.ExitCode != 0 {
+					return int(cs.State.Terminated.ExitCode)
+				}
+				if attachErr == nil {
+					return ExitOK
+				}
+			}
+		}
+		for _, cs := range podObj.Status.InitContainerStatuses {
+			if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
+				return int(cs.State.Terminated.ExitCode)
+			}
+		}
+		if podObj.Status.Phase == "Failed" {
+			if attachErr != nil {
+				fmt.Fprintf(a.Stderr, "rig shell: attach: %v\n", attachErr)
+			}
+			return ExitError
+		}
+	}
+
+	if attachErr != nil {
+		fmt.Fprintf(a.Stderr, "rig shell: attach: %v\n", attachErr)
 		return ExitError
 	}
 	return ExitOK
@@ -464,40 +512,41 @@ func (a *App) cmdBuild(ctx context.Context, args []string, clientFactory func(st
 	fs.SetOutput(a.Stderr)
 
 	var (
-		namespace   string
-		name        string
-		image       string
-		cpu         string
-		mem         string
-		memLimit    string
-		forDur      string
-		ttlDur      string
-		pool        string
-		queue       string
-		priority    string
-		cacheLock   string
-		cachePVC    string
-		scratch     string
-		buildCtx    string
-		dockerfile  string
-		tag         string
-		platform    string
-		push        bool
-		vlan25      bool
-		owner       string
-		why         string
-		dryRun      string
-		waitFlag    bool
-		waitTimeout string
-		jsonOut     bool
-		kubeconfig  string
-		kubeContext string
-		envVars     kvFlag
-		buildArgs   kvFlag
+		namespace      string
+		name           string
+		image          string
+		cpu            string
+		mem            string
+		memLimit       string
+		forDur         string
+		ttlDur         string
+		pool           string
+		queue          string
+		priority       string
+		cacheLock      string
+		cachePVC       string
+		scratch        string
+		buildCtx       string
+		dockerfile     string
+		tag            string
+		platform       string
+		push           bool
+		registrySecret string
+		vlan25         bool
+		owner          string
+		why            string
+		dryRun         string
+		waitFlag       bool
+		waitTimeout    string
+		jsonOut        bool
+		kubeconfig     string
+		kubeContext    string
+		envVars        kvFlag
+		buildArgs      kvFlag
 	)
 
-	fs.StringVar(&namespace, "n", "", "Target namespace (default compute)")
-	fs.StringVar(&namespace, "namespace", "", "Target namespace (default compute)")
+	fs.StringVar(&namespace, "n", "", "Target namespace (default build-jobs)")
+	fs.StringVar(&namespace, "namespace", "", "Target namespace (default build-jobs)")
 	fs.StringVar(&name, "name", "", "Job name (DNS-1123 label; auto-generated if omitted)")
 	fs.StringVar(&image, "image", "", "BuildKit rootless image (defaults to repo-pinned moby/buildkit rootless)")
 	fs.StringVar(&cpu, "cpu", "", "CPU request (default 4; limits.cpu is never set)")
@@ -508,14 +557,15 @@ func (a *App) cmdBuild(ctx context.Context, args []string, clientFactory func(st
 	fs.StringVar(&pool, "pool", "", "Target pool (default spark)")
 	fs.StringVar(&queue, "queue", "", "Kueue LocalQueue name (default spark)")
 	fs.StringVar(&priority, "priority", "", "Priority tier (default interactive -> compute-interactive)")
-	fs.StringVar(&cacheLock, "cache-lock", "", "Cache lock anti-affinity group label (default buildkit)")
-	fs.StringVar(&cachePVC, "cache-pvc", "", "Optional existing PVC for BuildKit cache instead of ephemeral NVMe scratch")
-	fs.StringVar(&scratch, "scratch", "", "Spark NVMe scratch volume size (default 150Gi; 'none' for emptyDir)")
-	fs.StringVar(&buildCtx, "context", "", "BuildKit build context URL or path")
+	fs.StringVar(&cacheLock, "cache-lock", "", "Cache lock anti-affinity group label (default spark-buildkit)")
+	fs.StringVar(&cachePVC, "cache-pvc", "", "Optional existing PVC for BuildKit cache instead of Spark hostPath")
+	fs.StringVar(&scratch, "scratch", "", "Optional Spark NVMe CSI cache size (e.g. 150Gi) or 'none' for emptyDir; defaults to hostPath /var/mnt/spark-data/buildkit")
+	fs.StringVar(&buildCtx, "context", "", "Remote Git build context URL (https://... or git://...)")
 	fs.StringVar(&dockerfile, "dockerfile", "", "Dockerfile filename inside context")
 	fs.StringVar(&tag, "tag", "", "Output OCI image reference (e.g. ghcr.io/kelchm/app:v1)")
 	fs.StringVar(&platform, "platform", "", "Target OCI platform (default linux/arm64)")
 	fs.BoolVar(&push, "push", false, "Push built image when --tag is set")
+	fs.StringVar(&registrySecret, "registry-secret", "", "Optional dockerconfigjson Secret mounted at /home/user/.docker for --push")
 	fs.Var(&buildArgs, "build-arg", "Build argument KEY=VAL (repeatable)")
 	fs.BoolVar(&vlan25, "vlan25", false, "Enable VLAN 25 direct S3 storage label")
 	fs.StringVar(&owner, "owner", "", "Owner label (compute.home.kelch.io/owner)")
@@ -535,32 +585,43 @@ func (a *App) cmdBuild(ctx context.Context, args []string, clientFactory func(st
 		return ExitUsageError
 	}
 
+	var waitTimeoutDur time.Duration
+	if waitTimeout != "" {
+		d, err := spec.ParseDuration(waitTimeout)
+		if err != nil {
+			fmt.Fprintf(a.Stderr, "rig build: invalid --wait-timeout: %v\n", err)
+			return ExitUsageError
+		}
+		waitTimeoutDur = d
+	}
+
 	job, err := spec.CompileBuildJob(spec.BuildSpec{
-		Name:       name,
-		Namespace:  namespace,
-		Image:      image,
-		CPU:        cpu,
-		Mem:        mem,
-		MemLimit:   memLimit,
-		For:        forDur,
-		TTL:        ttlDur,
-		Pool:       pool,
-		Queue:      queue,
-		Priority:   priority,
-		CacheLock:  cacheLock,
-		CachePVC:   cachePVC,
-		Scratch:    scratch,
-		Context:    buildCtx,
-		Dockerfile: dockerfile,
-		Tag:        tag,
-		Platform:   platform,
-		Push:       push,
-		BuildArgs:  map[string]string(buildArgs),
-		VLAN25:     vlan25,
-		Owner:      owner,
-		Why:        why,
-		Env:        map[string]string(envVars),
-		Command:    fs.Args(),
+		Name:           name,
+		Namespace:      namespace,
+		Image:          image,
+		CPU:            cpu,
+		Mem:            mem,
+		MemLimit:       memLimit,
+		For:            forDur,
+		TTL:            ttlDur,
+		Pool:           pool,
+		Queue:          queue,
+		Priority:       priority,
+		CacheLock:      cacheLock,
+		CachePVC:       cachePVC,
+		Scratch:        scratch,
+		Context:        buildCtx,
+		Dockerfile:     dockerfile,
+		Tag:            tag,
+		Platform:       platform,
+		Push:           push,
+		RegistrySecret: registrySecret,
+		BuildArgs:      map[string]string(buildArgs),
+		VLAN25:         vlan25,
+		Owner:          owner,
+		Why:            why,
+		Env:            map[string]string(envVars),
+		Command:        fs.Args(),
 	})
 	if err != nil {
 		fmt.Fprintf(a.Stderr, "rig build: %v\n", err)
@@ -571,29 +632,20 @@ func (a *App) cmdBuild(ctx context.Context, args []string, clientFactory func(st
 		return a.renderDryRun(job, dryRun)
 	}
 
-	yamlBytes, err := spec.MarshalYAML(job)
+	payload, err := json.Marshal(job)
 	if err != nil {
 		fmt.Fprintf(a.Stderr, "rig build: marshal manifest: %v\n", err)
 		return ExitError
 	}
 
 	client := clientFactory(kubeconfig, kubeContext)
-	if err := client.Create(ctx, yamlBytes); err != nil {
+	if err := client.Create(ctx, payload); err != nil {
 		fmt.Fprintf(a.Stderr, "rig build: submit job: %v\n", err)
 		return ExitError
 	}
 
 	if waitFlag {
-		var timeout time.Duration
-		if waitTimeout != "" {
-			d, err := spec.ParseDuration(waitTimeout)
-			if err != nil {
-				fmt.Fprintf(a.Stderr, "rig build: invalid --wait-timeout: %v\n", err)
-				return ExitUsageError
-			}
-			timeout = d
-		}
-		return a.finishWait(ctx, client, job.Metadata.Namespace, job.Metadata.Name, timeout, jsonOut)
+		return a.finishWait(ctx, client, job.Metadata.Namespace, job.Metadata.Name, waitTimeoutDur, jsonOut)
 	}
 
 	if jsonOut {
@@ -641,6 +693,10 @@ func (a *App) cmdStatus(ctx context.Context, args []string, clientFactory func(s
 		if errors.Is(err, flag.ErrHelp) {
 			return ExitOK
 		}
+		return ExitUsageError
+	}
+	if err := spec.ValidateDNSLabel("namespace", namespace); err != nil {
+		fmt.Fprintf(a.Stderr, "rig status: %v\n", err)
 		return ExitUsageError
 	}
 
@@ -708,6 +764,20 @@ func (a *App) cmdLogs(ctx context.Context, args []string, clientFactory func(str
 		fmt.Fprintln(a.Stderr, "rig logs: usage: rig logs <job|pod> [-n compute] [-f] [--since 5m]")
 		return ExitUsageError
 	}
+	if err := spec.ValidateDNSLabel("namespace", namespace); err != nil {
+		fmt.Fprintf(a.Stderr, "rig logs: %v\n", err)
+		return ExitUsageError
+	}
+	if container != "" {
+		if err := spec.ValidateDNSLabel("container", container); err != nil {
+			fmt.Fprintf(a.Stderr, "rig logs: %v\n", err)
+			return ExitUsageError
+		}
+	}
+	if _, _, err := k8s.ValidateLogTarget(fs.Arg(0)); err != nil {
+		fmt.Fprintf(a.Stderr, "rig logs: %v\n", err)
+		return ExitUsageError
+	}
 	if since != "" {
 		if _, err := spec.ParseDuration(since); err != nil {
 			fmt.Fprintf(a.Stderr, "rig logs: invalid --since %q: %v\n", since, err)
@@ -761,6 +831,14 @@ func (a *App) cmdCancel(ctx context.Context, args []string, clientFactory func(s
 		fmt.Fprintln(a.Stderr, "rig cancel: usage: rig cancel <job|pod> [-n compute] [--kind auto|job|pod]")
 		return ExitUsageError
 	}
+	if err := spec.ValidateDNSLabel("namespace", namespace); err != nil {
+		fmt.Fprintf(a.Stderr, "rig cancel: %v\n", err)
+		return ExitUsageError
+	}
+	if err := spec.ValidateDNSLabel("name", fs.Arg(0)); err != nil {
+		fmt.Fprintf(a.Stderr, "rig cancel: %v\n", err)
+		return ExitUsageError
+	}
 
 	client := clientFactory(kubeconfig, kubeContext)
 	res, err := client.Cancel(ctx, namespace, fs.Arg(0), kind)
@@ -776,6 +854,7 @@ func (a *App) cmdCancel(ctx context.Context, args []string, clientFactory func(s
 			"kind":        res.Kind,
 			"name":        res.Name,
 			"namespace":   res.Namespace,
+			"cascade":     "background",
 			"propagation": "Background",
 		})
 		return ExitOK
@@ -811,6 +890,14 @@ func (a *App) cmdWait(ctx context.Context, args []string, clientFactory func(str
 	}
 	if fs.NArg() != 1 {
 		fmt.Fprintln(a.Stderr, "rig wait: usage: rig wait <job> [-n compute] [--timeout 30m] [--json]")
+		return ExitUsageError
+	}
+	if err := spec.ValidateDNSLabel("namespace", namespace); err != nil {
+		fmt.Fprintf(a.Stderr, "rig wait: %v\n", err)
+		return ExitUsageError
+	}
+	if err := spec.ValidateDNSLabel("name", fs.Arg(0)); err != nil {
+		fmt.Fprintf(a.Stderr, "rig wait: %v\n", err)
 		return ExitUsageError
 	}
 
