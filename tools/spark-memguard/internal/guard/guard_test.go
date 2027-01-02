@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,8 +22,9 @@ import (
 )
 
 type sentSignal struct {
-	pid int
-	sig policy.Signal
+	pid    int
+	podUID string
+	sig    policy.Signal
 }
 
 type fakeSignaller struct {
@@ -29,10 +32,10 @@ type fakeSignaller struct {
 	sent []sentSignal
 }
 
-func (f *fakeSignaller) Send(pid int, sig policy.Signal) error {
+func (f *fakeSignaller) Send(pid int, expectedPodUID string, sig policy.Signal) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.sent = append(f.sent, sentSignal{pid: pid, sig: sig})
+	f.sent = append(f.sent, sentSignal{pid: pid, podUID: expectedPodUID, sig: sig})
 	return nil
 }
 
@@ -50,7 +53,7 @@ func writeSyntheticNode(t *testing.T, procRoot, cgRoot string, memAvailKiB uint6
 	if err := os.WriteFile(filepath.Join(procRoot, "meminfo"), []byte(meminfo), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	zoneinfo := fmt.Sprintf("Node 0, zone Normal\n  pagesets\n    cpu: 0\n      count: %d\n", parkedPages64K)
+	zoneinfo := fmt.Sprintf("Node 0, zone Normal\n  pagesets\n    cpu: 0\n      count: %d\n      high_min: 1024\n      high_max: 65536\n  node_unreclaimable: 0\n", parkedPages64K)
 	if err := os.WriteFile(filepath.Join(procRoot, "zoneinfo"), []byte(zoneinfo), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +77,7 @@ func writeSyntheticNode(t *testing.T, procRoot, cgRoot string, memAvailKiB uint6
 	}
 
 	// Pause PID 7001 + workload PID 7002
-	addProc := func(pid int, cmdline, comm string) {
+	addProc := func(pid int, cmdline, comm string, rssKiB uint64) {
 		pdir := filepath.Join(procRoot, strconv.Itoa(pid))
 		if err := os.MkdirAll(filepath.Join(pdir, "fd"), 0o700); err != nil {
 			t.Fatal(err)
@@ -88,9 +91,13 @@ func writeSyntheticNode(t *testing.T, procRoot, cgRoot string, memAvailKiB uint6
 		if err := os.WriteFile(filepath.Join(pdir, "comm"), []byte(comm), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		status := fmt.Sprintf("Name:\t%sVmRSS:\t%d kB\n", comm, rssKiB)
+		if err := os.WriteFile(filepath.Join(pdir, "status"), []byte(status), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	addProc(7001, "/pause\x00", "pause\n")
-	addProc(7002, "/usr/bin/buildkitd\x00", "buildkitd\n")
+	addProc(7001, "/pause\x00", "pause\n", 512)
+	addProc(7002, "/usr/bin/buildkitd\x00", "buildkitd\n", 524288)
 }
 
 func TestGuardDryRunSendsZeroSignalsAndRecordsMetricsAndLogs(t *testing.T) {
@@ -108,7 +115,7 @@ func TestGuardDryRunSendsZeroSignalsAndRecordsMetricsAndLogs(t *testing.T) {
 			Name:              "spark-builder-0",
 			Namespace:         "build",
 			PriorityClassName: "compute-batch",
-			Priority:          -10000,
+			Priority:          policy.PriorityComputeBatch,
 			CreationTimestamp: time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC),
 		},
 	})
@@ -162,7 +169,7 @@ func TestGuardEnforceSignalsOnlyContainerPIDsNeverPausePID(t *testing.T) {
 			Name:              "batch-worker",
 			Namespace:         "build",
 			PriorityClassName: "compute-batch",
-			Priority:          -10000,
+			Priority:          policy.PriorityComputeBatch,
 			CreationTimestamp: time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC),
 		},
 	})
@@ -199,13 +206,143 @@ func TestGuardEnforceSignalsOnlyContainerPIDsNeverPausePID(t *testing.T) {
 	}
 
 	calls := sig.calls()
-	if len(calls) != 1 || calls[0].pid != 7002 || calls[0].sig != policy.SignalKill {
-		t.Fatalf("signals = %+v, want [{pid:7002 sig:SIGKILL}] (never pause pid 7001)", calls)
+	if len(calls) != 1 || calls[0].pid != 7002 || calls[0].podUID != batchUID || calls[0].sig != policy.SignalKill {
+		t.Fatalf("signals = %+v, want [{pid:7002 podUID:%s sig:SIGKILL}]", calls, batchUID)
 	}
 	if got := reg.ShedCount("enforce", "hard", "compute-batch"); got != 1 {
 		t.Fatalf("enforce hard shed count = %d, want 1", got)
 	}
 	if !strings.Contains(logBuf.String(), `"event":"SHED"`) {
 		t.Fatalf("expected SHED JSON log entry, got:\n%s", logBuf.String())
+	}
+}
+
+func TestGuardSkipsProcScanAboveScanThreshold(t *testing.T) {
+	procRoot := t.TempDir()
+	cgRoot := t.TempDir()
+	batchUID := "dddddddd-dddd-dddd-dddd-dddddddddddd"
+
+	// 24 GiB EffectiveAvail (>= 16 GiB scan threshold) -> skip /proc scan.
+	writeSyntheticNode(t, procRoot, cgRoot, 24*1024*1024, 0, batchUID)
+
+	cache := k8s.NewCache()
+	cache.ReplaceAll([]k8s.PodInfo{
+		{
+			UID:               batchUID,
+			Name:              "batch-worker",
+			Namespace:         "build",
+			PriorityClassName: "compute-batch",
+			Priority:          policy.PriorityComputeBatch,
+		},
+	})
+
+	g := New(
+		Config{Interval: 250 * time.Millisecond, DryRun: true, ScanThresholdBytes: 16 << 30},
+		mem.NewReader(procRoot, 65536),
+		procscan.NewScanner(procRoot, cgRoot, 99999),
+		cache,
+		policy.NewEvaluator(policy.DefaultConfig()),
+		&fakeSignaller{},
+		metrics.NewRegistry(),
+		slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)),
+	)
+
+	res, err := g.Tick(time.Date(2027, 1, 2, 0, 3, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("Tick failed: %v", err)
+	}
+	if !res.ScanSkipped {
+		t.Fatal("expected ScanSkipped = true when EffectiveAvail >= 16 GiB")
+	}
+}
+
+func TestGuardEnforcementRefusesShedWhenGLMUnmigrated(t *testing.T) {
+	procRoot := t.TempDir()
+	cgRoot := t.TempDir()
+	batchUID := "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+	glmUID := "ffffffff-ffff-ffff-ffff-ffffffffffff"
+
+	// 5 GiB EffectiveAvail (< 6 GiB hard threshold).
+	writeSyntheticNode(t, procRoot, cgRoot, 5*1024*1024, 0, batchUID)
+
+	cache := k8s.NewCache()
+	cache.ReplaceAll([]k8s.PodInfo{
+		{
+			UID:               glmUID,
+			Name:              "glm-53-flash-rank-0",
+			Namespace:         "inference",
+			Labels:            map[string]string{policy.InferenceModelLabelKey: policy.PrimaryInferenceModelValue},
+			PriorityClassName: "", // unmigrated!
+			Priority:          0,
+			Phase:             "Running",
+		},
+		{
+			UID:               batchUID,
+			Name:              "batch-worker",
+			Namespace:         "build",
+			PriorityClassName: "compute-batch",
+			Priority:          policy.PriorityComputeBatch,
+			Phase:             "Running",
+		},
+	})
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	sig := &fakeSignaller{}
+	reg := metrics.NewRegistry()
+
+	g := New(
+		Config{Interval: 250 * time.Millisecond, DryRun: false},
+		mem.NewReader(procRoot, 65536),
+		procscan.NewScanner(procRoot, cgRoot, 99999),
+		cache,
+		policy.NewEvaluator(policy.DefaultConfig()),
+		sig,
+		reg,
+		logger,
+	)
+
+	t0 := time.Date(2027, 1, 2, 0, 4, 0, 0, time.UTC)
+	_, _ = g.Tick(t0)
+	res, err := g.Tick(t0.Add(600 * time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.SafetyBlocked {
+		t.Fatal("expected SafetyBlocked = true when GLM-5.3-Flash lacks inference-primary")
+	}
+	if got := sig.calls(); len(got) != 0 {
+		t.Fatalf("safety block must send 0 signals, got %+v", got)
+	}
+	if !strings.Contains(logBuf.String(), `"event":"ENFORCEMENT_SAFETY_BLOCK"`) {
+		t.Fatalf("expected ENFORCEMENT_SAFETY_BLOCK error log, got:\n%s", logBuf.String())
+	}
+	if !strings.Contains(logBuf.String(), `"event":"SHED_BLOCKED_UNMIGRATED_PRIMARY"`) {
+		t.Fatalf("expected SHED_BLOCKED_UNMIGRATED_PRIMARY error log, got:\n%s", logBuf.String())
+	}
+}
+
+func TestGuardMemReadErrorFailsHealthz(t *testing.T) {
+	emptyProc := t.TempDir()
+	reg := metrics.NewRegistry()
+	g := New(
+		Config{Interval: 250 * time.Millisecond, DryRun: true},
+		mem.NewReader(emptyProc, 65536),
+		procscan.NewScanner(emptyProc, t.TempDir(), 99999),
+		k8s.NewCache(),
+		policy.NewEvaluator(policy.DefaultConfig()),
+		&fakeSignaller{},
+		reg,
+		slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)),
+	)
+
+	if _, err := g.Tick(time.Now()); err == nil {
+		t.Fatal("expected error reading missing /proc/meminfo")
+	}
+
+	rec := httptest.NewRecorder()
+	reg.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("/healthz after mem read error = %d, want 503", rec.Code)
 	}
 }

@@ -54,8 +54,9 @@ func testCandidates(base time.Time) []Candidate {
 			UID:               "uid-glm",
 			Name:              "glm-53-rank-0",
 			Namespace:         "inference",
+			Labels:            map[string]string{InferenceModelLabelKey: PrimaryInferenceModelValue},
 			PriorityClassName: "inference-primary",
-			Priority:          1000000,
+			Priority:          PriorityInferencePrimary,
 			CreationTimestamp: base,
 			WorkingSetBytes:   6 * giB,
 			HasGPU:            true,
@@ -66,7 +67,7 @@ func testCandidates(base time.Time) []Candidate {
 			Name:              "glimmer-15",
 			Namespace:         "inference",
 			PriorityClassName: "inference-secondary",
-			Priority:          200000,
+			Priority:          PriorityInferenceSecondary,
 			CreationTimestamp: base.Add(1 * time.Minute),
 			WorkingSetBytes:   4 * giB,
 			HasGPU:            true,
@@ -77,7 +78,7 @@ func testCandidates(base time.Time) []Candidate {
 			Name:              "dev-shell",
 			Namespace:         "compute",
 			PriorityClassName: "compute-interactive",
-			Priority:          100000,
+			Priority:          PriorityComputeInteractive,
 			CreationTimestamp: base.Add(2 * time.Minute),
 			WorkingSetBytes:   4 * giB,
 			ContainerPIDs:     []int{400},
@@ -87,7 +88,7 @@ func testCandidates(base time.Time) []Candidate {
 			Name:              "app-default",
 			Namespace:         "default",
 			PriorityClassName: "workload-default",
-			Priority:          0,
+			Priority:          PriorityWorkloadDefault,
 			CreationTimestamp: base.Add(3 * time.Minute),
 			WorkingSetBytes:   2 * giB,
 			ContainerPIDs:     []int{500},
@@ -97,7 +98,7 @@ func testCandidates(base time.Time) []Candidate {
 			Name:              "ci-build",
 			Namespace:         "build",
 			PriorityClassName: "compute-batch",
-			Priority:          -10000,
+			Priority:          PriorityComputeBatch,
 			CreationTimestamp: base.Add(4 * time.Minute),
 			WorkingSetBytes:   8 * giB,
 			ContainerPIDs:     []int{600},
@@ -115,8 +116,6 @@ func TestStrictPriorityOrderingAndProtection(t *testing.T) {
 
 	cands := testCandidates(base)
 
-	// Verify Tier 1 (Soft) eligibility and exact ordering:
-	// compute-batch < workload-default < compute-interactive (never inference-secondary or protected).
 	var softEligible []Candidate
 	for _, c := range cands {
 		if eval.Eligible(c, TierSoft) {
@@ -134,8 +133,6 @@ func TestStrictPriorityOrderingAndProtection(t *testing.T) {
 		}
 	}
 
-	// Verify Tier 2 (Hard) adds inference-secondary strictly after compute-interactive,
-	// and STILL never touches inference-primary, kube-system, system-*-critical, or self.
 	var hardEligible []Candidate
 	for _, c := range cands {
 		if eval.Eligible(c, TierHard) {
@@ -153,8 +150,7 @@ func TestStrictPriorityOrderingAndProtection(t *testing.T) {
 		}
 	}
 
-	// Verify when only protected pods remain, Tier 2 refuses to shed anything.
-	onlyProtected := cands[:5] // system-node-critical, system-cluster-critical, kube-system, self, inference-primary
+	onlyProtected := cands[:5]
 	eval.Evaluate(base, 5*giB, 10*giB, onlyProtected)
 	dec := eval.Evaluate(base.Add(600*time.Millisecond), 5*giB, 10*giB, onlyProtected)
 	if dec.Action {
@@ -163,6 +159,272 @@ func TestStrictPriorityOrderingAndProtection(t *testing.T) {
 	}
 	if !dec.NoEligibleVictim {
 		t.Error("expected NoEligibleVictim = true")
+	}
+}
+
+func TestUnclassedInferenceAndGLMLabelAlwaysProtected(t *testing.T) {
+	eval := NewEvaluator(DefaultConfig())
+
+	protectedCases := []Candidate{
+		{
+			UID:               "uid-unmigrated-glm",
+			Name:              "glm-53-flash-0",
+			Namespace:         "inference",
+			Labels:            map[string]string{InferenceModelLabelKey: PrimaryInferenceModelValue},
+			PriorityClassName: "",
+			Priority:          0,
+			WorkingSetBytes:   80 * giB,
+			HasGPU:            true,
+			ContainerPIDs:     []int{1001},
+		},
+		{
+			UID:               "uid-unmigrated-glm-wrong-pc",
+			Name:              "glm-53-flash-1",
+			Namespace:         "inference",
+			Labels:            map[string]string{InferenceModelLabelKey: PrimaryInferenceModelValue},
+			PriorityClassName: "workload-default",
+			Priority:          0,
+			WorkingSetBytes:   80 * giB,
+			HasGPU:            true,
+			ContainerPIDs:     []int{1002},
+		},
+		{
+			UID:               "uid-unclassed-inference",
+			Name:              "glimmer-unmigrated",
+			Namespace:         "inference",
+			PriorityClassName: "",
+			Priority:          0,
+			WorkingSetBytes:   20 * giB,
+			HasGPU:            true,
+			ContainerPIDs:     []int{1003},
+		},
+		{
+			UID:               "uid-primary-inference",
+			Name:              "glm-migrated",
+			Namespace:         "inference",
+			PriorityClassName: "inference-primary",
+			Priority:          PriorityInferencePrimary,
+			WorkingSetBytes:   80 * giB,
+			HasGPU:            true,
+			ContainerPIDs:     []int{1004},
+		},
+	}
+
+	for _, c := range protectedCases {
+		if !eval.IsProtected(c) {
+			t.Errorf("expected %s (%s/%s pc=%q) to be protected", c.UID, c.Namespace, c.Name, c.PriorityClassName)
+		}
+		if eval.Eligible(c, TierSoft) || eval.Eligible(c, TierHard) {
+			t.Errorf("expected %s to be ineligible in both soft and hard tiers", c.UID)
+		}
+	}
+
+	// Explicitly classified inference-secondary IS eligible in TierHard (not TierSoft).
+	secondary := Candidate{
+		UID:               "uid-secondary",
+		Name:              "glimmer-15",
+		Namespace:         "inference",
+		PriorityClassName: "inference-secondary",
+		Priority:          PriorityInferenceSecondary,
+		WorkingSetBytes:   16 * giB,
+		HasGPU:            true,
+		ContainerPIDs:     []int{1005},
+	}
+	if eval.Eligible(secondary, TierSoft) {
+		t.Error("inference-secondary must not be eligible in TierSoft")
+	}
+	if !eval.Eligible(secondary, TierHard) {
+		t.Error("inference-secondary must be eligible in TierHard")
+	}
+}
+
+func TestPlatformNamespacesProtectedByDefault(t *testing.T) {
+	eval := NewEvaluator(DefaultConfig())
+	for _, ns := range []string{
+		"kube-system",
+		"observability",
+		"flux-system",
+		"longhorn-system",
+		"cert-manager",
+		"cnpg-system",
+		"network",
+	} {
+		c := Candidate{
+			UID:               "uid-" + ns,
+			Name:              "platform-agent",
+			Namespace:         ns,
+			PriorityClassName: "workload-default",
+			Priority:          0,
+			WorkingSetBytes:   2 * giB,
+			ContainerPIDs:     []int{1234},
+		}
+		if !eval.IsProtected(c) {
+			t.Errorf("expected default platform namespace %q to be protected", ns)
+		}
+	}
+}
+
+func TestMinReclaimableWorkingSetSkipsTinyNonGPUPodsButAllowsGPUHolders(t *testing.T) {
+	eval := NewEvaluator(DefaultConfig())
+
+	tinyCPU := Candidate{
+		UID:               "uid-tiny-exporter",
+		Name:              "tiny-helper",
+		Namespace:         "build",
+		PriorityClassName: "compute-batch",
+		Priority:          PriorityComputeBatch,
+		WorkingSetBytes:   64 * miB, // < 256 MiB
+		HasGPU:            false,
+		ContainerPIDs:     []int{2001},
+	}
+	tinyGPU := Candidate{
+		UID:               "uid-tiny-gpu",
+		Name:              "cuda-alloc-pod",
+		Namespace:         "build",
+		PriorityClassName: "compute-batch",
+		Priority:          PriorityComputeBatch,
+		WorkingSetBytes:   48 * miB, // < 256 MiB host RSS, but holds GPU FD
+		HasGPU:            true,
+		ContainerPIDs:     []int{2002},
+	}
+	largeCPU := Candidate{
+		UID:               "uid-large-cpu",
+		Name:              "build-job",
+		Namespace:         "build",
+		PriorityClassName: "compute-batch",
+		Priority:          PriorityComputeBatch,
+		WorkingSetBytes:   256 * miB, // == 256 MiB threshold
+		HasGPU:            false,
+		ContainerPIDs:     []int{2003},
+	}
+
+	if eval.Eligible(tinyCPU, TierSoft) || eval.Eligible(tinyCPU, TierHard) {
+		t.Error("expected tiny non-GPU pod (< 256 MiB) to be skipped in both tiers")
+	}
+	if !eval.Eligible(tinyGPU, TierSoft) || !eval.Eligible(tinyGPU, TierHard) {
+		t.Error("expected GPU holder with small host RSS to remain eligible")
+	}
+	if !eval.Eligible(largeCPU, TierSoft) || !eval.Eligible(largeCPU, TierHard) {
+		t.Error("expected non-GPU pod at 256 MiB WorkingSet to be eligible")
+	}
+}
+
+func TestStuckSoftVictimWaitsDuringGraceThenAdvancesToNextCandidate(t *testing.T) {
+	base := time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)
+	eval := NewEvaluator(DefaultConfig())
+
+	cands := []Candidate{
+		{
+			UID:               "uid-stuck",
+			Name:              "ignores-sigterm",
+			Namespace:         "build",
+			PriorityClassName: "compute-batch",
+			Priority:          PriorityComputeBatch,
+			WorkingSetBytes:   8 * giB,
+			ContainerPIDs:     []int{6001},
+		},
+		{
+			UID:               "uid-next",
+			Name:              "second-batch",
+			Namespace:         "build",
+			PriorityClassName: "compute-batch",
+			Priority:          PriorityComputeBatch,
+			WorkingSetBytes:   4 * giB,
+			ContainerPIDs:     []int{6002},
+		},
+	}
+
+	// Sustain 1s below 10 GiB -> Tier 1 selects uid-stuck.
+	eval.Evaluate(base, 8*giB, 12*giB, cands)
+	dec := eval.Evaluate(base.Add(1*time.Second), 8*giB, 12*giB, cands)
+	if !dec.Action || dec.Tier != TierSoft || dec.Signal != SignalTerm || dec.Victim.UID != "uid-stuck" {
+		t.Fatalf("first soft decision = %+v, want TierSoft SIGTERM on uid-stuck", dec)
+	}
+
+	// While within 5s SoftTermGrace (e.g., at t=4.5s, 3.5s after SIGTERM), uid-stuck
+	// is still alive -> evaluator waits instead of looping or killing uid-next early.
+	eval.Evaluate(base.Add(2*time.Second), 8*giB, 12*giB, cands)
+	dec = eval.Evaluate(base.Add(4500*time.Millisecond), 8*giB, 12*giB, cands)
+	if dec.Action {
+		t.Fatalf("expected wait during SoftTermGrace, got action on %s", dec.Victim.UID)
+	}
+	if !dec.WaitingForExit || dec.WaitingVictimUID != "uid-stuck" {
+		t.Fatalf("expected WaitingForExit on uid-stuck, got %+v", dec)
+	}
+
+	// Past 5s SoftTermGrace (t=6.25s, 5.25s after SIGTERM): uid-stuck ignored SIGTERM,
+	// so Tier 1 skips uid-stuck and advances to uid-next!
+	dec = eval.Evaluate(base.Add(6250*time.Millisecond), 8*giB, 12*giB, cands)
+	if !dec.Action || dec.Tier != TierSoft || dec.Signal != SignalTerm || dec.Victim.UID != "uid-next" {
+		t.Fatalf("expected Tier 1 to advance to uid-next after SoftTermGrace, got %+v", dec)
+	}
+
+	// If pressure escalates to Tier 2 (< 6 GiB), uid-stuck IS immediately eligible
+	// for SIGKILL escalation even though it was skipped in Tier 1.
+	eval.Evaluate(base.Add(6500*time.Millisecond), 5*giB, 12*giB, cands)
+	dec = eval.Evaluate(base.Add(7000*time.Millisecond), 5*giB, 12*giB, cands)
+	if !dec.Action || dec.Tier != TierHard || dec.Signal != SignalKill || dec.Victim.UID != "uid-stuck" {
+		t.Fatalf("expected Tier 2 SIGKILL escalation on uid-stuck, got %+v", dec)
+	}
+}
+
+func TestHardTierWaitsForSignaledPIDsToExitAndResetsSustainTimer(t *testing.T) {
+	base := time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)
+	eval := NewEvaluator(DefaultConfig())
+
+	podA := Candidate{
+		UID:               "uid-a",
+		Name:              "batch-a",
+		Namespace:         "build",
+		PriorityClassName: "compute-batch",
+		Priority:          PriorityComputeBatch,
+		WorkingSetBytes:   8 * giB,
+		ContainerPIDs:     []int{7001},
+	}
+	podB := Candidate{
+		UID:               "uid-b",
+		Name:              "batch-b",
+		Namespace:         "build",
+		PriorityClassName: "compute-batch",
+		Priority:          PriorityComputeBatch,
+		WorkingSetBytes:   4 * giB,
+		ContainerPIDs:     []int{7002},
+	}
+
+	// Sustain 500ms below 6 GiB -> Tier 2 SIGKILLs podA.
+	eval.Evaluate(base, 5*giB, 12*giB, []Candidate{podA, podB})
+	dec := eval.Evaluate(base.Add(500*time.Millisecond), 5*giB, 12*giB, []Candidate{podA, podB})
+	if !dec.Action || dec.Tier != TierHard || dec.Signal != SignalKill || dec.Victim.UID != "uid-a" {
+		t.Fatalf("expected TierHard SIGKILL on uid-a, got %+v", dec)
+	}
+
+	// For the next 2s while podA's PID 7001 is still tearing down, Tier 2 MUST wait
+	// and never over-kill podB even though HardCooldown (1s) has passed.
+	for _, offset := range []time.Duration{1000 * time.Millisecond, 1500 * time.Millisecond, 2000 * time.Millisecond} {
+		dec = eval.Evaluate(base.Add(offset), 5*giB, 12*giB, []Candidate{podA, podB})
+		if dec.Action {
+			t.Fatalf("over-killed %s at %s while uid-a PID 7001 was still exiting", dec.Victim.UID, offset)
+		}
+		if !dec.WaitingForExit || dec.WaitingVictimUID != "uid-a" {
+			t.Fatalf("expected WaitingForExit on uid-a at %s, got %+v", offset, dec)
+		}
+	}
+
+	// At t=2.25s, podA's PID exits! Sustain timer was reset, so podB is NOT killed on
+	// the very first tick after podA exits (gives reclaimed memory time to settle).
+	dec = eval.Evaluate(base.Add(2250*time.Millisecond), 5*giB, 4*giB, []Candidate{podB})
+	if dec.Action {
+		t.Fatalf("expected fresh HardSustain window after uid-a exited, got immediate shed on %s", dec.Victim.UID)
+	}
+	dec = eval.Evaluate(base.Add(2500*time.Millisecond), 5*giB, 4*giB, []Candidate{podB})
+	if dec.Action {
+		t.Fatalf("expected podB to wait full 500ms HardSustain after uid-a exit, got shed at 250ms")
+	}
+
+	// After 500ms of continued pressure post-exit (t=2.75s), Tier 2 sheds podB.
+	dec = eval.Evaluate(base.Add(2750*time.Millisecond), 5*giB, 4*giB, []Candidate{podB})
+	if !dec.Action || dec.Tier != TierHard || dec.Signal != SignalKill || dec.Victim.UID != "uid-b" {
+		t.Fatalf("expected TierHard SIGKILL on uid-b after fresh sustain window, got %+v", dec)
 	}
 }
 
@@ -176,7 +438,7 @@ func TestUnchargedGPUHolderBeatsLargerCPUBuildInSameTier(t *testing.T) {
 			Name:              "innocent-llvm-build",
 			Namespace:         "build",
 			PriorityClassName: "compute-batch",
-			Priority:          -10000,
+			Priority:          PriorityComputeBatch,
 			CreationTimestamp: base.Add(1 * time.Minute),
 			WorkingSetBytes:   12 * giB,
 			HasGPU:            false,
@@ -187,7 +449,7 @@ func TestUnchargedGPUHolderBeatsLargerCPUBuildInSameTier(t *testing.T) {
 			Name:              "runaway-cuda-job",
 			Namespace:         "build",
 			PriorityClassName: "compute-batch",
-			Priority:          -10000,
+			Priority:          PriorityComputeBatch,
 			CreationTimestamp: base,
 			WorkingSetBytes:   300 * miB,
 			HasGPU:            true,
@@ -195,10 +457,7 @@ func TestUnchargedGPUHolderBeatsLargerCPUBuildInSameTier(t *testing.T) {
 		},
 	}
 
-	// Healthy baseline: 20 GiB EffectiveAvail, 12.3 GiB kubepods WorkingSet.
 	eval.Evaluate(base, 20*giB, 12*giB+300*miB, cands)
-
-	// Uncharged cudaMalloc drains 11 GiB of EffectiveAvail while kubepods WS barely moves (+100 MiB).
 	eval.Evaluate(base.Add(250*time.Millisecond), 9*giB, 12*giB+400*miB, cands)
 	eval.Evaluate(base.Add(750*time.Millisecond), 9*giB, 12*giB+400*miB, cands)
 	dec := eval.Evaluate(base.Add(1300*time.Millisecond), 9*giB, 12*giB+400*miB, cands)
@@ -224,7 +483,7 @@ func TestCPUDrivenPressurePicksLargestWorkingSetNotIdleGPUHolder(t *testing.T) {
 			Name:              "cpu-compile",
 			Namespace:         "build",
 			PriorityClassName: "compute-batch",
-			Priority:          -10000,
+			Priority:          PriorityComputeBatch,
 			CreationTimestamp: base,
 			WorkingSetBytes:   12 * giB,
 			HasGPU:            false,
@@ -235,7 +494,7 @@ func TestCPUDrivenPressurePicksLargestWorkingSetNotIdleGPUHolder(t *testing.T) {
 			Name:              "small-gpu-pod",
 			Namespace:         "build",
 			PriorityClassName: "compute-batch",
-			Priority:          -10000,
+			Priority:          PriorityComputeBatch,
 			CreationTimestamp: base.Add(1 * time.Minute),
 			WorkingSetBytes:   500 * miB,
 			HasGPU:            true,
@@ -243,7 +502,6 @@ func TestCPUDrivenPressurePicksLargestWorkingSetNotIdleGPUHolder(t *testing.T) {
 		},
 	}
 
-	// EffectiveAvail drops 11 GiB AND kubepods WorkingSet rises 11 GiB -> pure CPU growth.
 	eval.Evaluate(base, 20*giB, 1*giB, cands)
 	eval.Evaluate(base.Add(250*time.Millisecond), 9*giB, 12*giB, cands)
 	dec := eval.Evaluate(base.Add(1300*time.Millisecond), 9*giB, 12*giB, cands)
@@ -279,13 +537,12 @@ func TestSustainWindowHysteresisResetsOnBriefBlip(t *testing.T) {
 			Name:              "batch-1",
 			Namespace:         "build",
 			PriorityClassName: "compute-batch",
-			Priority:          -10000,
+			Priority:          PriorityComputeBatch,
 			WorkingSetBytes:   4 * giB,
 			ContainerPIDs:     []int{4001},
 		},
 	}
 
-	// Dip below 10 GiB for 750ms (< 1s soft sustain), then recover above 10 GiB.
 	for _, offset := range []time.Duration{0, 250 * time.Millisecond, 500 * time.Millisecond, 750 * time.Millisecond} {
 		dec := eval.Evaluate(base.Add(offset), 8*giB, 4*giB, cands)
 		if dec.Action {
@@ -293,20 +550,17 @@ func TestSustainWindowHysteresisResetsOnBriefBlip(t *testing.T) {
 		}
 	}
 
-	// Recovery resets the sustain timer.
 	dec := eval.Evaluate(base.Add(1000*time.Millisecond), 12*giB, 4*giB, cands)
 	if dec.Action {
 		t.Fatal("unexpected shed on recovery")
 	}
 
-	// New dip starts a fresh 1s sustain window: 750ms later must still NOT shed.
 	eval.Evaluate(base.Add(1250*time.Millisecond), 8*giB, 4*giB, cands)
 	dec = eval.Evaluate(base.Add(2000*time.Millisecond), 8*giB, 4*giB, cands)
 	if dec.Action {
 		t.Fatal("expected sustain timer to have reset after recovery")
 	}
 
-	// At +1000ms from the second dip (2250ms), Tier 1 fires.
 	dec = eval.Evaluate(base.Add(2250*time.Millisecond), 8*giB, 4*giB, cands)
 	if !dec.Action || dec.Tier != TierSoft || dec.Signal != SignalTerm {
 		t.Fatalf("expected TierSoft SIGTERM once sustained 1s, got %+v", dec)
@@ -323,9 +577,9 @@ func TestTier2EscalatesToSigkillAndExcludesPauseOnlyPods(t *testing.T) {
 			Name:              "terminating-batch",
 			Namespace:         "build",
 			PriorityClassName: "compute-batch",
-			Priority:          -10000,
-			WorkingSetBytes:   10 * miB,
-			ContainerPIDs:     nil, // pause-only sandbox
+			Priority:          PriorityComputeBatch,
+			WorkingSetBytes:   512 * miB,
+			ContainerPIDs:     nil,
 			PausePIDs:         []int{5001},
 		},
 		{
@@ -333,14 +587,13 @@ func TestTier2EscalatesToSigkillAndExcludesPauseOnlyPods(t *testing.T) {
 			Name:              "glimmer-15",
 			Namespace:         "inference",
 			PriorityClassName: "inference-secondary",
-			Priority:          200000,
+			Priority:          PriorityInferenceSecondary,
 			WorkingSetBytes:   2 * giB,
 			HasGPU:            true,
 			ContainerPIDs:     []int{5002},
 		},
 	}
 
-	// Below 6 GiB for 250ms -> not yet sustained 500ms.
 	dec := eval.Evaluate(base, 5*giB, 2*giB, cands)
 	if dec.Action {
 		t.Fatal("unexpected shed before 500ms hard sustain")
@@ -350,8 +603,6 @@ func TestTier2EscalatesToSigkillAndExcludesPauseOnlyPods(t *testing.T) {
 		t.Fatal("unexpected shed at 250ms hard sustain")
 	}
 
-	// At 500ms sustained below 6 GiB, Tier 2 escalates to SIGKILL on inference-secondary,
-	// skipping the pause-only batch pod.
 	dec = eval.Evaluate(base.Add(500*time.Millisecond), 5*giB, 2*giB, cands)
 	if !dec.Action || dec.Tier != TierHard || dec.Signal != SignalKill {
 		t.Fatalf("expected TierHard SIGKILL, got %+v", dec)

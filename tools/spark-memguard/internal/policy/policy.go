@@ -24,61 +24,85 @@ const (
 	SignalKill Signal = "SIGKILL"
 )
 
+// PriorityClass numeric ladder aligned with PR #2188.
 const (
-	DefaultSoftThresholdBytes   = 10 << 30 // 10.0 GiB
-	DefaultSoftSustain          = 1 * time.Second
-	DefaultSoftMaxPriority      = 200000
-	DefaultHardThresholdBytes   = 6 << 30 // 6.0 GiB
-	DefaultHardSustain          = 500 * time.Millisecond
-	DefaultProtectedPriority    = 1000000
-	DefaultSoftCooldown         = 3 * time.Second
-	DefaultHardCooldown         = 1 * time.Second
-	DefaultUnchargedMinDrop     = 64 << 20 // 64 MiB noise floor
-	DefaultBaselineWindow       = 10 * time.Second
-	kubernetesCriticalPriority  = 2000000000
-	inferenceSecondaryClassName = "inference-secondary"
+	PriorityComputeBatch       int32 = -100
+	PriorityWorkloadDefault    int32 = 0
+	PriorityComputeInteractive int32 = 50000
+	PriorityInferenceSecondary int32 = 200000
+	PriorityInferencePrimary   int32 = 500000
+)
+
+const (
+	InferenceNamespace          = "inference"
+	InferencePrimaryClassName   = "inference-primary"
+	InferenceSecondaryClassName = "inference-secondary"
+	InferenceModelLabelKey      = "inference.model"
+	PrimaryInferenceModelValue  = "GLM-5.3-Flash"
+
+	DefaultProtectedNamespacesCSV      = "kube-system,observability,flux-system,longhorn-system,cert-manager,cnpg-system,network"
+	DefaultProtectedPriorityClassesCSV = "system-node-critical,system-cluster-critical,inference-primary"
+
+	DefaultSoftThresholdBytes            uint64 = 10 << 30 // 10.0 GiB
+	DefaultSoftSustain                          = 1 * time.Second
+	DefaultSoftMaxPriority               int32  = PriorityInferenceSecondary // 200000
+	DefaultHardThresholdBytes            uint64 = 6 << 30                    // 6.0 GiB
+	DefaultHardSustain                          = 500 * time.Millisecond
+	DefaultProtectedPriority             int32  = PriorityInferencePrimary // 500000
+	DefaultSoftCooldown                         = 3 * time.Second
+	DefaultHardCooldown                         = 1 * time.Second
+	DefaultSoftTermGrace                        = 5 * time.Second
+	DefaultHardKillWait                         = 5 * time.Second
+	DefaultUnresponsiveSkipTTL                  = 60 * time.Second
+	DefaultMinReclaimableWorkingSetBytes uint64 = 256 << 20 // 256 MiB
+	DefaultUnchargedMinDrop              uint64 = 64 << 20  // 64 MiB noise floor
+	DefaultBaselineWindow                       = 10 * time.Second
+	kubernetesCriticalPriority           int32  = 2000000000
 )
 
 // Config defines thresholds, sustain windows, protection rules, and cooldowns.
 type Config struct {
-	SoftThresholdBytes       uint64
-	SoftSustain              time.Duration
-	SoftMaxPriority          int32
-	HardThresholdBytes       uint64
-	HardSustain              time.Duration
-	ProtectedPriority        int32
-	SoftCooldown             time.Duration
-	HardCooldown             time.Duration
-	UnchargedMinDropBytes    uint64
-	BaselineWindow           time.Duration
-	ProtectedPriorityClasses map[string]struct{}
-	ProtectedNamespaces      map[string]struct{}
-	SelfUID                  string
-	SelfNamespace            string
-	SelfName                 string
+	SoftThresholdBytes            uint64
+	SoftSustain                   time.Duration
+	SoftMaxPriority               int32
+	HardThresholdBytes            uint64
+	HardSustain                   time.Duration
+	ProtectedPriority             int32
+	SoftCooldown                  time.Duration
+	HardCooldown                  time.Duration
+	SoftTermGrace                 time.Duration
+	HardKillWait                  time.Duration
+	UnresponsiveSkipTTL           time.Duration
+	MinReclaimableWorkingSetBytes uint64
+	AllowZeroMinReclaimable       bool
+	UnchargedMinDropBytes         uint64
+	BaselineWindow                time.Duration
+	ProtectedPriorityClasses      map[string]struct{}
+	ProtectedNamespaces           map[string]struct{}
+	SelfUID                       string
+	SelfNamespace                 string
+	SelfName                      string
 }
 
 // DefaultConfig returns the production defaults tuned for NVIDIA DGX Spark (GB10).
 func DefaultConfig() Config {
 	return Config{
-		SoftThresholdBytes:    DefaultSoftThresholdBytes,
-		SoftSustain:           DefaultSoftSustain,
-		SoftMaxPriority:       DefaultSoftMaxPriority,
-		HardThresholdBytes:    DefaultHardThresholdBytes,
-		HardSustain:           DefaultHardSustain,
-		ProtectedPriority:     DefaultProtectedPriority,
-		SoftCooldown:          DefaultSoftCooldown,
-		HardCooldown:          DefaultHardCooldown,
-		UnchargedMinDropBytes: DefaultUnchargedMinDrop,
-		BaselineWindow:        DefaultBaselineWindow,
-		ProtectedPriorityClasses: map[string]struct{}{
-			"system-node-critical":    {},
-			"system-cluster-critical": {},
-			"inference-primary":       {},
-		},
-		ProtectedNamespaces: map[string]struct{}{
-			"kube-system": {},
-		},
+		SoftThresholdBytes:            DefaultSoftThresholdBytes,
+		SoftSustain:                   DefaultSoftSustain,
+		SoftMaxPriority:               DefaultSoftMaxPriority,
+		HardThresholdBytes:            DefaultHardThresholdBytes,
+		HardSustain:                   DefaultHardSustain,
+		ProtectedPriority:             DefaultProtectedPriority,
+		SoftCooldown:                  DefaultSoftCooldown,
+		HardCooldown:                  DefaultHardCooldown,
+		SoftTermGrace:                 DefaultSoftTermGrace,
+		HardKillWait:                  DefaultHardKillWait,
+		UnresponsiveSkipTTL:           DefaultUnresponsiveSkipTTL,
+		MinReclaimableWorkingSetBytes: DefaultMinReclaimableWorkingSetBytes,
+		UnchargedMinDropBytes:         DefaultUnchargedMinDrop,
+		BaselineWindow:                DefaultBaselineWindow,
+		ProtectedPriorityClasses:      ParseCSVSet(DefaultProtectedPriorityClassesCSV),
+		ProtectedNamespaces:           ParseCSVSet(DefaultProtectedNamespacesCSV),
 	}
 }
 
@@ -108,6 +132,18 @@ func (c Config) withDefaults() Config {
 	if c.HardCooldown == 0 {
 		c.HardCooldown = def.HardCooldown
 	}
+	if c.SoftTermGrace == 0 {
+		c.SoftTermGrace = def.SoftTermGrace
+	}
+	if c.HardKillWait == 0 {
+		c.HardKillWait = def.HardKillWait
+	}
+	if c.UnresponsiveSkipTTL == 0 {
+		c.UnresponsiveSkipTTL = def.UnresponsiveSkipTTL
+	}
+	if c.MinReclaimableWorkingSetBytes == 0 && !c.AllowZeroMinReclaimable {
+		c.MinReclaimableWorkingSetBytes = def.MinReclaimableWorkingSetBytes
+	}
 	if c.UnchargedMinDropBytes == 0 {
 		c.UnchargedMinDropBytes = def.UnchargedMinDropBytes
 	}
@@ -128,6 +164,7 @@ type Candidate struct {
 	UID                string
 	Name               string
 	Namespace          string
+	Labels             map[string]string
 	PriorityClassName  string
 	Priority           int32
 	CreationTimestamp  time.Time
@@ -146,6 +183,8 @@ type Decision struct {
 	Victim               Candidate
 	Ranked               []Candidate
 	NoEligibleVictim     bool
+	WaitingForExit       bool
+	WaitingVictimUID     string
 	UnchargedGPUPressure bool
 	AvailDropBytes       int64
 	KubepodsWSRiseBytes  int64
@@ -157,11 +196,21 @@ type pressureSample struct {
 	kubepodsWS     uint64
 }
 
-// Evaluator tracks breach sustain windows, cooldowns, and rolling memory-drop
-// baselines to decide when and whom to shed.
+type shedAttempt struct {
+	lastTier     Tier
+	lastSignal   Signal
+	signaledPIDs map[int]struct{}
+	termSentAt   time.Time
+	killSentAt   time.Time
+	attempts     int
+}
+
+// Evaluator tracks breach sustain windows, cooldowns, per-pod shedding history,
+// and rolling memory-drop baselines to decide when and whom to shed.
 type Evaluator struct {
 	cfg             Config
 	samples         []pressureSample
+	attempts        map[string]*shedAttempt
 	softBreachSince time.Time
 	hardBreachSince time.Time
 	lastSoftShedAt  time.Time
@@ -171,8 +220,14 @@ type Evaluator struct {
 // NewEvaluator creates a stateful policy Evaluator.
 func NewEvaluator(cfg Config) *Evaluator {
 	return &Evaluator{
-		cfg: cfg.withDefaults(),
+		cfg:      cfg.withDefaults(),
+		attempts: make(map[string]*shedAttempt),
 	}
+}
+
+// Config returns a copy of the evaluator's effective configuration.
+func (e *Evaluator) Config() Config {
+	return e.cfg
 }
 
 // IsProtected returns true for pods spark-memguard must never touch.
@@ -193,6 +248,18 @@ func (e *Evaluator) IsProtected(c Candidate) bool {
 	if c.Priority >= kubernetesCriticalPriority || c.Priority >= e.cfg.ProtectedPriority {
 		return true
 	}
+	// Always protect primary inference model pods regardless of PriorityClass
+	// migration status or CLI overrides.
+	if c.Labels[InferenceModelLabelKey] == PrimaryInferenceModelValue {
+		return true
+	}
+	// Always protect inference-primary and unclassed pods in namespace inference
+	// as a fail-safe against unmigrated GLM/Glimmer workloads.
+	if c.Namespace == InferenceNamespace {
+		if c.PriorityClassName == InferencePrimaryClassName || c.PriorityClassName == "" {
+			return true
+		}
+	}
 	return false
 }
 
@@ -205,9 +272,15 @@ func (e *Evaluator) Eligible(c Candidate, tier Tier) bool {
 	if len(c.ContainerPIDs) == 0 {
 		return false
 	}
+	// Skip tiny non-GPU pods so spark-memguard never repeatedly kills small
+	// exporters/helpers for negligible memory recovery. GPU holders remain
+	// eligible even with small host RSS because CUDA UMA allocations can dwarf RSS.
+	if !c.HasGPU && c.WorkingSetBytes < e.cfg.MinReclaimableWorkingSetBytes {
+		return false
+	}
 	switch tier {
 	case TierSoft:
-		if c.PriorityClassName == inferenceSecondaryClassName {
+		if c.PriorityClassName == InferenceSecondaryClassName {
 			return false
 		}
 		return c.Priority < e.cfg.SoftMaxPriority
@@ -251,11 +324,53 @@ func RankCandidates(candidates []Candidate, unchargedGPUPressure bool) []Candida
 	return ranked
 }
 
+// RecordIdle records a healthy sample when EffectiveAvail is above the scan
+// threshold, resetting breach sustain timers while maintaining the rolling
+// baseline used for uncharged GPU pressure detection.
+func (e *Evaluator) RecordIdle(now time.Time, effectiveAvail, kubepodsWS uint64) {
+	e.recordSample(now, effectiveAvail, kubepodsWS)
+	if effectiveAvail >= e.cfg.HardThresholdBytes {
+		e.hardBreachSince = time.Time{}
+	}
+	if effectiveAvail >= e.cfg.SoftThresholdBytes {
+		e.softBreachSince = time.Time{}
+	}
+	// Prune expired attempts during idle ticks.
+	for uid, att := range e.attempts {
+		if e.attemptExpired(now, att) {
+			delete(e.attempts, uid)
+		}
+	}
+}
+
 // Evaluate processes one telemetry sample and returns the shedding decision.
 func (e *Evaluator) Evaluate(now time.Time, effectiveAvail, kubepodsWS uint64, candidates []Candidate) Decision {
 	unchargedGPU, availDrop, wsRise := e.recordSample(now, effectiveAvail, kubepodsWS)
+	hardVictimExited := e.reconcileAttempts(now, candidates)
+	if hardVictimExited {
+		// Give reclaimed pages a fresh sustain window to settle before
+		// considering another soft or hard shed.
+		e.hardBreachSince = time.Time{}
+		e.softBreachSince = time.Time{}
+	}
+
+	base := Decision{
+		UnchargedGPUPressure: unchargedGPU,
+		AvailDropBytes:       availDrop,
+		KubepodsWSRiseBytes:  wsRise,
+	}
 
 	if effectiveAvail < e.cfg.HardThresholdBytes {
+		// Wait for any in-flight SIGKILL victim's PIDs to exit before killing a
+		// second pod, and keep sustain timers reset while waiting.
+		if waitingUID, waiting := e.waitingHardVictim(now); waiting {
+			e.hardBreachSince = time.Time{}
+			e.softBreachSince = time.Time{}
+			base.Tier = TierHard
+			base.WaitingForExit = true
+			base.WaitingVictimUID = waitingUID
+			return base
+		}
 		if e.hardBreachSince.IsZero() {
 			e.hardBreachSince = now
 		}
@@ -271,12 +386,6 @@ func (e *Evaluator) Evaluate(now time.Time, effectiveAvail, kubepodsWS uint64, c
 		e.softBreachSince = time.Time{}
 	}
 
-	base := Decision{
-		UnchargedGPUPressure: unchargedGPU,
-		AvailDropBytes:       availDrop,
-		KubepodsWSRiseBytes:  wsRise,
-	}
-
 	// Tier 2 (Hard / SIGKILL) takes precedence once its sustain window is met.
 	if !e.hardBreachSince.IsZero() && now.Sub(e.hardBreachSince) >= e.cfg.HardSustain {
 		if e.lastHardShedAt.IsZero() || now.Sub(e.lastHardShedAt) >= e.cfg.HardCooldown {
@@ -287,6 +396,12 @@ func (e *Evaluator) Evaluate(now time.Time, effectiveAvail, kubepodsWS uint64, c
 
 	// Tier 1 (Soft / SIGTERM) runs for sustained moderate pressure.
 	if !e.softBreachSince.IsZero() && now.Sub(e.softBreachSince) >= e.cfg.SoftSustain {
+		if waitingUID, waiting := e.waitingSoftVictim(now); waiting {
+			base.Tier = TierSoft
+			base.WaitingForExit = true
+			base.WaitingVictimUID = waitingUID
+			return base
+		}
 		if e.lastSoftShedAt.IsZero() || now.Sub(e.lastSoftShedAt) >= e.cfg.SoftCooldown {
 			return e.selectForTier(now, TierSoft, SignalTerm, candidates, base)
 		}
@@ -296,12 +411,110 @@ func (e *Evaluator) Evaluate(now time.Time, effectiveAvail, kubepodsWS uint64, c
 	return base
 }
 
+func (e *Evaluator) reconcileAttempts(now time.Time, candidates []Candidate) (hardVictimExited bool) {
+	if len(e.attempts) == 0 {
+		return false
+	}
+	byUID := make(map[string]Candidate, len(candidates))
+	for _, c := range candidates {
+		byUID[c.UID] = c
+	}
+	for uid, att := range e.attempts {
+		c, exists := byUID[uid]
+		if !exists || !anyPIDAlive(att.signaledPIDs, c.ContainerPIDs) {
+			if !att.killSentAt.IsZero() {
+				hardVictimExited = true
+			}
+			delete(e.attempts, uid)
+			continue
+		}
+		if e.attemptExpired(now, att) {
+			delete(e.attempts, uid)
+		}
+	}
+	return hardVictimExited
+}
+
+func (e *Evaluator) attemptExpired(now time.Time, att *shedAttempt) bool {
+	if !att.killSentAt.IsZero() {
+		return now.Sub(att.killSentAt) >= e.cfg.HardKillWait+e.cfg.UnresponsiveSkipTTL
+	}
+	if !att.termSentAt.IsZero() {
+		return now.Sub(att.termSentAt) >= e.cfg.SoftTermGrace+e.cfg.UnresponsiveSkipTTL
+	}
+	return true
+}
+
+func (e *Evaluator) waitingHardVictim(now time.Time) (string, bool) {
+	for uid, att := range e.attempts {
+		if !att.killSentAt.IsZero() && now.Sub(att.killSentAt) < e.cfg.HardKillWait {
+			return uid, true
+		}
+	}
+	return "", false
+}
+
+func (e *Evaluator) waitingSoftVictim(now time.Time) (string, bool) {
+	for uid, att := range e.attempts {
+		if !att.termSentAt.IsZero() && att.killSentAt.IsZero() && now.Sub(att.termSentAt) < e.cfg.SoftTermGrace {
+			return uid, true
+		}
+	}
+	return "", false
+}
+
+func (e *Evaluator) isSkippedForTier(now time.Time, uid string, tier Tier) bool {
+	att, ok := e.attempts[uid]
+	if !ok {
+		return false
+	}
+	switch tier {
+	case TierSoft:
+		// If SIGTERM was already sent and the victim survived past SoftTermGrace
+		// (e.g., container PID 1 ignores SIGTERM), skip it in Tier 1 and advance
+		// to the next candidate instead of looping forever on one pod.
+		if !att.termSentAt.IsZero() && now.Sub(att.termSentAt) >= e.cfg.SoftTermGrace &&
+			now.Sub(att.termSentAt) < e.cfg.SoftTermGrace+e.cfg.UnresponsiveSkipTTL {
+			return true
+		}
+		// If already SIGKILL'd and stuck past HardKillWait, skip in soft tier too.
+		if !att.killSentAt.IsZero() && now.Sub(att.killSentAt) < e.cfg.HardKillWait+e.cfg.UnresponsiveSkipTTL {
+			return true
+		}
+		return false
+	case TierHard:
+		// A pod that ignored soft-tier SIGTERM is NEVER skipped in hard tier:
+		// Tier 2 escalates it directly to SIGKILL. Only skip a pod that survived
+		// SIGKILL past HardKillWait (e.g., stuck in uninterruptible D-state).
+		if !att.killSentAt.IsZero() && now.Sub(att.killSentAt) >= e.cfg.HardKillWait &&
+			now.Sub(att.killSentAt) < e.cfg.HardKillWait+e.cfg.UnresponsiveSkipTTL {
+			return true
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func anyPIDAlive(signaled map[int]struct{}, current []int) bool {
+	for _, pid := range current {
+		if _, ok := signaled[pid]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Evaluator) selectForTier(now time.Time, tier Tier, sig Signal, candidates []Candidate, base Decision) Decision {
 	eligible := make([]Candidate, 0, len(candidates))
 	for _, c := range candidates {
-		if e.Eligible(c, tier) {
-			eligible = append(eligible, c)
+		if !e.Eligible(c, tier) {
+			continue
 		}
+		if e.isSkippedForTier(now, c.UID, tier) {
+			continue
+		}
+		eligible = append(eligible, c)
 	}
 
 	base.Tier = tier
@@ -313,14 +526,33 @@ func (e *Evaluator) selectForTier(now time.Time, tier Tier, sig Signal, candidat
 	}
 
 	ranked := RankCandidates(eligible, base.UnchargedGPUPressure)
+	victim := ranked[0]
 	base.Action = true
-	base.Victim = ranked[0]
+	base.Victim = victim
 	base.Ranked = ranked
 
+	att, ok := e.attempts[victim.UID]
+	if !ok {
+		att = &shedAttempt{}
+		e.attempts[victim.UID] = att
+	}
+	att.lastTier = tier
+	att.lastSignal = sig
+	att.attempts++
+	att.signaledPIDs = make(map[int]struct{}, len(victim.ContainerPIDs))
+	for _, pid := range victim.ContainerPIDs {
+		att.signaledPIDs[pid] = struct{}{}
+	}
+
 	if tier == TierHard {
+		att.killSentAt = now
 		e.lastHardShedAt = now
+		e.hardBreachSince = time.Time{}
+		e.softBreachSince = time.Time{}
 	} else {
+		att.termSentAt = now
 		e.lastSoftShedAt = now
+		e.softBreachSince = time.Time{}
 	}
 	return base
 }

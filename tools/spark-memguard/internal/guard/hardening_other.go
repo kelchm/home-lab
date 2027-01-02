@@ -8,33 +8,30 @@ import (
 	"syscall"
 
 	"github.com/kelchm/home-lab/tools/spark-memguard/internal/policy"
+	"github.com/kelchm/home-lab/tools/spark-memguard/internal/procscan"
 )
 
-// HardeningResult reports the outcome of best-effort process hardening.
-type HardeningResult struct {
-	MlockApplied    bool
-	MlockErr        error
-	RealtimeApplied bool
-	RealtimeErr     error
+// ApplyMlock reports unsupported on non-Linux hosts (used for local dev/tests).
+func ApplyMlock(enabled bool) (bool, error) {
+	if !enabled {
+		return false, nil
+	}
+	return false, errors.New("mlockall is only supported on Linux")
 }
 
-// ApplyHardening reports unsupported on non-Linux hosts (used for local dev/tests).
-func ApplyHardening(mlock bool, realtime bool, _ int) HardeningResult {
-	var res HardeningResult
-	if mlock {
-		res.MlockErr = errors.New("mlockall is only supported on Linux")
-	}
-	if realtime {
-		res.RealtimeErr = errors.New("SCHED_FIFO is only supported on Linux")
-	}
-	return res
+// applyRealtimeOnPinnedThread reports unsupported on non-Linux hosts.
+func applyRealtimeOnPinnedThread(_ int) (bool, error) {
+	return false, errors.New("SCHED_FIFO is only supported on Linux")
 }
 
-// OSSignaller sends POSIX signals to PIDs.
-type OSSignaller struct{}
+// OSSignaller sends POSIX signals to PIDs after verifying pod membership.
+type OSSignaller struct {
+	ProcRoot string
+}
 
-// Send delivers SIGTERM or SIGKILL to pid. ESRCH (already exited) is treated as nil.
-func (OSSignaller) Send(pid int, sig policy.Signal) error {
+// Send verifies pod membership and delivers SIGTERM or SIGKILL to pid.
+// ESRCH (already exited) is treated as nil.
+func (s OSSignaller) Send(pid int, expectedPodUID string, sig policy.Signal) error {
 	var sysSig syscall.Signal
 	switch sig {
 	case policy.SignalTerm:
@@ -43,6 +40,14 @@ func (OSSignaller) Send(pid int, sig policy.Signal) error {
 		sysSig = syscall.SIGKILL
 	default:
 		return fmt.Errorf("unsupported signal %q", sig)
+	}
+	if expectedPodUID != "" || s.ProcRoot != "" {
+		if err := procscan.VerifyPIDForSignal(s.ProcRoot, pid, expectedPodUID); err != nil {
+			if errors.Is(err, syscall.ESRCH) {
+				return nil
+			}
+			return err
+		}
 	}
 	err := syscall.Kill(pid, sysSig)
 	if errors.Is(err, syscall.ESRCH) {

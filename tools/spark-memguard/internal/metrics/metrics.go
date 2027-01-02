@@ -18,26 +18,36 @@ type shedKey struct {
 	priorityClass string
 }
 
+const defaultHealthStaleThreshold = 5 * time.Second
+
 // Registry stores spark-memguard Prometheus gauges and counters with zero
 // third-party dependencies.
 type Registry struct {
-	mu               sync.RWMutex
-	memTotal         uint64
-	memAvailable     uint64
-	parked           uint64
-	effectiveAvail   uint64
-	psiSomeAvg10     float64
-	psiFullAvg10     float64
-	lastTickUnix     float64
-	podCacheSynced   bool
-	podCacheEntries  int
-	shedTotals       map[shedKey]uint64
+	mu              sync.RWMutex
+	memTotal        uint64
+	memAvailable    uint64
+	parked          uint64
+	effectiveAvail  uint64
+	psiSomeAvg10    float64
+	psiFullAvg10    float64
+	lastTickUnix    float64
+	lastTickTime    time.Time
+	hasTicked       bool
+	lastReadOK      bool
+	lastReadErr     string
+	podCacheSynced  bool
+	podCacheEntries int
+	shedTotals      map[shedKey]uint64
+	staleThreshold  time.Duration
+	nowFn           func() time.Time
 }
 
 // NewRegistry initializes an empty metrics Registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		shedTotals: make(map[shedKey]uint64),
+		shedTotals:     make(map[shedKey]uint64),
+		staleThreshold: defaultHealthStaleThreshold,
+		nowFn:          time.Now,
 	}
 }
 
@@ -51,8 +61,25 @@ func (r *Registry) RecordTick(now time.Time, snap mem.Snapshot, cacheSynced bool
 	r.psiSomeAvg10 = snap.PSI.Some.Avg10
 	r.psiFullAvg10 = snap.PSI.Full.Avg10
 	r.lastTickUnix = float64(now.UnixNano()) / 1e9
+	r.lastTickTime = now
+	r.hasTicked = true
+	r.lastReadOK = true
+	r.lastReadErr = ""
 	r.podCacheSynced = cacheSynced
 	r.podCacheEntries = cacheEntries
+	r.mu.Unlock()
+}
+
+// RecordTickError marks the most recent memory read attempt as failed so
+// /healthz returns 503 until a subsequent tick succeeds.
+func (r *Registry) RecordTickError(_ time.Time, err error) {
+	r.mu.Lock()
+	r.lastReadOK = false
+	if err != nil {
+		r.lastReadErr = err.Error()
+	} else {
+		r.lastReadErr = "memory read failed"
+	}
 	r.mu.Unlock()
 }
 
@@ -166,7 +193,7 @@ func (r *Registry) Render() string {
 	return b.String()
 }
 
-// Handler returns an HTTP mux serving /metrics and /healthz.
+// Handler returns an HTTP mux serving /metrics, /healthz, and /readyz.
 func (r *Registry) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
@@ -175,8 +202,61 @@ func (r *Registry) Handler() http.Handler {
 	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		ok, reason := r.healthStatus()
+		if !ok {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(reason + "\n"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		ok, reason := r.readyStatus()
+		if !ok {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(reason + "\n"))
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 	})
 	return mux
+}
+
+func (r *Registry) healthStatus() (bool, string) {
+	r.mu.RLock()
+	hasTicked := r.hasTicked
+	lastReadOK := r.lastReadOK
+	lastTickTime := r.lastTickTime
+	staleThreshold := r.staleThreshold
+	nowFn := r.nowFn
+	r.mu.RUnlock()
+
+	if !hasTicked {
+		return false, "not healthy: no memory tick completed"
+	}
+	if !lastReadOK {
+		return false, "not healthy: last memory read failed"
+	}
+	if nowFn().Sub(lastTickTime) > staleThreshold {
+		return false, "not healthy: last memory tick stale"
+	}
+	return true, "ok"
+}
+
+func (r *Registry) readyStatus() (bool, string) {
+	r.mu.RLock()
+	synced := r.podCacheSynced
+	r.mu.RUnlock()
+
+	if !synced {
+		return false, "not ready: pod cache not synced"
+	}
+	ok, reason := r.healthStatus()
+	if !ok {
+		return false, "not ready: " + reason
+	}
+	return true, "ok"
 }

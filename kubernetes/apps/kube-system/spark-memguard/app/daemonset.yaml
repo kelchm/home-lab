@@ -43,6 +43,7 @@ spec:
           args:
             - --dry-run=true
             - --interval=250ms
+            - --scan-threshold-gib=16
             - --soft-threshold-gib=10
             - --soft-sustain=1s
             - --hard-threshold-gib=6
@@ -76,20 +77,24 @@ spec:
             httpGet:
               path: /healthz
               port: metrics
-            periodSeconds: 30
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: metrics
-            periodSeconds: 10
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            failureThreshold: 3
           # Guaranteed QoS (requests == limits) ensures kubelet assigns oom_score_adj=-997.
           resources:
             requests:
-              cpu: 50m
-              memory: 64Mi
+              cpu: 250m
+              memory: 128Mi
             limits:
-              cpu: 50m
-              memory: 64Mi
+              cpu: 250m
+              memory: 128Mi
           securityContext:
             runAsUser: 0
             allowPrivilegeEscalation: false

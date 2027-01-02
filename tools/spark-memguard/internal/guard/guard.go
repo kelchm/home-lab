@@ -3,6 +3,8 @@ package guard
 import (
 	"context"
 	"log/slog"
+	"runtime"
+	"sync/atomic"
 	"time"
 
 	"github.com/kelchm/home-lab/tools/spark-memguard/internal/k8s"
@@ -12,38 +14,53 @@ import (
 	"github.com/kelchm/home-lab/tools/spark-memguard/internal/procscan"
 )
 
-// Signaller delivers a POSIX signal to a container PID.
+const (
+	// DefaultScanThresholdBytes skips /proc and per-pod cgroup scans when
+	// EffectiveAvail is at or above 16 GiB (well above the 10 GiB soft tier),
+	// keeping normal idle ticks under 1 ms.
+	DefaultScanThresholdBytes uint64 = 16 << 30
+)
+
+// Signaller delivers a POSIX signal to a verified container PID.
 type Signaller interface {
-	Send(pid int, sig policy.Signal) error
+	Send(pid int, expectedPodUID string, sig policy.Signal) error
 }
 
 // Config configures the Guard runtime loop.
 type Config struct {
-	Interval time.Duration
-	DryRun   bool
+	Interval                        time.Duration
+	DryRun                          bool
+	ScanThresholdBytes              uint64
+	AllowUnmigratedPrimaryInference bool
+	Realtime                        bool
+	SchedPriority                   int
 }
 
 // TickResult captures the observable outcome of a single Guard tick.
 type TickResult struct {
-	Snapshot    mem.Snapshot
-	Decision    policy.Decision
-	SignalsSent int
-	SignalErrs  int
-	CacheSynced bool
+	Snapshot      mem.Snapshot
+	Decision      policy.Decision
+	SignalsSent   int
+	SignalErrs    int
+	CacheSynced   bool
+	ScanSkipped   bool
+	SafetyBlocked bool
 }
 
 // Guard coordinates memory sensing, local process/cgroup inspection, cached
 // Pod metadata, tiered policy evaluation, signalling, and Prometheus metrics.
 type Guard struct {
-	cfg       Config
-	memReader *mem.Reader
-	scanner   *procscan.Scanner
-	podCache  *k8s.Cache
-	evaluator *policy.Evaluator
-	signaller Signaller
-	metrics   *metrics.Registry
-	logger    *slog.Logger
-	nowFn     func() time.Time
+	cfg                 Config
+	memReader           *mem.Reader
+	scanner             *procscan.Scanner
+	podCache            *k8s.Cache
+	evaluator           *policy.Evaluator
+	signaller           Signaller
+	metrics             *metrics.Registry
+	logger              *slog.Logger
+	nowFn               func() time.Time
+	realtimeApplied     atomic.Bool
+	safetyBlockedLogged bool
 }
 
 // New constructs a Guard with all dependencies wired.
@@ -60,8 +77,21 @@ func New(
 	if cfg.Interval <= 0 {
 		cfg.Interval = 250 * time.Millisecond
 	}
+	if cfg.ScanThresholdBytes == 0 {
+		cfg.ScanThresholdBytes = DefaultScanThresholdBytes
+	}
+	if evaluator != nil && cfg.ScanThresholdBytes < evaluator.Config().SoftThresholdBytes {
+		cfg.ScanThresholdBytes = evaluator.Config().SoftThresholdBytes
+	}
+	if cfg.SchedPriority == 0 {
+		cfg.SchedPriority = 50
+	}
 	if signaller == nil {
-		signaller = OSSignaller{}
+		procRoot := "/proc"
+		if scanner != nil && scanner.ProcRoot != "" {
+			procRoot = scanner.ProcRoot
+		}
+		signaller = OSSignaller{ProcRoot: procRoot}
 	}
 	if reg == nil {
 		reg = metrics.NewRegistry()
@@ -82,8 +112,39 @@ func New(
 	}
 }
 
+// RealtimeApplied reports whether SCHED_FIFO was successfully applied on the
+// pinned guard-loop OS thread.
+func (g *Guard) RealtimeApplied() bool {
+	return g.realtimeApplied.Load()
+}
+
 // Run executes the memory-guard loop at cfg.Interval until ctx is canceled.
+// When cfg.Realtime is enabled, the loop goroutine pins itself to an OS thread
+// via runtime.LockOSThread() BEFORE applying SCHED_FIFO so realtime scheduling
+// governs the actual loop thread.
 func (g *Guard) Run(ctx context.Context) {
+	if g.cfg.Realtime {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		applied, err := applyRealtimeOnPinnedThread(g.cfg.SchedPriority)
+		g.realtimeApplied.Store(applied)
+		if err != nil {
+			g.logger.Warn("SCHED_FIFO unavailable on pinned guard thread, continuing with default scheduler",
+				"error", err.Error(),
+				"realtime_applied", false,
+			)
+		} else {
+			g.logger.Info("applied SCHED_FIFO on pinned guard loop thread",
+				"sched_priority", g.cfg.SchedPriority,
+				"realtime_applied", true,
+			)
+		}
+	} else {
+		g.realtimeApplied.Store(false)
+		g.logger.Info("guard loop started with default scheduler", "realtime_applied", false)
+	}
+
 	ticker := time.NewTicker(g.cfg.Interval)
 	defer ticker.Stop()
 
@@ -105,6 +166,7 @@ func (g *Guard) Tick(now time.Time) (TickResult, error) {
 
 	snap, err := g.memReader.Read()
 	if err != nil {
+		g.metrics.RecordTickError(now, err)
 		g.logger.Error("read memory snapshot failed", "error", err.Error())
 		return res, err
 	}
@@ -118,10 +180,45 @@ func (g *Guard) Tick(now time.Time) (TickResult, error) {
 		return res, nil
 	}
 
+	unmigrated := findUnmigratedPrimaryInference(pods)
+	safetyBlocked := !g.cfg.DryRun && !g.cfg.AllowUnmigratedPrimaryInference && unmigrated != nil
+	res.SafetyBlocked = safetyBlocked
+	if safetyBlocked {
+		if !g.safetyBlockedLogged {
+			g.safetyBlockedLogged = true
+			g.logger.Error("enforcement safety block active: primary inference pod missing inference-primary PriorityClass; staying read-only until migration completes",
+				"event", "ENFORCEMENT_SAFETY_BLOCK",
+				"pod_namespace", unmigrated.Namespace,
+				"pod_name", unmigrated.Name,
+				"pod_uid", unmigrated.UID,
+				"priority_class", unmigrated.PriorityClassName,
+				"required_priority_class", policy.InferencePrimaryClassName,
+				"model_label", policy.PrimaryInferenceModelValue,
+			)
+		}
+	} else if g.safetyBlockedLogged {
+		g.safetyBlockedLogged = false
+		g.logger.Info("enforcement safety block cleared: primary inference pods migrated to inference-primary")
+	}
+
+	// Fast idle path: skip /proc and per-pod cgroup walks when headroom is well
+	// above the soft shedding threshold, reading only the top-level kubepods
+	// WorkingSet so the rolling uncharged-GPU baseline remains warm.
+	if snap.EffectiveAvailBytes >= g.cfg.ScanThresholdBytes {
+		res.ScanSkipped = true
+		kubepodsWS, _ := g.scanner.ReadKubepodsWorkingSet()
+		g.evaluator.RecordIdle(now, snap.EffectiveAvailBytes, kubepodsWS)
+		return res, nil
+	}
+
 	scanRes := g.scanner.Scan()
 	candidates := buildCandidates(pods, scanRes)
 	decision := g.evaluator.Evaluate(now, snap.EffectiveAvailBytes, scanRes.TotalKubepodsWorkingSet, candidates)
 	res.Decision = decision
+
+	if decision.WaitingForExit {
+		return res, nil
+	}
 
 	if decision.NoEligibleVictim {
 		g.logger.Warn("memory pressure sustained with no eligible victim",
@@ -139,6 +236,27 @@ func (g *Guard) Tick(now time.Time) (TickResult, error) {
 		return res, nil
 	}
 
+	priorityClass := decision.Victim.PriorityClassName
+	if priorityClass == "" {
+		priorityClass = "default"
+	}
+
+	if safetyBlocked {
+		g.logger.Error("refusing to shed in enforcement mode while primary inference pod lacks inference-primary PriorityClass",
+			"event", "SHED_BLOCKED_UNMIGRATED_PRIMARY",
+			"tier", string(decision.Tier),
+			"signal", string(decision.Signal),
+			"unmigrated_pod_namespace", unmigrated.Namespace,
+			"unmigrated_pod_name", unmigrated.Name,
+			"unmigrated_priority_class", unmigrated.PriorityClassName,
+			"would_shed_namespace", decision.Victim.Namespace,
+			"would_shed_pod", decision.Victim.Name,
+			"would_shed_priority_class", priorityClass,
+			"effective_available_bytes", snap.EffectiveAvailBytes,
+		)
+		return res, nil
+	}
+
 	mode := "enforce"
 	event := "SHED"
 	if g.cfg.DryRun {
@@ -146,21 +264,18 @@ func (g *Guard) Tick(now time.Time) (TickResult, error) {
 		event = "WOULD_SHED"
 	}
 
-	priorityClass := decision.Victim.PriorityClassName
-	if priorityClass == "" {
-		priorityClass = "default"
-	}
 	g.metrics.IncShed(mode, string(decision.Tier), priorityClass)
 
 	if !g.cfg.DryRun {
 		for _, pid := range decision.Victim.ContainerPIDs {
-			if sigErr := g.signaller.Send(pid, decision.Signal); sigErr != nil {
+			if sigErr := g.signaller.Send(pid, decision.Victim.UID, decision.Signal); sigErr != nil {
 				res.SignalErrs++
 				g.logger.Error("send signal failed",
 					"pid", pid,
 					"signal", string(decision.Signal),
 					"victim_namespace", decision.Victim.Namespace,
 					"victim_pod", decision.Victim.Name,
+					"victim_uid", decision.Victim.UID,
 					"error", sigErr.Error(),
 				)
 			} else {
@@ -199,6 +314,20 @@ func (g *Guard) Tick(now time.Time) (TickResult, error) {
 	return res, nil
 }
 
+func findUnmigratedPrimaryInference(pods map[string]k8s.PodInfo) *k8s.PodInfo {
+	for _, p := range pods {
+		if p.Phase == "Succeeded" || p.Phase == "Failed" {
+			continue
+		}
+		if p.Labels[policy.InferenceModelLabelKey] == policy.PrimaryInferenceModelValue &&
+			p.PriorityClassName != policy.InferencePrimaryClassName {
+			copyPod := p
+			return &copyPod
+		}
+	}
+	return nil
+}
+
 func buildCandidates(pods map[string]k8s.PodInfo, scan procscan.ScanResult) []policy.Candidate {
 	candidates := make([]policy.Candidate, 0, len(pods))
 	for uid, info := range pods {
@@ -210,6 +339,7 @@ func buildCandidates(pods map[string]k8s.PodInfo, scan procscan.ScanResult) []po
 			UID:                info.UID,
 			Name:               info.Name,
 			Namespace:          info.Namespace,
+			Labels:             info.Labels,
 			PriorityClassName:  info.PriorityClassName,
 			Priority:           info.Priority,
 			CreationTimestamp:  info.CreationTimestamp,

@@ -1,6 +1,7 @@
 package mem
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -128,6 +129,61 @@ func TestParseZoneinfoIgnoresCountOutsidePagesets(t *testing.T) {
 	want := uint64(16) * 65536
 	if got != want {
 		t.Fatalf("got %d, want %d", got, want)
+	}
+}
+
+func TestParseZoneinfoLinux618TwentyCPUs(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("Node 0, zone      DMA\n")
+	b.WriteString("  per-node stats\n")
+	b.WriteString("      nr_inactive_anon 10\n")
+	b.WriteString("  pages free     2048\n")
+	b.WriteString("        min      256\n")
+	b.WriteString("  pagesets\n")
+
+	var wantPages uint64
+	for cpu := 0; cpu < 20; cpu++ {
+		dmaCount := uint64(10 + cpu)
+		wantPages += dmaCount
+		fmt.Fprintf(&b, "    cpu: %d\n", cpu)
+		fmt.Fprintf(&b, "              count: %d\n", dmaCount)
+		b.WriteString("              high:  378\n")
+		b.WriteString("              batch: 63\n")
+		b.WriteString("              high_min: 126\n")
+		b.WriteString("              high_max: 756\n")
+		b.WriteString("      vm stats threshold: 125\n")
+	}
+	b.WriteString("  node_unreclaimable:  0\n")
+	b.WriteString("  start_pfn:           4096\n")
+	b.WriteString("  count: 999999\n")
+
+	b.WriteString("Node 0, zone   Normal\n")
+	b.WriteString("  pages free     131072\n")
+	b.WriteString("        min      8192\n")
+	b.WriteString("  pagesets\n")
+	for cpu := 0; cpu < 20; cpu++ {
+		normalCount := uint64(1000 + cpu*50)
+		wantPages += normalCount
+		fmt.Fprintf(&b, "    cpu: %d\n", cpu)
+		fmt.Fprintf(&b, "              count: %d\n", normalCount)
+		b.WriteString("              high:  32768\n")
+		b.WriteString("              batch: 63\n")
+		b.WriteString("              high_min: 1024\n")
+		b.WriteString("              high_max: 65536\n")
+		b.WriteString("      vm stats threshold: 125\n")
+	}
+	b.WriteString("  node_unreclaimable:  0\n")
+	b.WriteString("  start_pfn:           1048576\n")
+
+	const pageSize64K = 65536
+	got, err := ParseZoneinfoParkedBytes(strings.NewReader(b.String()), pageSize64K)
+	if err != nil {
+		t.Fatalf("ParseZoneinfoParkedBytes failed: %v", err)
+	}
+	want := wantPages * pageSize64K
+	if got != want {
+		t.Fatalf("ParseZoneinfoParkedBytes = %d (%d pages), want %d (%d pages)",
+			got, got/pageSize64K, want, wantPages)
 	}
 }
 

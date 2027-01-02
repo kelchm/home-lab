@@ -70,8 +70,8 @@ func TestWatcherListWatchAndRetainsCacheOnPartition(t *testing.T) {
 			"metadata": {"resourceVersion": "42"},
 			"items": [
 				{
-					"metadata": {"uid": "uid-glm", "name": "glm-0", "namespace": "inference", "creationTimestamp": "2027-01-02T00:00:00Z"},
-					"spec": {"priorityClassName": "inference-primary", "priority": 1000000, "containers": [{"resources": {"requests": {"memory": "84Gi"}}}]}
+					"metadata": {"uid": "uid-glm", "name": "glm-0", "namespace": "inference", "labels": {"inference.model": "GLM-5.3-Flash"}, "creationTimestamp": "2027-01-02T00:00:00Z"},
+					"spec": {"priorityClassName": "inference-primary", "priority": 500000, "containers": [{"resources": {"requests": {"memory": "84Gi"}}}]}
 				},
 				{
 					"metadata": {"uid": "uid-old", "name": "old-job", "namespace": "build", "creationTimestamp": "2027-01-02T00:01:00Z"},
@@ -122,8 +122,11 @@ func TestWatcherListWatchAndRetainsCacheOnPartition(t *testing.T) {
 	if !ok {
 		t.Fatal("expected uid-glm to remain cached through API outage")
 	}
-	if glm.PriorityClassName != "inference-primary" || glm.Priority != 1000000 || glm.MemoryRequestBytes != 84<<30 {
+	if glm.PriorityClassName != "inference-primary" || glm.Priority != 500000 || glm.MemoryRequestBytes != 84<<30 {
 		t.Errorf("unexpected glm PodInfo: %+v", glm)
+	}
+	if glm.Labels["inference.model"] != "GLM-5.3-Flash" {
+		t.Errorf("expected inference.model=GLM-5.3-Flash label, got %+v", glm.Labels)
 	}
 	batch, ok := snap["uid-batch"]
 	if !ok {
@@ -131,5 +134,73 @@ func TestWatcherListWatchAndRetainsCacheOnPartition(t *testing.T) {
 	}
 	if batch.PriorityClassName != "compute-batch" || batch.Priority != -100 || batch.MemoryRequestBytes != 8<<30 {
 		t.Errorf("unexpected batch PodInfo: %+v", batch)
+	}
+}
+
+func TestWatcherClientDeadlineRecyclesStalledWatch(t *testing.T) {
+	var watchCalls atomic.Int32
+	unblockStall := make(chan struct{})
+	defer close(unblockStall)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("watch") == "1" {
+			if got := r.URL.Query().Get("timeoutSeconds"); got == "" {
+				http.Error(w, "missing timeoutSeconds", http.StatusBadRequest)
+				return
+			}
+			call := watchCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			flusher, _ := w.(http.Flusher)
+			if call == 1 {
+				// Simulate a half-open TCP stream that sends headers and stalls forever.
+				w.WriteHeader(http.StatusOK)
+				if flusher != nil {
+					flusher.Flush()
+				}
+				select {
+				case <-r.Context().Done():
+				case <-unblockStall:
+				}
+				return
+			}
+			fmt.Fprintln(w, `{"type":"ADDED","object":{"metadata":{"uid":"uid-after-reconnect","name":"reconnected-pod","namespace":"build"},"spec":{"priorityClassName":"compute-batch","priority":-100}}}`)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"metadata":{"resourceVersion":"10"},"items":[]}`)
+	}))
+	defer srv.Close()
+
+	cache := NewCache()
+	watcher := NewWatcher(WatcherConfig{
+		BaseURL:      srv.URL,
+		NodeName:     "k8s-prod-spark-1",
+		HTTPClient:   srv.Client(),
+		WatchTimeout: 100 * time.Millisecond,
+		WatchGrace:   50 * time.Millisecond,
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}, cache)
+
+	// Run one watch call directly against the stalled stream and verify it times out promptly.
+	start := time.Now()
+	err := watcher.watch(context.Background(), "10")
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected deadline error on stalled watch stream, got nil")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("stalled watch took too long to cancel: %s", elapsed)
+	}
+
+	// Next watch call succeeds and populates the cache.
+	if err := watcher.watch(context.Background(), "10"); err != nil {
+		t.Fatalf("reconnect watch failed: %v", err)
+	}
+	snap, _ := cache.Snapshot()
+	if _, ok := snap["uid-after-reconnect"]; !ok {
+		t.Fatalf("expected uid-after-reconnect in cache after reconnect, got %+v", snap)
 	}
 }
