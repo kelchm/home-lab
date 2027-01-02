@@ -74,6 +74,12 @@ Before changing anything, save a private readback of the fixed assignment and ro
 
 Read back the client, assignment and route. Check egress on WAN1, both routers' existing paths, LAN HTTPS and an away NetBird session after reconnect. For a physical swap back, isolate the replacement first and restore the original client selectors from the private readback.
 
+## Control-plane Ethernet flow control
+
+On December 30, 2026, Lab Switch ports 4–6 changed from the shared `Access - Lab Prod (30)` profile to per-port settings with **802.3x flow control disabled**. Keep native VLAN 30, tagged VLANs blocked, PoE off and gigabit autonegotiation. The earlier VLAN 40 retirement describes the profile at that time. Reapplying it unchanged would restore PAUSE.
+
+After editing these ports, verify the switch's per-port operational state and both RX and TX PAUSE on each host. A cached list of partner capabilities can predate renegotiation. The [incident analysis](../../docs/evaluations/realtek-pause.md) explains why this exception is limited to the three main links. Storage ports and uplinks have separate requirements.
+
 ## DGX Spark applied state
 
 Both DGX Sparks cut over from standalone DGX OS (`spark-1`/`spark-2` on VLAN 21 via `spark-trunk`) to Talos Kubernetes workers (`k8s-prod-spark-1` and `k8s-prod-spark-2`) on 2026-12-16 ([#1722](https://github.com/kelchm/home-lab/issues/1722)). Core Aggregation ports 7 and 8 now use per-port all-tagged overrides (leaving the legacy `spark-trunk` profile unused and inert):
